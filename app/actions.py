@@ -140,6 +140,37 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
                 return {"ok": False, "error": r.get("error")}
             result["after"] = {"job_id": jid, "job_title": r.get("job_title")}
 
+        elif tool == "unassign_job":
+            if not auth.can(role, "set_stage"):
+                return _denied(conn, p, operator, role, "set_stage")
+            from . import regrade as _rg
+            ids = []
+            for x in (args.get("application_ids") or []):
+                try:
+                    ids.append(int(x))
+                except (TypeError, ValueError):
+                    continue
+            if not ids:
+                return {"ok": False, "error": "提案里没有投递编号"}
+            done, skipped = [], []
+            for aid in ids:
+                r = _rg.unassign_job(conn, aid, operator, role)
+                if r.get("error"):
+                    skipped.append({"application_id": aid, "why": r["error"]})
+                elif r.get("unchanged"):
+                    skipped.append({"application_id": aid, "why": r.get("note") or "未归岗"})
+                else:
+                    done.append({"application_id": aid,
+                                 "candidate_id": r.get("candidate_id"),
+                                 "candidate_name": r.get("candidate_name"),
+                                 "old_job_title": r.get("old_job_title")})
+            if not done:
+                return {"ok": False,
+                        "error": "没有投递被取消归岗：" +
+                                 "；".join(f"#{x['application_id']} {x['why']}" for x in skipped[:5])}
+            result["after"] = {"unassigned": len(done), "skipped": len(skipped),
+                               "details": done, "skipped_details": skipped[:10]}
+
         elif tool == "suggest_job":
             if not auth.can(role, "set_stage"):
                 return _denied(conn, p, operator, role, "set_stage")
@@ -251,14 +282,125 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             result["after"] = {"changed_keys": sorted(
                 k for k in cfg if k.lower() != "password")}
 
-        elif tool == "save_model_config":
+        elif tool == "save_mailbox_config":
+            if not auth.can(role, "settings"):
+                return _denied(conn, p, operator, role, "settings")
+            from . import mailbox as _mb
+            mode = str(args.get("mode") or "").strip()
+            if mode and mode not in ("imap", "eml", "off"):
+                return {"ok": False, "error": "收信方式只能是 imap / eml / off"}
+            changes: dict = {}
+            if mode:
+                changes["mode"] = mode
+            for k in ("eml_dir", "folder_dir"):
+                if args.get(k) is not None:
+                    changes[k] = str(args.get(k) or "")
+            imap = {}
+            for k in ("imap_host", "imap_port", "imap_ssl", "imap_user", "imap_folder"):
+                if args.get(k) is not None:
+                    imap["host" if k == "imap_host" else
+                         "port" if k == "imap_port" else
+                         "ssl" if k == "imap_ssl" else
+                         "user" if k == "imap_user" else "folder"] = args[k]
+            if imap:
+                changes["imap"] = imap
+            cfg = _mb.save_config(changes)
+            if args.get("password"):
+                _mb.write_secret(str(args["password"]))
+            db.add_audit(conn, "settings", "mailbox", "update", "",
+                         f"更新收信配置（模式 {cfg.get('mode')}）", operator, role)
+            result["after"] = {"mode": cfg.get("mode"),
+                               "changed_keys": sorted(changes),
+                               "password_set": bool(_mb.read_secret())}
+
+        elif tool == "manage_dead_letter":
+            if not auth.can(role, "ingest"):
+                return _denied(conn, p, operator, role, "ingest")
+            action = str(args.get("action") or "").strip().lower()
+            mid = str(args.get("message_id") or "").strip()
+            uid = str(args.get("uid") or "").strip()
+            cfg = _mbx.load_config()
+            ic = cfg.get("imap") or {}
+            folder = ic.get("folder", "INBOX")
+            account = f"{ic.get('user') or ''}@{ic.get('host') or ''}"
+            row = None
+            if mid:
+                row = conn.execute(
+                    "SELECT message_id,uid FROM email_messages WHERE message_id=?",
+                    (mid,)).fetchone()
+            if row is None and uid:
+                row = conn.execute(
+                    "SELECT message_id,uid FROM email_messages WHERE uid=? AND mailbox=?",
+                    (uid, folder)).fetchone()
+            if not row:
+                return {"ok": False, "error": "没有找到这封邮件的台账"}
+            mid = row["message_id"]
+            if action == "retry":
+                if row["uid"]:
+                    # 服务器层的游标回退逻辑在 actions 里简化为回退游标，
+                    # 下一次收取会从未处理的最早一封继续。
+                    # ⚠️ 必须保留 uidvalidity：丢掉它会被 `_cursor_load` 当成
+                    # 旧格式游标，触发一次整邮箱全量重扫（大邮箱明显变慢）。
+                    _old = db.email_cursor(conn, folder) or {}
+                    _payload = {"account": account, "uid": "0"}
+                    if _old.get("uidvalidity"):
+                        _payload["uidvalidity"] = str(_old["uidvalidity"])
+                    db.set_email_cursor(conn, folder, _payload)
+                db.revive_email(conn, mid)
+                db.add_audit(conn, "mail", mid, "dead_letter_retry", "",
+                             "从死信队列重试", operator, role)
+                result["after"] = {"message_id": mid, "action": "retry"}
+            elif action == "skip":
+                db.mark_email_dead(conn, mid, "HR 确认跳过（死信）")
+                # 不动游标：跳过一条 UID 500 的死信时若直接把游标推到 500，
+                # 301..499 这些还没处理过的邮件会被永久越过。死信本身现在有
+                # 自动重试/自动死信机制，下次收取会自然经过并越过它。
+                db.add_audit(conn, "mail", mid, "dead_letter_skip", "",
+                             "HR 确认跳过死信", operator, role)
+                result["after"] = {"message_id": mid, "action": "skip"}
+            else:
+                return {"ok": False, "error": "action 只能是 retry / skip"}
+
+        elif tool == "save_embedding_config":
             if not auth.can(role, "settings"):
                 return _denied(conn, p, operator, role, "settings")
             cfg = dict(args.get("config") or {})
-            _write_repo_config("model.json", cfg)
-            _audit_config(conn, "model", cfg, operator, role)
-            result["after"] = {"changed_keys": sorted(
-                k for k in cfg if k.lower() not in ("api_key", "apikey"))}
+            if cfg.get("base_url") and not str(cfg["base_url"]).startswith(
+                    ("http://", "https://")):
+                return {"ok": False, "error": "向量地址必须以 http:// 或 https:// 开头"}
+            if cfg:
+                _write_repo_config("embedding.json", cfg)
+                _audit_config(conn, "embedding", cfg, operator, role)
+            result["after"] = {"changed_keys": sorted(cfg)}
+
+        elif tool == "rebuild_search_index":
+            if not auth.can(role, "ingest"):
+                return _denied(conn, p, operator, role, "ingest")
+            from . import search as _search
+            rep = _search.build_index(db_path, force=bool(args.get("force")))
+            db.add_audit(conn, "search", "index", "rebuild", "",
+                         f"重建语义索引：{rep.get('indexed')} 人", operator, role)
+            result["after"] = rep
+
+        elif tool == "manage_school_subject":
+            if not auth.can(role, "settings"):
+                return _denied(conn, p, operator, role, "settings")
+            from . import school_subjects as _ss
+            action = str(args.get("action") or "").strip().lower()
+            if action == "set":
+                entry = _ss.put_manual(
+                    str(args.get("school") or ""), str(args.get("discipline") or ""),
+                    str(args.get("grade") or ""), str(args.get("reason") or ""),
+                    float(args.get("confidence") or 1.0))
+                result["after"] = {"entry": entry}
+            elif action == "delete":
+                n = _ss.delete_cache(str(args.get("key") or "") or None)
+                result["after"] = {"deleted": n}
+            else:
+                return {"ok": False, "error": "action 只能是 set / delete"}
+            db.add_audit(conn, "settings", "school-subject", action,
+                         str(args.get("key") or "") or str(args.get("school") or ""),
+                         "HR 确认修改院校学科判断", operator, role)
 
         elif tool == "save_settings":
             if not auth.can(role, "settings"):
@@ -840,6 +982,27 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             if not out:
                 return {"ok": False, "error": "未找到该会话或该轮记录"}
             result["after"] = out
+
+        elif tool == "manage_conversation":
+            if not auth.can(role, "chat"):
+                return _denied(conn, p, operator, role, "chat")
+            action = str(args.get("action") or "").strip().lower()
+            cid = str(args.get("conversation_id") or "").strip()
+            if action == "rename":
+                out = db.rename_conversation(
+                    conn, cid, operator, str(args.get("title") or ""),
+                    actor=operator, role=role)
+                if not out:
+                    return {"ok": False, "error": "未找到该会话"}
+                result["after"] = {"conversation_id": cid, "title": out.get("title")}
+            elif action == "delete":
+                if not db.archive_conversation(conn, cid, operator,
+                                               actor=operator, role=role):
+                    return {"ok": False, "error": "未找到该会话"}
+                result["after"] = {"conversation_id": cid, "deleted": True,
+                                   "note": "已从列表隐藏，运行记录保留"}
+            else:
+                return {"ok": False, "error": "action 只能是 rename / delete"}
 
         elif tool == "import_recruit_plan_excel":
             if not auth.can(role, "edit_plan"):

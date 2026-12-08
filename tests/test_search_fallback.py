@@ -64,6 +64,44 @@ class SemanticFallbackTest(unittest.TestCase):
         self.assertEqual(out["results"], [])
         self.assertIn("未建哈希索引", out["error"] or "")
 
+    def test_similar_results_carry_education_school_and_major(self):
+        '''相似候选人面板要展示学历/院校层次/专业，不能只回姓名和分数。'''
+        c1 = db.insert_candidate(self.conn, {
+            "identity_key": "sim-a", "name": "甲", "edu_level": "硕士",
+            "school": "西安电子科技大学", "major": "材料科学与工程"})
+        c2 = db.insert_candidate(self.conn, {
+            "identity_key": "sim-b", "name": "乙", "edu_level": "硕士",
+            "school": "西安电子科技大学", "major": "材料科学与工程"})
+        for cid in (c1, c2):
+            db.save_embedding(self.conn, "candidate", cid, search._HASH_MODEL,
+                              search.hash_embed("钛合金 材料 研发"), f"h-{cid}")
+        out = search.similar_to(self.conn, c1, top_k=3,
+                                cfg={"model": FAKE_MODEL})
+        row = out["results"][0]
+        for k in ("school", "uni_tier", "major", "education", "stage"):
+            self.assertIn(k, row)
+        self.assertEqual(row["school"], "西安电子科技大学")
+        self.assertEqual(row["major"], "材料科学与工程")
+
+    def test_same_school_and_direction_rank_higher(self):
+        '''同样向量下，同校同专业的人应排在别的学校前面。'''
+        c1 = db.insert_candidate(self.conn, {
+            "identity_key": "rank-a", "name": "甲", "edu_level": "硕士",
+            "school": "西安电子科技大学", "major": "材料科学与工程"})
+        c2 = db.insert_candidate(self.conn, {
+            "identity_key": "rank-b", "name": "乙", "edu_level": "硕士",
+            "school": "西安电子科技大学", "major": "材料科学与工程"})
+        c3 = db.insert_candidate(self.conn, {
+            "identity_key": "rank-c", "name": "丙", "edu_level": "硕士",
+            "school": "兰州大学", "major": "物理学"})
+        vec = [1.0, 0.0, 0.0, 0.0]
+        for cid in (c1, c2, c3):
+            db.save_embedding(self.conn, "candidate", cid, search._HASH_MODEL,
+                              vec, f"r-{cid}")
+        out = search.similar_to(self.conn, c1, top_k=2,
+                                cfg={"model": FAKE_MODEL})
+        self.assertEqual(out["results"][0]["candidate_id"], c2)
+
     def test_similar_uses_hash_for_candidate_missing_model_vector(self):
         _seed(self.conn, with_hash=True)
         cid = db.insert_candidate(self.conn, {

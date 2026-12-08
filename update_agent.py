@@ -162,6 +162,27 @@ def _profile_fingerprint(user_home: str) -> dict:
     return out
 
 
+def _replace_retry(src: str, dst: str, attempts: int = 6,
+                   delay: float = 0.5) -> None:
+    """`os.replace` 的重试版（v6.6.11）。
+
+    现场实测：刚解压出来的 `_internal` 会被 Defender/索引服务短暂占用，
+    `os.replace` 抛 `PermissionError: [WinError 5] 拒绝访问`。这不是真冲突，
+    等几百毫秒就好；更新器**一次失败就整单回滚**，用户看到的是"更新失败"。
+    这里按递增间隔重试，覆盖杀软扫描窗口。
+    """
+    last: Exception | None = None
+    for i in range(max(1, attempts)):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last = exc
+            time.sleep(delay * (i + 1))
+    if last is not None:
+        raise last
+
+
 def _wait_for_exit(pid: int | None, timeout: int = 90) -> None:
     if not pid or pid <= 0:
         return
@@ -207,6 +228,9 @@ def _verify_manifest(zf: zipfile.ZipFile, members: list[zipfile.ZipInfo]) -> dic
     actual_names = {i.filename.replace("\\", "/") for i in members}
     if actual_names != set(expected):
         raise ValueError("更新清单与实际文件列表不一致")
+    # Windows 文件系统大小写不敏感：A.py 与 a.py 会互相覆盖，清单却都"存在"。
+    if len({n.lower() for n in actual_names}) != len(actual_names):
+        raise ValueError("更新包含仅大小写不同的重名文件，Windows 上会互相覆盖")
     for info in members:
         name = info.filename.replace("\\", "/")
         digest = hashlib.sha256(zf.read(info)).hexdigest()
@@ -254,7 +278,6 @@ def apply_update(package: str, install_dir: str, *, pid: int | None = None,
 
     _wait_for_exit(pid)
     user_home = _user_home(install_dir)
-    before_profile = _profile_fingerprint(user_home)
 
     # 老版本把数据放在 _internal。先复制到独立用户目录，再允许替换程序文件。
     from app import profile_migrate
@@ -268,7 +291,9 @@ def apply_update(package: str, install_dir: str, *, pid: int | None = None,
         if not old_layout:
             continue
         count = _candidate_count(os.path.join(old_layout["data"], "workbench.db"))
-        if count > 0:
+        # 0 人也要迁移：空库同样带 mailbox/model/settings 配置；只看 >0 会让
+        # 空库用户升级后落到全新空目录，界面像"数据全没了"。
+        if count >= 0:
             legacy_candidates.append((count, root))
     legacy_candidates.sort(reverse=True)
 
@@ -276,7 +301,6 @@ def apply_update(package: str, install_dir: str, *, pid: int | None = None,
         source_root = legacy_candidates[0][1]
         log(f"[update] 检测到旧版档案（{legacy_candidates[0][0]} 人），先复制到用户目录")
         profile_migrate.migrate_profile(source_root, user_home, log=log)
-        before_profile = _profile_fingerprint(user_home)
     elif earlier_profile:
         log(f"[update] 用户档案已独立存放（{target_count} 人），更新不会触碰")
         if legacy_candidates and legacy_candidates[0][0] > max(0, target_count):
@@ -285,6 +309,12 @@ def apply_update(package: str, install_dir: str, *, pid: int | None = None,
                 f"{target_count} 人。为防止覆盖较新的档案，更新已中止；"
                 "请先把旧目录中的 data/config 恢复或核对后再更新。"
             )
+
+    # v6.6.11：指纹必须在**所有只读检查之后**取。
+    # `_candidate_count` 会打开 SQLite，关闭时可能把 WAL checkpoint 进主库
+    # （workbench.db 的大小/哈希随之变化）。先取指纹再读库，会在替换程序后
+    # 误判"更新动了用户数据"并回滚——实测更新因此失败过一次。
+    before_profile = _profile_fingerprint(user_home)
 
     token = uuid.uuid4().hex[:10]
     staging_parent = os.path.join(install_dir, f".update-{token}")
@@ -318,29 +348,41 @@ def apply_update(package: str, install_dir: str, *, pid: int | None = None,
     if os.path.isfile(version_path):
         shutil.copy2(version_path, os.path.join(backup_root, "version.json"))
 
+    def _restore_internal() -> None:
+        """回滚 _internal。rmtree 常因杀软/索引器占用只删一半、目录仍在，
+        Windows 的 os.replace 又不能覆盖已存在目录，所以先把残缺目录改名。"""
+        if not (old_renamed and os.path.exists(old_internal)):
+            return
+        if os.path.exists(internal):
+            failed_dir = internal + ".failed"
+            shutil.rmtree(_long_path(failed_dir), ignore_errors=True)
+            try:
+                os.replace(_long_path(internal), _long_path(failed_dir))
+            except OSError:
+                shutil.rmtree(_long_path(internal), ignore_errors=True)
+        _replace_retry(_long_path(old_internal), _long_path(internal))
+
     old_renamed = False
     new_installed = False
     exe_replaced = False
     try:
         if os.path.exists(internal):
-            os.replace(internal, old_internal)
+            _replace_retry(internal, old_internal)
             old_renamed = True
-        os.replace(staging_internal, internal)
+        _replace_retry(staging_internal, internal)
         new_installed = True
         # PyInstaller onedir 的 app 代码（PYZ）在主 exe 里，必须一起替换；
         # 只换 _internal 会出现“更新成功但版本/页面仍是旧的”。
         staging_exe = os.path.join(staging_parent, MAIN_EXE)
         if os.path.isfile(staging_exe):
-            os.replace(staging_exe, main_exe)
+            _replace_retry(staging_exe, main_exe)
             exe_replaced = True
         staging_version = os.path.join(staging_parent, "version.json")
         if os.path.isfile(staging_version):
             shutil.copy2(staging_version, version_path)
     except Exception:
-        if new_installed and os.path.exists(internal):
-            shutil.rmtree(internal, ignore_errors=True)
-        if old_renamed and os.path.exists(old_internal):
-            os.replace(old_internal, internal)
+        if new_installed:
+            _restore_internal()
         if exe_replaced and os.path.isfile(os.path.join(backup_root, MAIN_EXE)):
             shutil.copy2(os.path.join(backup_root, MAIN_EXE), main_exe)
         raise
@@ -348,9 +390,7 @@ def apply_update(package: str, install_dir: str, *, pid: int | None = None,
     after_profile = _profile_fingerprint(user_home)
     if before_profile != after_profile:
         if new_installed:
-            shutil.rmtree(internal, ignore_errors=True)
-        if old_renamed and os.path.exists(old_internal):
-            os.replace(old_internal, internal)
+            _restore_internal()
         if exe_replaced and os.path.isfile(os.path.join(backup_root, MAIN_EXE)):
             shutil.copy2(os.path.join(backup_root, MAIN_EXE), main_exe)
         if os.path.isfile(os.path.join(backup_root, "version.json")):
@@ -364,7 +404,7 @@ def apply_update(package: str, install_dir: str, *, pid: int | None = None,
     )
     if legacy_state and os.path.exists(old_internal):
         preserved = os.path.join(backup_root, "legacy-internal")
-        os.replace(_long_path(old_internal), _long_path(preserved))
+        _replace_retry(_long_path(old_internal), _long_path(preserved))
     else:
         shutil.rmtree(_long_path(old_internal), ignore_errors=True)
     shutil.rmtree(_long_path(staging_parent), ignore_errors=True)

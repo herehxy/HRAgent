@@ -45,6 +45,13 @@ class ReviewFixTests(unittest.TestCase):
     def setUpClass(cls):
         conn = db.connect(_DB)
         conn.close()
+        # 登录失败节流是进程级的，前面的用例可能把 admin 锁住。
+        from app import server as _server
+        _server._LOGIN_FAILS.clear()
+
+    def setUp(self):
+        from app import server as _server
+        _server._LOGIN_FAILS.clear()
 
     # ---------------------------------------------------------------- B01
     def test_weak_identity_key_does_not_auto_merge(self):

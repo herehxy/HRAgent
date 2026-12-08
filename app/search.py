@@ -397,17 +397,63 @@ def similar_to(conn, cid: int, top_k: int = 5, cfg: dict | None = None) -> dict:
     base = vectors[cid]
     scored = [(oid, _cosine(base, v)) for oid, v in vectors.items() if oid != cid]
     scored.sort(key=lambda t: -t[1])
-    # 只装配候选结果里的那批人（原来每次都把全库 list_candidates 重载一遍）
-    _top = scored[:max(1, int(top_k))]
-    items = {c["id"]: c for c in db.list_candidates(conn, ids=[o[0] for o in _top])}
+    # v6.6.13：相似候选人不仅看向量，还把「学历相当 / 学校层次相当 /
+    # 专业方向相近」纳入重排；先取一个较大的候选池再排序，避免只按向量
+    # 取前 5 后把同层次的人挤掉。
+    _pool = scored[:max(20, int(top_k) * 4)]
+    _ids = [cid] + [oid for oid, _ in _pool]
+    items = {c["id"]: c for c in db.list_candidates(conn, ids=_ids, light=True)}
+    base_c = items.get(cid) or {}
+    _base_skills = set(base_c.get("skills") or [])
+    _base_school = str(base_c.get("school") or "").replace(" ", "").replace("　", "")
+    _base_major = str(base_c.get("major_canonical") or "").strip()
+
+    def _rank(oid: int, cosine: float) -> float:
+        c = items.get(oid) or {}
+        bonus = 0.0
+        if c.get("edu_level") and c.get("edu_level") == base_c.get("edu_level"):
+            bonus += 0.03
+        # 业务口径（2026-11-30）：**同校、同方向的人明显更相似**，
+        # 因此同校权重最高；同院校层次只作为补充（不能压过同校）。
+        _school = str(c.get("school") or "").replace(" ", "").replace("　", "")
+        _same_school = bool(_base_school and _school and _school == _base_school)
+        if _same_school:
+            bonus += 0.08
+        _ut = c.get("uni_tier")
+        if (_ut and _ut == base_c.get("uni_tier")
+                and _ut not in ("未识别", "")):
+            bonus += 0.03
+        _major = str(c.get("major_canonical") or "").strip()
+        _same_major = bool(_base_major and _major and _major == _base_major)
+        if _same_major:
+            bonus += 0.06
+        if _same_school and _same_major:
+            bonus += 0.04
+        _common = _base_skills & set(c.get("skills") or [])
+        if _common:
+            bonus += min(0.06, 0.012 * len(_common))
+        return cosine + bonus
+
+    ranked = sorted(((_rank(oid, s), oid, s) for oid, s in _pool), key=lambda x: -x[0])
+    _top = [(oid, rank) for rank, oid, _raw in ranked[:max(1, int(top_k))]]
     results = []
     for oid, score in _top:
         c = items.get(oid)
         if not c or c.get("archived_at"):
             continue  # 已归档的不再出现在相似人才里
+        _school = str(c.get("school") or "").replace(" ", "").replace("　", "")
+        _major = str(c.get("major_canonical") or "").strip()
         results.append({"candidate_id": oid, "name": c.get("name"),
                         "score": round(score, 4), "tier": c.get("tier_effective"),
                         "education": c.get("edu_level"), "years": c.get("years_exp"),
+                        "school": c.get("school"), "uni_tier": c.get("uni_tier"),
+                        "major": c.get("major_canonical") or c.get("major"),
+                        "job_title": c.get("job_title"), "stage": c.get("stage"),
+                        "same_school": bool(_base_school and _school == _base_school),
+                        "same_major": bool(_base_major and _major == _base_major),
+                        "same_tier": bool(
+                            c.get("uni_tier") and c.get("uni_tier") == base_c.get("uni_tier")
+                            and c.get("uni_tier") not in ("未识别", "")),
                         "skills": c.get("skills", [])[:8]})
     return {"model": model, "results": results, "source": cid}
 

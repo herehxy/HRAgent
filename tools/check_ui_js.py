@@ -134,6 +134,38 @@ def main() -> int:
         finally:
             os.unlink(path)
 
+    # v6.6.11：v2 界面的脚本不在 `_PAGE` 里，而在 app/ui_v2_js.py 的模块级 `_JS`。
+    # 不校验它，等于 v2 的白屏没有任何自动关卡——两个界面各白过一次还不够说明问题。
+    try:
+        from app import ui_v2_js
+
+        v2_src = ui_v2_js._JS  # noqa: SLF001
+    except Exception as exc:                               # noqa: BLE001
+        print(f"WARN 读取 v2 脚本失败（跳过）：{type(exc).__name__}: {exc}")
+        v2_src = ""
+    if v2_src:
+        lone = scan_lone_async(v2_src)
+        if lone:
+            bad += 1
+            print(f"FAIL v2 脚本：发现 {len(lone)} 处**游离的 async**")
+            for n, t in lone[:5]:
+                print(f"        第 {n} 行: {t}")
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
+                                         encoding="utf-8") as f:
+            f.write(v2_src)
+            v2_path = f.name
+        try:
+            p = subprocess.run([NODE, "--check", v2_path],
+                               capture_output=True, text=True)
+            if p.returncode != 0:
+                bad += 1
+                print(f"FAIL v2 脚本（{len(v2_src)} 字符）语法错误：")
+                print(p.stderr.strip()[:2000])
+            elif not lone:
+                print(f"OK   v2 脚本（{len(v2_src)} 字符）")
+        finally:
+            os.unlink(v2_path)
+
     # 说明：历史缺陷 #32（Python 三引号里的裸 \n 变成真实换行，导致 JS 字符串
     # 字面量跨行、界面白屏）由 node --check 直接报 "Invalid or unexpected token"，
     # 不需要另加启发式规则——试过用正则找"行尾未闭合单引号"，误报太多（正常代码

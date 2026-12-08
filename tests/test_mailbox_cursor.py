@@ -53,6 +53,104 @@ class MailboxCursorTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_far_dead_uid_must_not_skip_unseen_mail(self):
+        """死信 UID 大于本批新邮件时，游标只能停在本批最后一条新邮件。"""
+        conn = db.connect(self.db_path)
+        try:
+            db.record_email(conn, {"message_id": "dead-far", "uid": "500",
+                                   "mailbox": "INBOX", "subject": "far dead"})
+            db.mark_email_dead(conn, "dead-far", "x")
+            db.set_email_cursor(conn, "INBOX", {"account": "u@h", "uid": "100"})
+        finally:
+            conn.close()
+        mails = [{"uid": "101", "subject": "a"}, {"uid": "102", "subject": "b"},
+                 {"uid": "500", "subject": "far dead"}]
+        seen = {}
+
+        def fake_fetch(cfg, cursor, limit=200, should_stop=None, meta=None, **kw):
+            seen["extra"] = kw.get("extra_uids")
+            return mails, "500"
+
+        local = {"mails": 1, "added": 1, "failed": 0, "details": []}
+        with mock.patch.object(mailbox, "fetch_imap", side_effect=fake_fetch), \
+                mock.patch.object(ingest, "stop_requested", return_value=False), \
+                mock.patch.object(ingest, "update_progress", lambda *a, **k: None), \
+                mock.patch.object(ingest, "spawn_auto_analysis", lambda *a, **k: None), \
+                mock.patch.object(ingest, "_ingest_mail_item", return_value=dict(local)):
+            report = ingest.sync_mailbox({}, {}, self.db_path, cfg=self._cfg(),
+                                         progress_tid="t-far", limit=0)
+        self.assertIn("500", seen.get("extra") or [])
+        self.assertEqual(self._cursor(), "102", "501..999 还未处理，不能把游标推到 500")
+        self.assertFalse(report.get("error"))
+
+    def test_dead_uid_beyond_batch_does_not_skip_new_range(self):
+        """死信 UID 500 远大于本批新邮件 120 时，游标只能到 120，不能到 500。"""
+        conn = db.connect(self.db_path)
+        try:
+            db.record_email(conn, {"message_id": "dead-500", "uid": "500",
+                                   "mailbox": "INBOX", "subject": "旧死信"})
+            db.mark_email_dead(conn, "dead-500", "失败")
+        finally:
+            conn.close()
+        seen = {}
+
+        def fake_fetch(cfg, cursor, limit, should_stop=None, meta=None, **kw):
+            seen["extra"] = kw.get("extra_uids")
+            return ([{"uid": "120", "subject": "新邮件", "attachments": []}], "120")
+
+        def fake_item(item, **kw):
+            return {"added": 1, "details": [{"file": "新邮件", "status": "added"}],
+                    "failed": 0, "other_failed": 0}
+
+        with mock.patch.object(mailbox, "fetch_imap", side_effect=fake_fetch), \
+                mock.patch.object(ingest, "_ingest_mail_item", side_effect=fake_item), \
+                mock.patch.object(ingest, "stop_requested", return_value=False), \
+                mock.patch.object(ingest, "update_progress", lambda *a, **k: None), \
+                mock.patch.object(ingest, "spawn_auto_analysis", lambda *a, **k: None):
+            ingest.sync_mailbox({}, {}, self.db_path, cfg=self._cfg(),
+                                progress_tid="t-dead-far", limit=0)
+        self.assertIn("500", seen.get("extra") or [])
+        self.assertEqual(self._cursor(), "120")
+
+    def test_exception_before_email_row_still_counts_retry(self):
+        """record_email 之前就抛异常（台账无行）也必须 +1，不能永远卡在 0。"""
+        mail = {"uid": "130", "message_id": "m130", "subject": "会崩的邮件",
+                "mailbox": "INBOX", "attachments": []}
+
+        def fake_fetch(cfg, cursor, limit, should_stop=None, meta=None, **kw):
+            return ([mail], "130")
+
+        def fake_item(item, **kw):
+            return {"_exc": "RuntimeError: boom", "failed": 1, "details": []}
+
+        with mock.patch.object(mailbox, "fetch_imap", side_effect=fake_fetch), \
+                mock.patch.object(ingest, "_ingest_mail_item", side_effect=fake_item), \
+                mock.patch.object(ingest, "stop_requested", return_value=False), \
+                mock.patch.object(ingest, "update_progress", lambda *a, **k: None), \
+                mock.patch.object(ingest, "spawn_auto_analysis", lambda *a, **k: None):
+            ingest.sync_mailbox({}, {}, self.db_path, cfg=self._cfg(),
+                                progress_tid="t-no-row", limit=0)
+        conn = db.connect(self.db_path)
+        try:
+            row = conn.execute("SELECT retry_count FROM email_messages "
+                               "WHERE message_id='m130'").fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["retry_count"], 1)
+        self.assertEqual(self._cursor(), "100")
+
+    def test_extra_dead_letter_uids_are_forwarded(self):
+        seen = {}
+
+        def fake_iter(cfg, cursor, limit, should_stop=None, extra_uids=None, **_kw):
+            seen["extra"] = extra_uids
+            yield ("mail", {"uid": "10", "attachments": []})
+
+        with mock.patch.object(mailbox, "iter_imap", side_effect=fake_iter):
+            mailbox.fetch_imap({}, "50", extra_uids=["10", "9"])
+        self.assertEqual(seen.get("extra"), ["10", "9"])
+
     def test_stop_after_download_before_ingest_keeps_cursor(self):
         mails = [{"uid": "101", "subject": "a"}, {"uid": "102", "subject": "b"}]
         with mock.patch.object(mailbox, "fetch_imap", return_value=(mails, "102")), \
@@ -106,7 +204,7 @@ class MailboxCursorTest(unittest.TestCase):
             conn.close()
         calls: list[str] = []
 
-        def fake_fetch(cfg, cursor, limit=200, should_stop=None, meta=None):
+        def fake_fetch(cfg, cursor, limit=200, should_stop=None, meta=None, **_kw):
             calls.append(cursor)
             if meta is not None:
                 meta["uidvalidity"] = "new"
@@ -132,7 +230,7 @@ class MailboxCursorTest(unittest.TestCase):
     def test_legacy_cursor_without_uidvalidity_resets_once(self):
         calls: list[str] = []
 
-        def fake_fetch(cfg, cursor, limit=200, should_stop=None, meta=None):
+        def fake_fetch(cfg, cursor, limit=200, should_stop=None, meta=None, **_kw):
             calls.append(cursor)
             if meta is not None:
                 meta["uidvalidity"] = "new"

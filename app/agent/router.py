@@ -36,7 +36,9 @@ GROUPS: dict[str, list[str]] = {
         "analyze_fit", "compare_candidates", "explain_grade",
         "list_applications", "scan_duplicate_candidates",
         "sql_schema", "sql_query",
-        "school_info", "get_interview_dict", "draft_interview_questions",
+        "school_info", "get_school_subjects", "get_interview_dict",
+        "draft_interview_questions",
+        "get_candidate_projects",
         # 写（只出提案）
         "set_tier", "add_tag", "add_note", "update_candidate_fields",
         "reanalyze_candidate", "merge_candidates", "split_candidate",
@@ -44,13 +46,19 @@ GROUPS: dict[str, list[str]] = {
         "set_interview_info", "compare_channel", "manage_avatar",
         "manage_candidate",
     ],
+    "unassign": [
+        "unassign_job", "get_candidates", "list_applications", "list_jobs",
+        "manage_candidate",
+    ],
     "recruit": [
         # 读（招聘进度统一走 recruit_overview 的 view）
-        "pipeline_overview", "recruit_overview", "list_recruit_plans",
+        "pipeline_overview", "recruit_overview", "recruit_export",
+        "list_recruit_plans",
         "job_detail",
         # 办公：名单下载
         "export_roster",
         "list_applications", "recruit_analytics", "sql_schema", "sql_query",
+        "interview_calendar",
         # 写（只出提案）
         "set_stage", "set_sign_status", "bulk_initial_pass",
         "bulk_assign_job", "assign_job", "suggest_job", "route_pending",
@@ -61,6 +69,8 @@ GROUPS: dict[str, list[str]] = {
     "mail": [
         "mailbox_status", "list_mail_templates", "get_mail_template",
         "preview_mail", "draft_email", "get_mail_config", "save_mail_config",
+        "save_mailbox_config", "test_mail_config", "list_dead_letters",
+        "manage_dead_letter",
         "manage_mail_template", "manage_mail",
         # 2026-11-25：导入/收取也是“邮件”主意图的一部分。此前只在 admin 组，
         # 「导入邮箱最新简历」被路由到 mail 时模型根本看不到执行工具，
@@ -84,6 +94,7 @@ GROUPS: dict[str, list[str]] = {
         "list_removed_files", "restore_source_files", "remove_source_files",
         "scan_duplicate_candidates", "remember_preference",
         "get_feedback_report", "export_feedback", "list_conversations",
+        "manage_conversation",
         "restore_chat_history", "truncate_chat", "manage_system",
         "daily_brief",
     ],
@@ -93,6 +104,8 @@ GROUPS: dict[str, list[str]] = {
         "import_diagnostics",
         "get_settings", "save_settings",
         "get_model_config", "save_model_config", "update_interview_dict",
+        "test_model", "get_embedding_config",
+        "save_embedding_config", "rebuild_search_index",
         "route_pending", "compare_channel", "manage_job", "job_detail",
     ],
     "system": [
@@ -102,6 +115,7 @@ GROUPS: dict[str, list[str]] = {
         "list_recruit_plans", "manage_recruit_plan",
         "set_job_active", "update_job_info", "import_recruit_plan_excel",
         "list_domain_packs", "import_domain_pack",
+        "manage_school_subject", "get_school_subjects",
         "manage_job", "manage_plan", "manage_system",
     ],
     "office": [
@@ -124,8 +138,12 @@ HIDDEN_TOOLS = {
     "export_resumes",
 }
 # 旧写工具全部保留在 execute() 中做兼容，但不再直接暴露给模型；
-# 模型统一走 6 个 manage_* action 入口，减少工具选择噪声。
-HIDDEN_TOOLS |= (WRITE_TOOLS - MANAGE_TOOL_NAMES)
+# 模型统一走 manage_* action 入口，减少工具选择噪声。
+# `unassign_job` 是独立的“撤销归岗”入口，保留可见——它需要模型在
+# “回退/取消归岗”场景里明确选择，而不是猜成 assign_job。
+HIDDEN_TOOLS |= (WRITE_TOOLS - MANAGE_TOOL_NAMES - {"unassign_job",
+                                                    "manage_conversation",
+                                                    "manage_dead_letter"})
 
 #: 关键词 → 组。中文按**实际说法**列，不要求穷尽；命中一个词即可。
 #: 读/写不在这里区分——写工具即便被路由进来，也只能生成待确认提案。
@@ -133,11 +151,16 @@ KEYWORDS: dict[str, tuple[str, ...]] = {
     "profile": (
         "简历", "档案", "候选人", "查人", "找人", "这个人", "那个人", "谁",
         "技能", "会什么", "会哪些", "会做", "会用",
-        "掌握", "具备", "做过", "经历", "项目",
+        "掌握", "具备", "做过", "经历", "项目", "项目经历",
         "对比", "比较", "适合", "匹配", "分析", "面试提纲", "学校", "院校",
+        "学科", "学科强", "学科评估", "专业方向", "哪些学科",
         "专业", "学历", "电话", "邮箱", "标签", "备注", "复核", "标记",
         "合并", "拆分", "改档", "档位", "字段", "头像", "通道对比",
         "模型规则对比", "规则通道", "通道", "原件", "正文", "邮件正文", "证书",
+    ),
+    "unassign": (
+        "取消归岗", "撤销归岗", "回退归岗", "恢复未归岗", "移除岗位",
+        "撤销岗位", "回退", "撤销",
     ),
     "recruit": (
         "招聘", "进度", "缺口", "计划", "名额", "签约", "已签", "拒签",
@@ -145,6 +168,7 @@ KEYWORDS: dict[str, tuple[str, ...]] = {
         "单位缺口", "单位分布", "单位名额", "录用单位", "面试单位", "分布", "人数", "统计", "面试名单",
         "待面试", "offer", "录用", "入职", "归岗", "岗位", "推进", "阶段",
         "初筛", "面试", "上会", "审批", "应招", "转上年度",
+        "面试日程", "面试安排", "这周面试", "本周面试",
         "一人多投", "多投", "投递明细", "投递记录", "投了几次",
         "漏斗", "转化率", "招聘周期", "渠道转化", "招聘分析",
         "sql", "自定义查询", "任意统计", "交叉统计", "透视",
@@ -152,6 +176,7 @@ KEYWORDS: dict[str, tuple[str, ...]] = {
     "mail": (
         "邮件", "发信", "写信", "通知", "邀请", "邀约", "婉拒", "模板",
         "草稿", "收件", "收信", "收简历", "新邮件", "附件", "smtp", "imap", "邮箱",
+        "死信", "发信失败", "测试发信", "测试邮箱", "收信配置",
     ),
     "import": (
         "导入", "导进", "收取", "抓取", "同步", "采集",
@@ -180,6 +205,7 @@ KEYWORDS: dict[str, tuple[str, ...]] = {
     "admin": (
         "新建岗位", "jd", "导入", "导出简历", "设置", "配置", "模型",
         "密钥", "字典", "重算", "重新分析", "来源文件", "回收站", "邮箱配置",
+        "向量", "embedding", "索引", "模型测试", "测模型",
     ),
     "system": (
         "账号", "用户", "权限", "部门", "启用岗位", "停用岗位", "岗位启停",
@@ -220,18 +246,36 @@ def missing_tools() -> list[str]:
     return out
 
 
+#: 用户对上一轮方案的「继续/确认」短句。这类消息本身没有任何业务关键词，
+#: 若只取最近两条用户消息，连续确认两轮后原始意图就会被挤出窗口——
+#: 写工具（manage_candidate 等）随之消失，模型只能重复"我将提交提案，请确认"，
+#: 却永远调不到工具（2026-11-30 截图实测）。确认句改为回看最近 6 条用户消息。
+_CONFIRM_WORDS = ("继续", "确认", "确定", "同意", "提交", "执行", "开始",
+                  "可以", "好的", "没问题", "按这个", "就这样", "全部同意",
+                  "ok", "okay", "yes")
+
+
+def _is_followup_confirmation(text: str) -> bool:
+    t = str(text or "").strip().lower()
+    return bool(t) and len(t) <= 15 and any(w in t for w in _CONFIRM_WORDS)
+
+
 def route_tools(message: str, history: list[dict] | None = None,
                 max_tools: int = 30) -> tuple[list[dict], list[str]]:
     """返回 `(本轮工具 specs, 命中的组名)`。
 
     `history` 只取最近两条用户消息，用于"那这个岗位呢"这类省略句；
     不把整段对话拼进来，避免历史关键词把当前意图带偏。
+    「继续/确认」这类短句例外：回看最近 6 条，否则连续确认会把原始意图
+    挤出窗口，模型失去写工具，只能反复说"我将提交提案"。
     """
     text = str(message or "")
+    follow = _is_followup_confirmation(text)
     users = [h.get("content") or "" for h in (history or [])
              if h.get("role") == "user"]
-    if users:
-        text += "\n" + "\n".join(users[-2:])
+    _window = users[-6:] if follow else users[-2:]
+    if _window:
+        text += "\n" + "\n".join(_window)
     low = text.lower()
 
     scores: dict[str, int] = {}
@@ -243,6 +287,11 @@ def route_tools(message: str, history: list[dict] | None = None,
     # 招聘域，退到默认读工具集。
     if re.search(r"\d{4}\s*届", text):
         scores["recruit"] = scores.get("recruit", 0) + 2
+    # “取消归岗/回退刚才的操作”必须优先落到 unassign 组，
+    # 不能只因为句子里有“归岗/岗位”就路由到 recruit 主组。
+    if re.search(r"取消归岗|撤销归岗|回退归岗|恢复未归岗|移除岗位|"
+                 r"撤销岗位|回退|撤销", text):
+        scores["unassign"] = scores.get("unassign", 0) + 4
     # “帮我收一下简历”“把邮件收一下”这类中间夹了量词/补语的写法，
     # 固定关键词匹配不到。只要动词和对象在 8 个字内共现，就算导入意图。
     if re.search(r"(?:导入|导进|收取|收一下|收个|抓取|抓一下|同步|采集)"
@@ -254,6 +303,11 @@ def route_tools(message: str, history: list[dict] | None = None,
 
     if not groups:
         names = list(DEFAULT_NAMES)
+        # 「继续/确认」却连历史关键词都没命中（例如历史被截断）：把 6 个域级写入口
+        # 交还给模型。用户是在确认一个方案，必须允许它真的生成提案——
+        # 否则又回到"只说提交、永远不提交"的死循环。
+        if follow:
+            names += [n for n in MANAGE_TOOL_NAMES if n not in HIDDEN_TOOLS]
     else:
         primary = groups[0]
         names = [n for n in (list(CORE_MIN) + list(GROUPS.get(primary, [])))

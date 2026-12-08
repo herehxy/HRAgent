@@ -174,6 +174,8 @@ def grade(cand: dict, jd: dict, job_confirmed: bool = False) -> dict:
     这把尺子是否来自已明确归岗的投递。未归岗而判最差档时，risks 里会写明
     "按系统建议岗位的学历门槛判定"，让 HR 知道结论的依据不是已确认的岗位。
     """
+    cand = cand or {}
+    jd = jd or {}
     must = jd.get("must", {})
     pref = jd.get("preferred", {})
 

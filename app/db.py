@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import unicodedata
 from datetime import datetime, timedelta
@@ -111,6 +112,13 @@ CREATE TABLE IF NOT EXISTS applications (
     reasons TEXT, risks TEXT, hits TEXT, miss TEXT, preferred_hit TEXT, breakdown TEXT,
     extract_mode TEXT,
     confidence REAL,
+    -- v6.6.11：大模型分析状态。**「待分析」只认这两个字段，不再看档位是否为空** ——
+    -- 归岗/改岗位会清空 tier_suggested（要按新岗位重判），若仍用"档位为空"当待分析，
+    -- 一个早就被模型分析过的人只是换了岗位就会被打回「待分析」，看起来像从没分析过。
+    -- insight_at：最近一次**模型分析成功**的时刻（规则降级不写）；insight_state：
+    -- queued/running（后台重算中，界面显示「分析中」）/failed（本次重算失败，可重试）。
+    insight_at TEXT,
+    insight_state TEXT,
     created_at TEXT, updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_app_cand ON applications(candidate_id);
@@ -443,6 +451,25 @@ CREATE TABLE IF NOT EXISTS audit_log (
     operator TEXT, role TEXT, ip TEXT, ts TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ent ON audit_log(entity, entity_id, id);
+
+-- ---------- 已发送邮件留档（v6.6.29） ----------
+-- 审计日志只记主题；这里保存正文与附件副本，HR 才能回看当时到底发了什么。
+CREATE TABLE IF NOT EXISTS mail_sends (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id INTEGER,
+    application_id INTEGER,
+    to_addr TEXT,
+    subject TEXT,
+    body_text TEXT,
+    body_html TEXT,
+    template_name TEXT,
+    attachments_json TEXT,
+    ok INTEGER DEFAULT 0,
+    error TEXT,
+    operator TEXT,
+    created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mail_sends_cand ON mail_sends(candidate_id, id);
 
 -- ---------- 智能体运行 ----------
 CREATE TABLE IF NOT EXISTS agent_runs (
@@ -1232,6 +1259,41 @@ def _init_schema(conn: sqlite3.Connection) -> dict | None:
     _ensure_columns(conn)
     _ensure_extra_indexes(conn)       # v4.0.16：索引依赖 _ADD 补出来的列
     _rename_legacy_stage(conn)        # v4.0.9：全部简历 → 新投递
+    # v6.6.11：清掉**陈旧**的 queued/running（进程异常退出遗留），否则界面会
+    # 永远停在「分析中」。只清 30 分钟以前的：CLI/备份工具也会打开同一个库，
+    # 它们启动时若把服务进程**正在跑**的分析状态清掉，界面就会显示错误状态。
+    try:
+        conn.execute(
+            "UPDATE applications SET insight_state = NULL "
+            "WHERE insight_state IN ('queued', 'running') "
+            "AND (updated_at IS NULL OR updated_at < "
+            "     datetime('now', 'localtime', '-30 minutes'))")
+    except sqlite3.Error:
+        pass
+    # v6.6.13：录用函只保留日期（历史 datetime 值截断到天）。
+    try:
+        conn.execute(
+            "UPDATE applications SET offer_sent_at = substr(offer_sent_at, 1, 10) "
+            "WHERE offer_sent_at IS NOT NULL AND length(offer_sent_at) > 10")
+    except sqlite3.Error:
+        pass
+    # v6.6.11：老库回填。新列刚加上时所有历史投递的 insight_at 都是空，
+    # 但 `candidate_insights` 里其实早就有模型分析记录（model 非空）——
+    # 不回填的话，升级后第一次取消归岗/改岗位，这些"明明分析过"的人
+    # 又会被显示成「待分析」。只回填空值，不覆盖已有时间。
+    try:
+        conn.execute(
+            """UPDATE applications SET insight_at = (
+                   SELECT i.created_at FROM candidate_insights i
+                    WHERE i.application_id = applications.id
+                      AND COALESCE(i.model, '') != ''
+                    ORDER BY i.id DESC LIMIT 1)
+               WHERE insight_at IS NULL
+                 AND EXISTS (SELECT 1 FROM candidate_insights i
+                              WHERE i.application_id = applications.id
+                                AND COALESCE(i.model, '') != '')""")
+    except sqlite3.Error:
+        pass
     # 记录结构版本（不是完整迁移框架，但排障时能知道库是哪一版）。
     conn.execute(
         "INSERT INTO settings(k, v) VALUES('schema_version', ?) "
@@ -1537,6 +1599,11 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             # 过去“已签约/拒签”占用 outcome，导致签约后看不到面试结论（拟录用）；
             # 现在 outcome 只放面试结论，签约状态单独一列，招聘进度按这一列同步。
             "sign_status": "TEXT",
+            # v6.6.11：大模型分析状态（见 SCHEMA 里的说明）。
+            # insight_at 是"到底分析过没有"的唯一凭据：归岗/改岗位/取消归岗都**不清它**，
+            # 所以「待分析」只留给真正从没进过大模型的人。
+            "insight_at": "TEXT",
+            "insight_state": "TEXT",
         },
         # v5.2：在职人员档案的完整入职登记表字段（老库由这里补列）。
         "employees": {
@@ -2355,6 +2422,14 @@ SELECT c.*,
        a.breakdown     AS breakdown,
        a.extract_mode  AS extract_mode,
        a.confidence    AS confidence,
+       -- v6.6.11：大模型分析状态（「待分析」判定只看它，不看档位是否为空）
+       a.insight_at    AS insight_at,
+       a.insight_state AS insight_state,
+       -- v6.6.11：这个**人**最近一次被模型分析的时间。多条投递时，旧投递分析过、
+       -- 这条新投递还没分析，也不能说"这个人从没进过模型"——HR 的口径是按人算的。
+       (SELECT i.created_at FROM candidate_insights i
+         WHERE i.candidate_id = c.id AND COALESCE(i.model, '') != ''
+         ORDER BY i.id DESC LIMIT 1) AS candidate_insight_at,
        a.resume_doc_id AS resume_doc_id,
        a.suggested_job_id AS suggested_job_id,
        sj2.title          AS suggested_job_title,
@@ -2407,9 +2482,16 @@ def app_status_display(item: dict) -> tuple[str, str]:
 
     所以现在只提示**真正卡住的事**：
       待归岗 → 没岗位就判不了档（学历门槛无从判定），先归岗
-      待分析 → 档位还没出来（模型没给结论），可点「重算自动分析」
+      分析中 → 刚归岗/改岗位，系统正在后台按新岗位 JD 重跑模型
+      待分析 → **从没进过大模型**（insight_at 为空），可点「重新分析」
+      待重算 → 以前分析过（insight_at 有值），但当前岗位的档位还没出来
+                （本次后台重算失败或还没跑），可点「重新分析」重试
       待复核 → 模型给了判断、HR 还没表达过态度（**唯一带"待办"味道的**，
                 而且它提示的是"看一眼"，不是"必须做动作"）
+
+    v6.6.11：`待分析` 的判定从"档位为空"改成"从没被模型分析过"（看 `insight_at`）。
+    为什么：归岗/改岗位会清空 `tier_suggested`（要按新岗位重判），旧口径会把一个
+    早就分析过的人打回「待分析」，看起来像从没分析过；HR 已明确指出这一点。
     其余情况返回空字符串——**不打扰**。HR 真的改了档位时，档位徽章本身就是信号。
 
     返回 `(标签, 说明)`；说明直接当界面 title 用。
@@ -2421,7 +2503,15 @@ def app_status_display(item: dict) -> tuple[str, str]:
         return "待归岗", ("这条投递还没归到岗位。未归岗不判档（学历门槛无从判定），"
                           "请先归岗或采纳系统给出的建议岗位")
     if not tier:
-        return "待分析", "已归岗，但档位还没出来（模型尚未给出结论）；可点「重算自动分析」"
+        state = str(item.get("insight_state") or "").strip().lower()
+        if state in ("queued", "running"):
+            return "分析中", ("已归岗，正在后台按该岗位 JD 用大模型分析档位；"
+                              "完成后状态会自动更新，无需手动操作")
+        if item.get("insight_at") or item.get("candidate_insight_at"):
+            return "待重算", ("这个人之前用大模型分析过，但当前岗位的档位还没出来"
+                              "（本次重算未完成或失败）；可点「重新分析」重试")
+        return "待分析", ("已归岗，但还没用大模型分析过；可点「重新分析」补上，"
+                          "或到列表上方点「分析未分析的人」批量补齐")
     if not confirmed:
         # 只在"模型给了判断、人还没看过"时提一句；不写成"必须确认"的口气
         return "待复核", ("还没复核过这个人的信息。认同系统给的建议档就点「复核」"
@@ -2953,8 +3043,16 @@ def candidate_detail(conn: sqlite3.Connection, cid: int) -> dict | None:
            FROM applications a LEFT JOIN jobs j ON j.id = a.job_id
            WHERE a.candidate_id = ? ORDER BY COALESCE(a.applied_at,'') DESC, a.id DESC""",
         (cid,)).fetchall()]
+    # v6.6.11：这个人是否有过模型分析（按人算，不只按当前投递）——
+    # 状态判定区分「从没分析过」和「分析过但这条投递的档位还没出」。
+    _ci = conn.execute(
+        "SELECT created_at FROM candidate_insights WHERE candidate_id = ? "
+        "AND COALESCE(model, '') != '' ORDER BY id DESC LIMIT 1", (cid,)).fetchone()
+    _cand_insight_at = _ci["created_at"] if _ci else None
     for _a in apps:
         # 每条投递的状态标签同样按实际情况给（完整档案的投递记录表要用）
+        if _cand_insight_at:
+            _a["candidate_insight_at"] = _cand_insight_at
         _a["status_display"], _a["status_hint"] = app_status_display(_a)
     docs = [_decode(dict(r)) for r in conn.execute(
         "SELECT * FROM documents WHERE candidate_id = ? ORDER BY id DESC", (cid,)).fetchall()]
@@ -3430,7 +3528,7 @@ APPLICATION_FIELD_LABEL = {
     "outcome": "结论", "interview_unit": "面试单位", "interview_date": "面试日期",
     "interview_slot": "面试时段", "interview_mode": "面试方式",
     "interview_place": "面试地点",
-    "interviewed_at": "进入面试时间", "offer_sent_at": "录用函发送时间",
+    "interviewed_at": "进入面试时间", "offer_sent_at": "录用函日期",
     "signed_at": "签约时间", "onboard_deadline": "入职最后期限",
     "onboard_status": "入职情况", "hire_unit": "录用单位",
     "sign_status": "签约情况",
@@ -3463,6 +3561,45 @@ def effective_sign_status(app: dict) -> str:
     return "未签约"
 
 
+def _promote_onboarding_after_fields(conn: sqlite3.Connection, aid: int,
+                                     cur: dict, changed: dict,
+                                     operator: str, role: str) -> None:
+    """维护了签约时间 / 入职期限 / 签约状态后，自动进入「待入职」（v6.6.12）。
+
+    业务口径（2026-11-30）：**签约时间一填、或入职最后期限一填，这个人就应该
+    是「待入职」**，不再要求 HR 另外手动点一次阶段。之后若改判毁约/拒签，
+    阶段保持在「待入职」，进度条在当前节点画红 ×（由 stages/UI 现有逻辑处理）。
+
+    放在 db 层而不是某个接口里：界面保存、助手提案、招聘进度快速归属
+    都会走 `update_application_fields`，规则只有一份才不会漂移。
+    """
+    _trigger = (
+        ("signed_at" in changed and str(changed.get("signed_at") or "").strip())
+        or ("onboard_deadline" in changed
+            and str(changed.get("onboard_deadline") or "").strip())
+        or (str(changed.get("sign_status") or "").strip() == "已签约")
+    )
+    if not _trigger:
+        return
+    order = stages_mod.all_stages()
+    if "待入职" not in order:
+        return
+    stage = stages_mod.normalize_stage(cur.get("stage"))
+    if stage not in order:
+        return
+    # 已到待入职 / 已结束（在待入职之后）都不回退，避免把人工推进改回去
+    if order.index(stage) >= order.index("待入职"):
+        return
+    try:
+        set_application_stage(conn, aid, "待入职", operator=operator, role=role,
+                              skip_auto_archive=True,
+                              expected_stage=str(cur.get("stage") or ""))
+    except ValueError as exc:
+        # 必填项/阶段并发变化等：字段已保存，阶段推进失败不应把整次保存炸掉
+        print(f"[onboard] 投递#{aid} 自动进入待入职失败（字段已保存）：{exc}",
+              file=sys.stderr)
+
+
 def update_application_fields(conn: sqlite3.Connection, aid: int, *,
                               operator: str = "HR", role: str = "recruiter",
                               outcome: str | None = None, **fields) -> dict | None:
@@ -3484,7 +3621,11 @@ def update_application_fields(conn: sqlite3.Connection, aid: int, *,
         patch["outcome"] = str(outcome).strip() or None
     for k, v in fields.items():
         if k in APPLICATION_WRITABLE and k != "outcome":
-            patch[k] = v if v is None or isinstance(v, str) else str(v)
+            v = v if v is None or isinstance(v, str) else str(v)
+            # v6.6.12：录用函只记日期，不记具体时刻（业务方 2026-11-30）。
+            if k == "offer_sent_at" and v:
+                v = str(v).strip()[:10] or None
+            patch[k] = v
 
     changed = {k: v for k, v in patch.items()
                if (cur.get(k) or None) != (v or None)}
@@ -3500,6 +3641,8 @@ def update_application_fields(conn: sqlite3.Connection, aid: int, *,
                   str(cur.get(k) or "（空）"),
                   f"{APPLICATION_FIELD_LABEL.get(k, k)} → {v or '（空）'}", operator, role)
     conn.commit()
+    # v6.6.12：签约时间/入职期限/已签约 → 自动进入「待入职」
+    _promote_onboarding_after_fields(conn, aid, cur, changed, operator, role)
     return get_application(conn, aid)
 
 
@@ -3945,22 +4088,52 @@ def purge_due_candidates(conn: sqlite3.Connection, days: int | None = None,
                                    "reason": "有签约/拒签/毁约记录，删除会破坏进度表或面试名单"})
             continue
         docs = conn.execute(
-            "SELECT file_name, file_path, archived_path FROM documents WHERE candidate_id = ?",
+            "SELECT id, file_name, file_path, archived_path FROM documents WHERE candidate_id = ?",
             (cid,)).fetchall()
         n_app = conn.execute("SELECT COUNT(*) AS n FROM applications WHERE candidate_id = ?",
                              (cid,)).fetchone()["n"]
         n_doc = len(docs)
+        # 同一份文件可能被别的候选人/投递复用（跨人同哈希只复用路径，不建第二条
+        # documents 行）。彻底删除 A 时若还有别人指向这条文件，不能物理删掉，
+        # 否则 B 的原件和台账一起消失。
+        _shared_doc = conn.execute(
+            "SELECT 1 FROM applications a JOIN documents d ON a.resume_doc_id = d.id "
+            "WHERE d.candidate_id = ? AND a.candidate_id <> ? LIMIT 1",
+            (cid, cid)).fetchone()
         for d in docs:
             for p in (d["archived_path"], d["file_path"]):
-                if p and p not in files:
-                    files.append(p)
+                if not p or p in files:
+                    continue
+                if _shared_doc:
+                    continue
+                _ref = conn.execute(
+                    "SELECT 1 FROM documents WHERE candidate_id <> ? AND "
+                    "(archived_path = ? OR file_path = ?) LIMIT 1",
+                    (cid, p, p)).fetchone()
+                if _ref:
+                    continue
+                files.append(p)
         conn.execute("DELETE FROM candidate_skills WHERE candidate_id = ?", (cid,))
         conn.execute("DELETE FROM candidate_tags WHERE candidate_id = ?", (cid,))
         conn.execute("DELETE FROM candidate_insights WHERE candidate_id = ?", (cid,))
         conn.execute("DELETE FROM embeddings WHERE owner_type = 'candidate' AND owner_id = ?",
                      (cid,))
         conn.execute("DELETE FROM submission_events WHERE candidate_id = ?", (cid,))
-        conn.execute("DELETE FROM documents WHERE candidate_id = ?", (cid,))
+        # 跨人复用的原件（同一文档行被别人的投递 resume_doc_id 指着）：
+        # 不能跟 A 一起删，否则 B 的 resume_doc_id 变悬空。把台账改挂到引用者。
+        _keep_doc_ids = set()
+        for _d in docs:
+            _other = conn.execute(
+                "SELECT candidate_id, id FROM applications WHERE resume_doc_id = ? "
+                "AND candidate_id <> ? ORDER BY id LIMIT 1", (_d["id"], cid)).fetchone()
+            if _other:
+                conn.execute("UPDATE documents SET candidate_id = ?, application_id = ? "
+                             "WHERE id = ?", (_other["candidate_id"], _other["id"], _d["id"]))
+                _keep_doc_ids.add(_d["id"])
+        _del_docs = [d["id"] for d in docs if d["id"] not in _keep_doc_ids]
+        if _del_docs:
+            conn.execute("DELETE FROM documents WHERE id IN (%s)" % ",".join("?" * len(_del_docs)),
+                         _del_docs)
         conn.execute("DELETE FROM applications WHERE candidate_id = ?", (cid,))
         _del = conn.execute(
             "DELETE FROM candidates WHERE id = ? AND COALESCE(archived_at,'') != ''",
@@ -4784,28 +4957,79 @@ def candidate_audit(conn: sqlite3.Connection, cid: int, limit: int = 50) -> list
     return [_decorate_audit(_decode(dict(r))) for r in conn.execute(sql, args).fetchall()]
 
 
-def candidate_email_state(conn: sqlite3.Connection, cid: int) -> dict:
-    """这位候选人**发过邮件没有**，以及最近一次的时间与主题。
+def insert_mail_send(conn: sqlite3.Connection, rec: dict) -> int:
+    """登记一封已发送邮件；正文与附件清单由发信路径写入。"""
+    cur = conn.execute(
+        "INSERT INTO mail_sends (candidate_id, application_id, to_addr, subject,"
+        " body_text, body_html, template_name, attachments_json, ok, error,"
+        " operator, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (rec.get("candidate_id"), rec.get("application_id"), rec.get("to_addr"),
+         rec.get("subject"), rec.get("body_text"), rec.get("body_html"),
+         rec.get("template_name"), rec.get("attachments_json"),
+         1 if rec.get("ok") else 0, rec.get("error"), rec.get("operator"),
+         rec.get("created_at") or now()))
+    conn.commit()
+    return int(cur.lastrowid)
 
-    判定口径（v1.25.8 起）：`entity='mail'` + `action='send'` + `before='ok'`。
-    `before` 是结构化结果码（ok/fail），发信路径里显式写入，不再靠人写的
-    `after` 摘要里的「成功」子串——本项目吃过"靠匹配文案字符串做判断"的亏
-    （改一次文案就静默失效）。老数据没有 before 标记，回退到 `after` 含「成功」。
+
+def set_mail_send_attachments(conn: sqlite3.Connection, sid: int, raw: str) -> None:
+    conn.execute("UPDATE mail_sends SET attachments_json=? WHERE id=?", (raw, sid))
+    conn.commit()
+
+
+def get_mail_send(conn: sqlite3.Connection, sid: int) -> dict | None:
+    row = conn.execute("SELECT * FROM mail_sends WHERE id=?", (int(sid),)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["attachments"] = json.loads(d.get("attachments_json") or "[]")
+    except (TypeError, ValueError):
+        d["attachments"] = []
+    return d
+
+
+def candidate_email_state(conn: sqlite3.Connection, cid: int) -> dict:
+    """这位候选人**发过邮件没有**，以及最近时间、主题与历史正文入口。
+
+    v6.6.29：新发送写入 `mail_sends`（正文+附件副本）；旧数据只有 audit_log，
+    主题从审计摘要解析、正文标记为不可回看。两者合并时，`mail_sends` 出现
+    之前的旧审计才补充，避免同一封在新表/旧审计里显示两次。
     """
     rows = conn.execute(
+        "SELECT id, subject, ok, created_at, attachments_json, body_text "
+        "FROM mail_sends WHERE candidate_id=? ORDER BY id DESC LIMIT 50",
+        (cid,)).fetchall()
+    items: list[dict] = []
+    for r in rows:
+        try:
+            atts = json.loads(r["attachments_json"] or "[]")
+        except (TypeError, ValueError):
+            atts = []
+        items.append({"at": r["created_at"] or "", "subject": r["subject"] or "",
+                      "ok": bool(r["ok"]), "send_id": r["id"],
+                      "has_body": bool(r["body_text"]),
+                      "attachments": [a.get("filename") for a in atts if a.get("filename")]})
+    # 新表出现之前的旧审计记录：正文无法补回，但时间/主题/成败仍要保留。
+    earliest = items[-1]["at"] if items else ""
+    audit_rows = conn.execute(
         "SELECT ts, COALESCE(after,'') AS a, COALESCE(before,'') AS b FROM audit_log "
         "WHERE entity='mail' AND action='send' AND entity_id=? "
         "ORDER BY id DESC LIMIT 50",
         (str(cid),)).fetchall()
-    items: list[dict] = []
-    for r in rows:
+    for r in audit_rows:
+        ts = r["ts"] or ""
+        if earliest and ts >= earliest:
+            continue
         after = r["a"] or ""
         ok = (r["b"] == "ok") or ("成功" in after)
         subject = ""
         m = re.search(r"主题：([^｜]*)", after)
         if m:
             subject = m.group(1).strip()
-        items.append({"at": r["ts"] or "", "subject": subject, "ok": ok})
+        items.append({"at": ts, "subject": subject, "ok": ok,
+                      "send_id": None, "has_body": False, "attachments": []})
+    items.sort(key=lambda x: x.get("at") or "", reverse=True)
     sent = [x for x in items if x["ok"]]
     if not sent:
         return {"sent": False, "count": 0, "last_at": "", "last_subject": "",
@@ -5580,6 +5804,38 @@ def list_dead_letters(conn: sqlite3.Connection, limit: int = 100) -> list[dict]:
         "WHERE dead_letter=1 ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()]
 
 
+def dead_letter_retry_uids(conn: sqlite3.Connection, mailbox: str,
+                           limit: int = 5, max_retry: int = 10) -> list[str]:
+    """下次收取时值得自动重试的死信 UID（最老的先来，单批限量）。
+
+    只取带 UID 的：没有 UID 的死信（eml/手工导入）走不了 IMAP 定点重抓。
+    `retry_count` 超过上限的不再自动试，避免一封永久坏的邮件每批都拖时间；
+    HR 仍可在死信页面手动重试。
+    """
+    rows = conn.execute(
+        "SELECT uid FROM email_messages WHERE dead_letter=1 AND mailbox=? "
+        "AND COALESCE(uid,'')<>'' AND COALESCE(retry_count,0)<=? "
+        "ORDER BY COALESCE(dead_at,''), id LIMIT ?",
+        (str(mailbox or "INBOX"), int(max_retry), max(0, int(limit)))).fetchall()
+    return [str(r["uid"]) for r in rows]
+
+
+def clear_dead_by_uid(conn: sqlite3.Connection, mailbox: str, uid: str) -> int:
+    """按 UID 清掉同一封邮件的死信占位行。
+
+    FETCH 失败时可能先写入 `imap:folder:uv:uid` 占位行，之后 FETCH 成功拿到的
+    message_id 是真实 Message-ID；如果只按本次 mid 清死信，占位行会永远 dead=1，
+    每批都被重新抓取。
+    """
+    if not uid:
+        return 0
+    cur = conn.execute(
+        "UPDATE email_messages SET dead_letter=0, dead_at=NULL, retry_count=0 "
+        "WHERE mailbox=? AND uid=?", (str(mailbox or "INBOX"), str(uid)))
+    conn.commit()
+    return int(cur.rowcount or 0)
+
+
 def list_emails(conn: sqlite3.Connection, limit: int = 100) -> list[dict]:
     return [_decode(dict(r)) for r in conn.execute(
         "SELECT * FROM email_messages ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()]
@@ -5950,6 +6206,7 @@ TOOL_LABEL = {
     "set_stage": "推进阶段", "set_tier": "调整档位", "add_tag": "添加标签",
     "add_note": "添加备注", "merge_candidates": "合并档案",
     "split_candidate": "撤销合并", "assign_job": "归岗 / 改岗位",
+    "unassign_job": "取消归岗",
     "suggest_job": "建议岗位", "mark_review": "标记已复核",
     "set_archive": "归档 / 取消归档", "archive_batch": "批量归档",
     "archive_by_year": "按年归档", "create_job": "新建岗位",
@@ -5963,10 +6220,16 @@ TOOL_LABEL = {
     "export_resume_bundle": "打包简历附件",
     "export_interview_ics": "导出面试日历",
     "update_interview_dict": "维护面试字典",
-    "save_mail_config": "修改发信配置", "save_model_config": "修改模型配置",
+    "save_mail_config": "修改发信配置", "save_mailbox_config": "修改收信配置",
+    "save_model_config": "修改模型配置",
     "save_settings": "修改系统设置",
     "remove_source_files": "移入回收站", "restore_source_files": "从回收站恢复",
     "rebuild_brief": "重算今日待办", "clear_chat_history": "清空对话历史",
+    "manage_conversation": "管理会话",
+    "manage_dead_letter": "处理发信死信",
+    "save_embedding_config": "修改向量配置",
+    "rebuild_search_index": "重建语义索引",
+    "manage_school_subject": "维护院校学科判断",
     "draft_email": "起草邮件", "preview_mail": "预览邮件模板",
     "list_mail_templates": "查看邮件模板", "get_mail_template": "查看模板正文",
 }

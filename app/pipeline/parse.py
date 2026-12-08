@@ -22,7 +22,7 @@ import threading
 from . import ocr as ocr_mod
 
 # v1.13.7：加图片格式（手机拍的简历、微信里存的图片）——靠 OCR 读
-SUPPORTED = (".pdf", ".docx", ".doc", ".txt", ".md",
+SUPPORTED = (".pdf", ".docx", ".doc", ".txt", ".md", ".xlsx",
              ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp")
 
@@ -370,8 +370,22 @@ def _parse_doc_with_antiword(path: str) -> str:
 
 
 def _parse_text(path: str) -> str:
-    with open(path, encoding="utf-8", errors="ignore") as fh:
-        return fh.read()
+    """纯文本解码：BOM/UTF-16/GB18030 都要认。
+
+    只用 utf-8 errors=ignore 会把 Windows 记事本导出的 GBK / UTF-16 文本
+    静默吃成残片（UTF-16 甚至满是 \\x00），而且引擎仍报成功。
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    for enc in ("utf-8-sig", "utf-16", "gb18030"):
+        try:
+            text = data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+        text = text.replace("\x00", "")
+        if text.strip():
+            return text
+    return data.decode("utf-8", errors="ignore").replace("\x00", "")
 
 
 def ocr_capabilities() -> dict:
@@ -437,9 +451,29 @@ def _parse_file_ex_uncached(path: str) -> tuple[str, str, bool]:
         # 否则界面显示已解析、原文却是空的，比明确标失败更难排查。
         return "", "ocr_empty", False
 
+    if low.endswith(".xlsx"):
+        try:
+            from openpyxl import load_workbook
+            wb = load_workbook(path, read_only=True, data_only=True)
+            rows: list[str] = []
+            try:
+                for ws in wb.worksheets:
+                    for row in ws.iter_rows(values_only=True):
+                        cells = [str(c).strip() for c in row
+                                 if c is not None and str(c).strip()]
+                        if cells:
+                            rows.append("\t".join(cells))
+            finally:
+                wb.close()
+            text = _clean("\n".join(rows))
+            return text, "xlsx", bool(text.strip())
+        except Exception:
+            return "", "xlsx_failed", False
+
     if low.endswith((".txt", ".md")):
         try:
-            return _clean(_parse_text(path)), "text", True
+            _txt = _clean(_parse_text(path))
+            return _txt, "text", bool(_txt.strip())
         except Exception:
             return "", "text_failed", False
 

@@ -23,12 +23,14 @@ import urllib.parse
 import urllib.request
 
 from .. import net
+from ..logs import get_logger, log_fields
 
 from . import context_governance as cg
 
 from ..paths import cfg as _cfg_path
 CONFIG_PATH = _cfg_path("model.json")
 SECRETS_PATH = _cfg_path("secrets.json")
+_LOG = get_logger("agent.llm")
 
 
 def mask_key(key) -> str:
@@ -196,6 +198,16 @@ def _retryable(exc: Exception) -> bool:
 def _post(path: str, payload: dict, cfg: dict) -> dict:
     """POST 非流式请求；对临时网络故障重试两次（1s/2s 退避）。"""
     last: Exception | None = None
+    _t0 = time.time()
+    _model = str(cfg.get("model") or "")
+    _host = ""
+    try:
+        _host = urllib.parse.urlparse(str(cfg.get("base_url") or "")).netloc
+    except Exception:                                         # noqa: BLE001
+        pass
+    _bytes = len(json.dumps(payload).encode("utf-8"))
+    _LOG.info("模型请求开始", extra=log_fields(
+        model=_model, host=_host, path=path, request_bytes=_bytes))
     for attempt in range(3):
         req = urllib.request.Request(
             f"{cfg['base_url'].rstrip('/')}{path}",
@@ -208,9 +220,17 @@ def _post(path: str, payload: dict, cfg: dict) -> dict:
         )
         try:
             with net.urlopen(req, timeout=cfg.get("timeout", 180)) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                body = json.loads(resp.read().decode("utf-8"))
+                _LOG.info("模型请求成功", extra=log_fields(
+                    model=_model, host=_host, path=path,
+                    attempt=attempt + 1, elapsed_ms=int((time.time() - _t0) * 1000)))
+                return body
         except Exception as exc:                           # noqa: BLE001
             last = exc
+            _LOG.warning("模型请求失败", extra=log_fields(
+                model=_model, host=_host, path=path, attempt=attempt + 1,
+                error=f"{type(exc).__name__}: {exc}",
+                elapsed_ms=int((time.time() - _t0) * 1000)))
             if attempt >= 2 or not _retryable(exc):
                 raise
             time.sleep(0.8 * (2 ** attempt))
@@ -330,6 +350,11 @@ def chat_stream(messages: list[dict], tools: list[dict] | None = None,
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice or "auto"
+    _t0 = time.time()
+    _model = str(cfg.get("model") or "")
+    _LOG.info("流式模型请求开始", extra=log_fields(
+        model=_model, messages=len(payload.get("messages") or []),
+        tools=len(tools or []), stream=True))
     def _open_stream(p: dict):
         req = urllib.request.Request(
             f"{cfg['base_url'].rstrip('/')}/chat/completions",
@@ -355,6 +380,9 @@ def chat_stream(messages: list[dict], tools: list[dict] | None = None,
             raise
     with resp:
         ctype = (resp.headers.get("Content-Type") or "").lower()
+        _LOG.info("流式模型已连接", extra=log_fields(
+            model=_model, content_type=ctype,
+            elapsed_ms=int((time.time() - _t0) * 1000)))
         if "application/json" in ctype:
             body = json.loads(resp.read().decode("utf-8"))
             msg = (body.get("choices") or [{}])[0].get("message") or {}
@@ -414,6 +442,9 @@ def chat_stream(messages: list[dict], tools: list[dict] | None = None,
             # 正常收尾：拿到 finish 后等 usage 超时，或连接已被服务端关闭
             if not saw_finish:
                 raise
+        _LOG.info("流式模型请求结束", extra=log_fields(
+            model=_model, saw_finish=saw_finish,
+            elapsed_ms=int((time.time() - _t0) * 1000)))
 
 
 def chat_json(system: str, user: str, cfg: dict | None = None) -> dict | None:

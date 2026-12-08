@@ -492,6 +492,54 @@ function toggleBatchOpsMenu(){
 }
 window.addEventListener('resize', placeBatchOpsPanel);
 window.addEventListener('scroll', placeBatchOpsPanel, true);
+/* 人才库「导出 ▾」：导出名单 / 下载初筛简历。跟批量菜单同一套浮层定位，
+   因为 .top2 有横向滚动，absolute 会被裁掉。 */
+function placePoolExportPanel(){
+  var p = document.getElementById('poolExportPanel');
+  var b = document.getElementById('btnPoolExport');
+  if(!p || !b || !p.classList.contains('on')) return;
+  var r = b.getBoundingClientRect();
+  var w = p.offsetWidth || 180;
+  p.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  p.style.top = Math.round(r.bottom + 4) + 'px';
+}
+function togglePoolExport(){
+  var p = document.getElementById('poolExportPanel');
+  if(!p) return;
+  var m = document.getElementById('morePanel');
+  var b = document.getElementById('batchPanel');
+  var o = document.getElementById('batchOpsPanel');
+  if(m) m.classList.remove('on');
+  if(b) b.classList.remove('on');
+  if(o) o.classList.remove('on');
+  p.classList.toggle('on');
+  if(p.classList.contains('on')) placePoolExportPanel();
+}
+window.addEventListener('resize', placePoolExportPanel);
+window.addEventListener('scroll', placePoolExportPanel, true);
+/* 「分析 ▾」：批量重新分析 / 分析未分析的人。这两个动作**不依赖勾选**，
+   所以留在未选择状态的动作栏里，不能只藏在批量菜单中。 */
+function placePoolMaintPanel(){
+  var p = document.getElementById('poolMaintPanel');
+  var b = document.getElementById('btnPoolMaint');
+  if(!p || !b || !p.classList.contains('on')) return;
+  var r = b.getBoundingClientRect();
+  var w = p.offsetWidth || 180;
+  p.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  p.style.top = Math.round(r.bottom + 4) + 'px';
+}
+function togglePoolMaint(){
+  var p = document.getElementById('poolMaintPanel');
+  if(!p) return;
+  ['morePanel','batchPanel','batchOpsPanel','poolExportPanel'].forEach(function(id){
+    var el = document.getElementById(id);
+    if(el) el.classList.remove('on');
+  });
+  p.classList.toggle('on');
+  if(p.classList.contains('on')) placePoolMaintPanel();
+}
+window.addEventListener('resize', placePoolMaintPanel);
+window.addEventListener('scroll', placePoolMaintPanel, true);
 /* 开着的时候窗口缩放 / 任一容器滚动（工具栏自己会横向滚），面板必须跟着走位，
    否则会停在旧坐标上，看起来像"又飘到别处去了"。 */
 window.addEventListener('resize', placeBatchPanel);
@@ -525,6 +573,22 @@ document.addEventListener('click', function(ev){
   if(panel.contains(ev.target) || (btn && btn.contains(ev.target))) return;
   panel.classList.remove('on');
 }, true);
+document.addEventListener('click', function(ev){
+  var panel = document.getElementById('poolExportPanel');
+  if(!panel || !panel.classList.contains('on')) return;
+  var btn = document.getElementById('btnPoolExport');
+  if(SEL_MENU && SEL_MENU.contains(ev.target)) return;
+  if(panel.contains(ev.target) || (btn && btn.contains(ev.target))) return;
+  panel.classList.remove('on');
+}, true);
+document.addEventListener('click', function(ev){
+  var panel = document.getElementById('poolMaintPanel');
+  if(!panel || !panel.classList.contains('on')) return;
+  var btn = document.getElementById('btnPoolMaint');
+  if(SEL_MENU && SEL_MENU.contains(ev.target)) return;
+  if(panel.contains(ev.target) || (btn && btn.contains(ev.target))) return;
+  panel.classList.remove('on');
+}, true);
 document.addEventListener('keydown', function(ev){
   if(ev.key !== 'Escape') return;
   var panel = document.getElementById('morePanel');
@@ -533,6 +597,10 @@ document.addEventListener('keydown', function(ev){
   if(batch) batch.classList.remove('on');
   var ops = document.getElementById('batchOpsPanel');
   if(ops) ops.classList.remove('on');
+  var exp = document.getElementById('poolExportPanel');
+  if(exp) exp.classList.remove('on');
+  var maint = document.getElementById('poolMaintPanel');
+  if(maint) maint.classList.remove('on');
 });
 function clearFilters(){
   ['kw','fEdu','fStage','fTier','fGender','fUniv','fBachelor','fCet','fOutcome',
@@ -677,6 +745,7 @@ function applyUrlState(){
     });
   }
   var ps = Number(p.get('page_size')); if(ps > 0) PAGE.page_size = ps;
+  if(PAGE.page_size === 25) PAGE.page_size = 50;   /* 25 已从选项移除 */
   var pg = Number(p.get('page')); if(pg > 0) PAGE.page = pg;
 }
 window.addEventListener('popstate', function(){
@@ -706,7 +775,7 @@ function query(){
   var kw = (document.getElementById('kw').value || '').trim();
   if(kw) p.push('kw=' + encodeURIComponent(kw));
   add('education','fEdu'); add('stage','fStage');
-  p.push('page=' + (PAGE.page || 1) + '&page_size=' + (PAGE.page_size || 25));
+  p.push('page=' + (PAGE.page || 1) + '&page_size=' + (PAGE.page_size || 50));
   add('gender','fGender'); add('univ','fUniv'); add('bachelor','fBachelor'); add('cet','fCet');
   add('outcome','fOutcome');
   /* ⚠️ 这两个参数原来**漏拼了**（业务方 2026-10-21：选「海外院校」点了没反应）。
@@ -755,6 +824,20 @@ function outcomeChip(o, stage){
   var good = (oc === '拟录用' || oc === '已签约');
   return '<span class="ochip ' + (good ? 'g' : 'r') + '">' + esc(oc) + '</span>';
 }
+/* 签约情况单独一枚标签：**拒签/毁约必须在左侧名单就能看到**。
+   否则人到了「待入职」后，左侧只剩阶段名，HR 看不出他已经毁约/拒签。
+   已签约也给一枚绿色标签，和“待入职”一起看更明确。 */
+function signStatusChip(x){
+  var ss = String((x && x.sign_status) || '').trim();
+  if(!ss || ss === '未签约'){
+    if(x && x.signed_at) ss = '已签约';      /* 老数据只有签约日期 */
+    else return '';
+  }
+  if(['已签约', '拒签', '毁约'].indexOf(ss) < 0) return '';
+  var good = ss === '已签约';
+  return '<span class="ochip ' + (good ? 'g' : 'r') + '" title="签约情况：' +
+    esc(ss) + '">' + esc(ss) + '</span>';
+}
 /* 投递的岗位 —— HR 筛人时最关心的第二个信息，紧跟学校 */
 function jobChip(x){
   if(x.job_title) return '<span class="jchip">' + esc(x.job_title) + '</span>';
@@ -789,25 +872,30 @@ function rowHtml(x){
     qual += '<span class="flagneutral" title="' + esc(x.status_hint || '') + '">' +
       esc(x.status_display) + '</span>';
   }
-  var tagline = stageChip(x.stage) + outcomeChip(x.outcome, x.stage) +
-    (x.search_score != null
-      ? '<span class="jchip sug">匹配 ' + (Math.round(x.search_score * 100) / 100) + '</span>'
-      : '') +
-    (x.search_hits && x.search_hits.length
-      ? '<span class="rtag-text">' +
-        x.search_hits.slice(0, 5).map(function(k){ return esc(k); }).join('、') +
-        '</span>'
-      : jobChip(x));
   return '<div class="row' + (CUR === x.id ? ' on' : '') + '" data-id="' + x.id + '"' +
     ' role="button" tabindex="0" aria-label="打开 ' + nm + ' 的档案">' +
     '<div class="rowbar"></div>' +
     '<div class="chk"><input type="checkbox" data-id="' + x.id + '"' +
       (SEL[x.id] ? ' checked' : '') + '></div>' +
     '<div class="av">' + esc((x.name || '?').slice(0,1)) + av + '</div>' +
-    '<div style="min-width:0">' +
-      '<div class="nm">' + nm + '</div>' +
-      '<div class="sub">' + esc(sub) + qual + '</div>' +
-      '<div class="sub rtags">' + tagline + '</div>' +
+    '<div class="rowmain" style="min-width:0">' +
+      '<div class="rowtop">' +
+        '<span class="nm">' + nm + '</span>' +
+        /* 岗位紧跟学校，放在同一行；阶段/结论仍留第二行。 */
+        '<span class="rowmeta">' + esc(sub) + jobChip(x) + '</span>' +
+      '</div>' +
+      '<div class="sub rtags">' + stageChip(x.stage) + qual +
+        signStatusChip(x) + outcomeChip(x.outcome, x.stage) +
+        (x.search_score != null
+          ? '<span class="jchip sug">匹配 ' +
+            (Math.round(x.search_score * 100) / 100) + '</span>'
+          : '') +
+        (x.search_hits && x.search_hits.length
+          ? '<span class="rtag-text">' +
+            x.search_hits.slice(0, 5).map(function(k){ return esc(k); }).join('、') +
+            '</span>'
+          : '') +
+      '</div>' +
     '</div>' +
     '<div class="tier ' + esc(t) + '">' + esc(t || '–') + '</div>' +
   '</div>';
@@ -839,7 +927,7 @@ function renderPager(){
     '<span class="hint">页</span></span>' +
     '<span class="pgwrap">每页' +
       '<select class="sel" style="height:26px" onchange="setPageSize(this.value)">' +
-        [25, 50, 100, 200].map(function(n){
+        [50, 100, 200].map(function(n){
           return '<option value="' + n + '"' + (String(PAGE.page_size) === String(n) ? ' selected' : '') + '>' + n + '</option>';
         }).join('') + '</select>人</span>';
 }
@@ -850,7 +938,7 @@ function gotoPage(p){
   document.getElementById('list').scrollTop = 0;
 }
 function setPageSize(n){
-  PAGE.page_size = Number(n) || 20;
+  PAGE.page_size = Number(n) || 50;
   PAGE.page = 1;
   load();
 }
@@ -951,12 +1039,13 @@ function renderList(){
   var total = (PAGE && PAGE.total != null) ? PAGE.total : ITEMS.length;
   document.getElementById('count').innerHTML =
     '共 <b class="num">' + total + '</b> 人';
-  if(!ITEMS.length){ el.innerHTML = '<div class="empty">没有符合条件的候选人</div>'; return; }
+  if(!ITEMS.length){ el.innerHTML = '<div class="empty">没有符合条件的候选人</div>'; syncSel(); return; }
   el.innerHTML = ITEMS.map(rowHtml).join('');
   bindListOnce();
   hydrateAvatars(el);
   var all = document.getElementById('chkAll');
   if(all){ all.checked = ITEMS.length > 0 && ITEMS.every(function(x){ return SEL[x.id]; }); }
+  syncSel();
 }
 /* 只切换列表里的高亮行，不重建列表（v3.0.3）。
    pick() 原来第一件事就是 renderList()，而那会重写 25 行 HTML、
@@ -1124,12 +1213,21 @@ var COMPARE_MAX = 10;
 var COMPARE_IDS = [];
 var COMPARE_DATA = {};
 var COMPARE_ACTIVE = null;
+/* 相似候选人面板：挂起列表独立于勾选框，点卡片只加入/移出对比，不跳详情。 */
+var SIM_PINS = [];
+var SIM_NAMES = {};
+var SIM_LAST = [];
+var SIM_CACHE = {};
+/* 点卡片后就在后台“打开”完整档案（只存数据、不渲染），不进入 COMPARE_DATA。 */
+var SIM_DATA = {};
+var SIM_LOADING = {};
 
 /* ---------- 概览 ---------- */
 async function showOverview(){
   var seq = ++DETAIL_SEQ;
   MODE = 'overview'; CUR = null;
   COMPARE_IDS = []; COMPARE_DATA = {}; COMPARE_ACTIVE = null;
+  clearSimilarSelection();
   renderList();
   var box = document.getElementById('detail');
   box.classList.remove('comparing');
@@ -1138,11 +1236,16 @@ async function showOverview(){
   box.innerHTML = '<div class="hint">读取概览…</div>';
   /* 两个请求互不依赖，必须并行（v3.0.3）。原来是串行 await，
      等于白白多等一个完整往返 —— 而这是**打开页面第一眼**看到的东西。 */
-  var _ov = await Promise.all([api('/api/stats'), api('/api/brief/today'), api('/api/jobs')]);
+  var _ov = await Promise.all([api('/api/stats'), api('/api/brief/today'),
+                               api('/api/jobs'), api('/api/proposals')]);
   /* 概览晚返回不能覆盖用户刚打开的档案。 */
   if(seq !== DETAIL_SEQ || MODE !== 'overview') return;
-  var st = _ov[0], br = _ov[1], jobsResp = _ov[2];
+  var st = _ov[0], br = _ov[1], jobsResp = _ov[2], propResp = _ov[3];
   if(st.__err){ box.innerHTML = '<div class="hint">' + esc(st.__err) + '</div>'; return; }
+  var _props = ((propResp && !propResp.__err && propResp.items) || [])
+    .filter(function(x){ return x.status === '待确认'; });
+  PROPS = _props;
+  PROPS_LOADED = true;
   var tiers = st.tiers || {}, stages = st.stages || {};
   function num(label, v, hint){
     return '<div class="stat"><div class="stat-n num">' + v + '</div>' +
@@ -1166,6 +1269,21 @@ async function showOverview(){
   var _head = String(br.headline || '').trim();
   var _first = String(((br.priorities || [])[0] || {}).title || '').trim();
   if(_head && _head === _first) _head = '';
+  /* v6.6.17：待确认提案并入「今日待办」——它就是今天要处理的事，
+     不再单独占用顶部按钮和一条可折叠横条。列表内部滚动，操作按钮仍在行内。 */
+  var propsHtml = '';
+  if(_props.length){
+    propsHtml = '<div class="ov-props">' +
+      '<div class="ov-props-h"><span id="propCount">待确认提案（' + _props.length + '）</span>' +
+        '<span class="pacts">' +
+          '<button class="btn sm" onclick="decideAllProps(\'approve\')">全部确认</button>' +
+          '<button class="btn sm" onclick="decideAllProps(\'reject\')">全部拒绝</button>' +
+        '</span></div>' +
+      '<div class="ov-props-list">' + _props.map(propRowHtml).join('') + '</div>' +
+    '</div>';
+  }
+  var _todoCount = _prios.length + _props.length;
+  window.OV_TODO_BASE = _prios.length;
   box.innerHTML =
     '<div class="dhead"><div style="min-width:0">' +
       '<div class="dname">今日概览</div>' +
@@ -1187,11 +1305,12 @@ async function showOverview(){
         '<div class="ov-jobs"><h3>岗位投递人数</h3>' +
           '<div class="ov-jobs-note">按未归档投递数统计</div>' +
           jobBars(jobsResp) + '</div></div>' +
-      '<div class="ovcol"><h3>今日待办' +
-        (_prios.length ? '（' + _prios.length + '）' : '') + '</h3>' +
+      '<div class="ovcol"><h3>今日待办<span id="ovTodoCount">' +
+        (_todoCount ? '（' + _todoCount + '）' : '') + '</span></h3>' +
         (_head ? '<div class="sum">' + esc(_head) + '</div>' : '') +
+        propsHtml +
         (todo ? '<div class="ov-todos">' + todo + '</div>'
-              : '<div class="hint ov-todos">今天没有需要优先处理的事</div>') +
+              : (_props.length ? '' : '<div class="hint ov-todos">今天没有需要优先处理的事</div>')) +
       '</div>' +
     '</div>';
   Array.prototype.forEach.call(box.querySelectorAll('.todo'), function(el){
@@ -1353,13 +1472,45 @@ function renderCompare(){
   if(COMPARE_ACTIVE) openPinnedProfile(COMPARE_ACTIVE);
 }
 
+/* 把候选人挂到“对比档案”的页签池：当前人保留，新点的人直接成为激活页签。 */
+function _mountPinned(id, d){
+  id = Number(id);
+  if(!d || d.__err || !id) return;
+  /* 单人详情下点相似人：**当前人保留为第一个页签，新点的人直接成为激活页签**。
+     用户不必再点一次页签，也不会把原候选人关闭。 */
+  if(MODE === 'detail' && CUR && CUR_DETAIL && COMPARE_IDS.indexOf(Number(CUR)) < 0){
+    COMPARE_IDS.push(Number(CUR));
+    COMPARE_DATA[Number(CUR)] = CUR_DETAIL;
+  }
+  if(MODE === 'detail' && CUR) COMPARE_ACTIVE = Number(CUR);
+  if(COMPARE_IDS.indexOf(id) < 0) COMPARE_IDS.push(id);
+  COMPARE_DATA[id] = d;
+  /* 静默打开：只加入对比页签池，**不改变当前显示的档案/激活页签**。 */
+  var tabs = document.querySelector('.pinned-tabs');
+  if(tabs){
+    tabs.outerHTML = pinnedTabsHtml();
+  }else if(MODE === 'detail' && CUR && CUR_DETAIL){
+    /* 页签必须放进 cockpit-main 的第一列；直接插进 #detail 会被 grid 排到
+       主内容之后（实测 top 在整页底部，看起来"没有打开"）。 */
+    var host = document.querySelector('.cockpit-main') || document.getElementById('detail');
+    if(host){
+      var scroll = host.scrollTop || 0;
+      host.insertAdjacentHTML('afterbegin', pinnedTabsHtml());
+      host.scrollTop = scroll;
+    }
+  }
+}
+function _candidateLabel(id){
+  return SIM_NAMES[id] || (COMPARE_DATA[id] || {}).name ||
+    (SIM_DATA[id] || {}).name || ('#' + id);
+}
 function pinnedTabsHtml(){
   return '<div class="pinned-tabs"><div class="pinned-tab-list">' +
     COMPARE_IDS.map(function(id){
       var d = COMPARE_DATA[id] || {};
       return '<div class="pinned-tab' + (Number(id) === Number(COMPARE_ACTIVE) ? ' on' : '') +
-        '" title="' + esc(d.name || '未识别') + '" onclick="activatePinnedTab(' + id + ')">' +
-        '<span class="pt-name">' + esc(d.name || '未识别') + '</span>' +
+        '" title="' + esc(d.name || _candidateLabel(id)) + '" onclick="activatePinnedTab(' + id + ')">' +
+        '<span class="pt-name">' + esc(d.name || _candidateLabel(id)) + '</span>' +
         '<button class="pt-x" title="关闭这个档案" aria-label="关闭这个档案" onclick="event.stopPropagation();closeCompareCard(' +
           id + ')">×</button></div>';
     }).join('') +
@@ -1383,10 +1534,15 @@ function openPinnedProfile(cid){
      上一次留下的“主区 + 检查器”网格，出现几条空白列和挤压的档案。 */
   box.classList.remove('cockpit-on');
   box.classList.add('comparing');
-  box.removeAttribute('aria-busy');
-  box.innerHTML = pinnedTabsHtml() +
-    '<div class="pinned-profile" id="pinnedProfile"></div>';
+  /* 上面 #detail 是两层容器，完整档案必须挂进内层 .pinned-profile；
+     之前写进 box 会在下一次 openPinnedProfile 重建 innerHTML 时被清掉。 */
   var pinned = document.getElementById('pinnedProfile');
+  if(!pinned){
+    box.innerHTML = pinnedTabsHtml() + '<div class="pinned-profile" id="pinnedProfile"></div>';
+    pinned = document.getElementById('pinnedProfile');
+  }
+  var tabBar = document.querySelector('.pinned-tabs');
+  if(tabBar) tabBar.outerHTML = pinnedTabsHtml();
   pinned.innerHTML = fullDetail(d);
   /* 对比也使用单人档案的同一套工作台 + AI 检查器布局；每个固定标签切换时
      传入当前候选人的 d，右侧 AI 判断自然跟着当前人走。 */
@@ -1399,6 +1555,7 @@ function openPinnedProfile(cid){
   edInit(document.getElementById('pinnedProfile'));
   loadAudit(d.id);
   CUR_SNAP = formSnapshot(d);
+  refreshSaveState();
   box.scrollTop = 0;
   box.classList.remove('swap'); void box.offsetWidth; box.classList.add('swap');
   killAutofill();
@@ -1412,8 +1569,15 @@ function activatePinnedTab(cid){
 async function compareChecked(){
   var ids = Object.keys(SEL).filter(function(k){ return SEL[k]; }).map(Number);
   if(ids.length < 2){ toast('请至少勾选 2 位候选人', 'warn'); return; }
+  await openCompareIds(ids);
+}
+/* 对比入口统一收口：勾选框批量对比、相似候选人面板的「开始对比」都走这里。
+   `preloaded` 是相似面板在后台已经取回的完整档案，有就直接用，避免重复请求。 */
+async function openCompareIds(ids, preloaded){
+  ids = (ids || []).map(Number).filter(function(x){ return x > 0; });
+  if(ids.length < 2){ toast('请至少选择 2 位候选人', 'warn'); return; }
   if(ids.length > COMPARE_MAX){
-    toast('最多固定 ' + COMPARE_MAX + ' 个完整档案，请减少勾选', 'warn');
+    toast('最多固定 ' + COMPARE_MAX + ' 个完整档案，请减少选择', 'warn');
     return;
   }
   COMPARE_IDS = ids;
@@ -1422,13 +1586,22 @@ async function compareChecked(){
   renderList();
   var box = document.getElementById('detail');
   box.classList.remove('cockpit-on');
-  box.innerHTML = '<div class="hint">正在读取 ' + ids.length + ' 份完整档案…</div>';
-  var rows = await Promise.all(ids.map(function(id){
-    return api('/api/candidates/' + id);
-  }));
-  rows.forEach(function(d, i){
-    if(d && !d.__err) COMPARE_DATA[ids[i]] = d;
+  var data = {};
+  Object.keys(preloaded || {}).forEach(function(k){
+    if(preloaded[k] && !preloaded[k].__err) data[Number(k)] = preloaded[k];
   });
+  var missing = ids.filter(function(id){ return !data[id]; });
+  var rows = [];
+  if(missing.length){
+    box.innerHTML = '<div class="hint">正在读取 ' + missing.length + ' 份完整档案…</div>';
+    rows = await Promise.all(missing.map(function(id){
+      return api('/api/candidates/' + id);
+    }));
+    rows.forEach(function(d, i){
+      if(d && !d.__err) data[missing[i]] = d;
+    });
+  }
+  COMPARE_DATA = data;
   COMPARE_IDS = ids.filter(function(id){ return !!COMPARE_DATA[id]; });
   if(!COMPARE_IDS.length){
     box.innerHTML = '<div class="miss">档案读取失败，请稍后重试</div>';
@@ -1438,11 +1611,23 @@ async function compareChecked(){
   openPinnedProfile(COMPARE_ACTIVE);
 }
 
+/* 关闭对比/离开对比后，右侧相似候选人的“已打开”状态必须一起清空；
+   否则再次点同一张卡片会被当成“移出”，表现为点了没反应。 */
+function clearSimilarSelection(){
+  SIM_PINS = [];
+  SIM_DATA = {};
+  SIM_LOADING = {};
+  var tray = document.getElementById('simTray');
+  if(tray){ tray.hidden = true; tray.innerHTML = ''; }
+}
 function closeCompareCard(cid){
   var oldActive = Number(COMPARE_ACTIVE);
   var oldIndex = COMPARE_IDS.findIndex(function(x){ return Number(x) === Number(cid); });
   COMPARE_IDS = COMPARE_IDS.filter(function(x){ return Number(x) !== Number(cid); });
   delete COMPARE_DATA[cid];
+  SIM_PINS = SIM_PINS.filter(function(x){ return Number(x) !== Number(cid); });
+  delete SIM_DATA[cid];
+  delete SIM_LOADING[cid];
   if(!COMPARE_IDS.length){ closeCompareAll(); return; }
   if(oldActive === Number(cid)){
     COMPARE_ACTIVE = Number(COMPARE_IDS[
@@ -1458,6 +1643,7 @@ function closeCompareAll(){
   COMPARE_IDS = [];
   COMPARE_DATA = {};
   COMPARE_ACTIVE = null;
+  clearSimilarSelection();
   MODE = 'overview';
   showOverview();
 }
@@ -1546,8 +1732,26 @@ function edInit(root){
 }
 /* ---------- 项目经历：按需拉取 + 缓存 ----------
    同一个人可能因面试字典异步到货而二次渲染；用一个共享 Promise，
-   避免两次渲染各发一次模型请求。 */
-var PROJECT_CACHE = {}, PROJECT_JOBS = {};
+   避免两次渲染各发一次模型请求。
+   ⚠️ 缓存必须能作废：后端在收到新简历/重新分析时会清空 projects_json，
+   如果前端还按 id 永久缓存，就会把上一版简历的项目经历一直显示出来。
+   PROJECT_SEQ 是每人的请求代次：作废后旧请求晚到也不能覆盖新结果。 */
+var PROJECT_CACHE = {}, PROJECT_JOBS = {}, PROJECT_SEQ = {};
+var PROJECT_CACHE_MAX = 60;
+function projectInvalidate(key){
+  key = String(key);
+  delete PROJECT_CACHE[key];
+  delete PROJECT_JOBS[key];
+  PROJECT_SEQ[key] = (PROJECT_SEQ[key] || 0) + 1;
+}
+function projectRemember(key, data){
+  key = String(key);
+  var keys = Object.keys(PROJECT_CACHE);
+  if(keys.length >= PROJECT_CACHE_MAX && !Object.prototype.hasOwnProperty.call(PROJECT_CACHE, key)){
+    delete PROJECT_CACHE[keys[0]];
+  }
+  PROJECT_CACHE[key] = data;
+}
 function projectFill(wrap, data){
   var html = projectSectionHtml(data);
   if(!html){
@@ -1558,9 +1762,12 @@ function projectFill(wrap, data){
 }
 async function loadProjects(d, box){
   var key = String(d.id);
+  var gen = PROJECT_SEQ[key] || 0;
   var wrap = box.querySelector('#projectWrap');
   if(!wrap) return;
   if(Object.prototype.hasOwnProperty.call(PROJECT_CACHE, key)){
+    d._projLoaded = true;
+    d._projLoading = false;
     projectFill(wrap, PROJECT_CACHE[key]);
     return;
   }
@@ -1570,20 +1777,27 @@ async function loadProjects(d, box){
         '<div class="hint proj-loading">正在从简历中提炼项目经历…</div>';
     }
   }, 350);
-  if(!PROJECT_JOBS[key]){
-    PROJECT_JOBS[key] = api('/api/candidates/' + d.id + '/projects');
+  var job = PROJECT_JOBS[key];
+  if(!job){
+    d._projLoading = true;
+    job = api('/api/candidates/' + d.id + '/projects');
+    PROJECT_JOBS[key] = job;
   }
   var r;
-  try{ r = await PROJECT_JOBS[key]; }
+  try{ r = await job; }
   catch(e){ r = {__err: String(e)}; }
   clearTimeout(timer);
-  delete PROJECT_JOBS[key];
+  d._projLoading = false;
+  if(PROJECT_JOBS[key] === job) delete PROJECT_JOBS[key];
+  /* 作废后已经发了新请求：这次晚到的旧结果只允许丢弃，不能覆盖新缓存。 */
+  if(gen !== (PROJECT_SEQ[key] || 0)) return;
   if(!r || r.__err || !r.ok){
     if(wrap && wrap.parentNode){ wrap.parentNode.removeChild(wrap); }
     return;
   }
   var data = {projects: r.projects || [], direction_summary: r.direction_summary || ''};
-  PROJECT_CACHE[key] = data;
+  projectRemember(key, data);
+  d._projLoaded = true;
   var live = box.querySelector('#projectWrap');
   if(!live || box.dataset.cid !== key) return;
   projectFill(live, data);
@@ -1600,6 +1814,20 @@ function openDetail(d){
      用 data-cid 判断"是不是真的换人了"——面试字典异步到货后会再走一遍 openDetail，
      那次不该把人已经滚到的位置再拉回顶部。 */
   var switched = box.dataset.cid !== String(d.id);
+  /* 项目经历缓存以后端为准：
+     · 后端说已提炼 → 用这次返回的内容覆盖旧缓存；
+     · 后端说未提炼（新简历/重新分析后）→ 作废旧缓存，避免旧项目一直显示；
+     · 同一个人因面试字典到货二次渲染时，刚拉到的缓存要保留，不能重复调模型。 */
+  var _pkey = String(d.id);
+  if(d.projects_checked){
+    projectRemember(_pkey, {
+      projects: (d.projects && d.projects.projects) || [],
+      direction_summary: (d.projects && d.projects.direction_summary) || ''
+    });
+    d._projLoaded = true;
+  } else if(!d._projLoaded && !d._projLoading){
+    projectInvalidate(_pkey);
+  }
   box.innerHTML = fullDetail(d);
   _wrapCockpit(box, d);
   ensureHireUnits();
@@ -1621,6 +1849,7 @@ function openDetail(d){
      而外面那个 `loadAudit` 只会在首次调用时跑一次（业务方 2026-10-21 实测卡在这里）。 */
   loadAudit(d.id);
   CUR_SNAP = formSnapshot(d);
+  refreshSaveState();
   /* 换人了 → 右栏整体淡入一次（唯一一处"整块入场"）。
      不做逐段 stagger：那是装饰，不是反馈。 */
   box.classList.remove('swap'); void box.offsetWidth; box.classList.add('swap');
@@ -1641,6 +1870,51 @@ function projectSectionHtml(p){
       '</div>';
     }).join('') + '</div></div>';
 }
+async function openMailSend(sid){
+  var r = await api('/api/mail/sends/' + Number(sid));
+  if(!r || r.__err || !r.ok){ toast((r && r.__err) || '读取发送记录失败', 'danger'); return; }
+  var atts = r.attachments || [];
+  var attHtml = atts.length
+    ? '<div style="margin-top:12px"><b>附件</b>' + atts.map(function(a){
+        var i = a.index;
+        if(!a.available){
+          return '<div class="hint">' + esc(a.filename || '附件') + '（副本已不在磁盘上）</div>';
+        }
+        return '<div class="doc"><span class="doc-n">' + esc(a.filename || '附件') +
+          '</span><span class="doc-a">' +
+          '<button class="btn sm" onclick="openMailAtt(' + Number(sid) + ',' + i + ',1)">在线打开</button> ' +
+          '<button class="btn sm" onclick="openMailAtt(' + Number(sid) + ',' + i + ',0)">下载</button>' +
+          '</span></div>';
+      }).join('') + '</div>'
+    : '<div class="hint" style="margin-top:10px">这封邮件没有附件</div>';
+  resultModal({
+    title: '邮件发送记录',
+    headline: r.subject || '（无主题）',
+    body: '<div style="white-space:normal;font-size:calc(14px * var(--ui-fs,1));color:var(--ink-2)">' +
+        '收件人：' + esc(r.to || '') + '　发送时间：' +
+        esc(String(r.created_at || '').replace('T', ' ').slice(0, 16)) +
+        '　结果：' + (r.ok_sent ? '成功' : '失败') +
+        (r.template_name ? '　模板：' + esc(r.template_name) : '') + '</div>' +
+      '<pre style="white-space:pre-wrap;word-break:break-word;max-height:46vh;overflow:auto;' +
+        'background:var(--surface-2,#f6f7f9);padding:12px;border-radius:8px;margin:12px 0 0;' +
+        'font:inherit;line-height:1.7">' + esc(r.body_text || '（没有保存正文）') + '</pre>' +
+      (r.error ? '<div style="margin-top:8px;color:var(--bad)">' + esc(r.error) + '</div>' : '') +
+      attHtml,
+    kind: r.ok_sent ? 'ok' : 'warn'
+  });
+}
+async function openMailAtt(sid, idx, inline){
+  /* 先同步开窗，再等票据：await 之后再 window.open 会被浏览器当弹窗拦掉。 */
+  var w = window.open('about:blank', '_blank');
+  try{
+    var u = await fileUrl('/api/mail/sends/' + Number(sid) + '/attachment?i=' + Number(idx),
+                          'mail_send', {id: sid, index: idx, inline: inline ? 1 : 0});
+    if(w) w.location.href = u; else window.location.href = u;
+  }catch(e){
+    if(w) try{ w.close(); }catch(_e){}
+    toast('附件打开失败：' + String(e), 'danger');
+  }
+}
 function stageProgressHtml(d){
   var stage = String((d && d.stage) || '').trim();
   if(!d || !d.application_id || !stage) return '';
@@ -1653,10 +1927,12 @@ function stageProgressHtml(d){
   if(idx < 0) idx = 0;
   var outcome = String((d && d.outcome) || '').trim();
   var sign = String((d && d.sign_status) || '').trim();
-  /* 面试不通过 / 拒签 / 毁约：停在当前节点，用红色 × 表示流程在这里终止。 */
+  var onboard = String((d && d.onboard_status) || '').trim();
+  /* 面试不通过 / 拒签 / 毁约 / 放弃入职：停在当前节点，用红色 × 表示流程在这里终止。 */
   var rejected = outcome === '不录用' ||
     ['拒签', '毁约'].indexOf(outcome) >= 0 ||
-    ['拒签', '毁约'].indexOf(sign) >= 0;
+    ['拒签', '毁约'].indexOf(sign) >= 0 ||
+    onboard === '放弃';
   var steps = order.map(function(s, i){
     var cls = i <= idx ? ' done' : '';
     if(i === idx) cls += ' current';
@@ -2102,8 +2378,8 @@ function fullDetail(d){
          挂在顶部常驻条上反而离人最远；
        · 新增绿色「写邮件」，点一下直接跳到写邮件页并带好这个人。 */
   var actionBar = '<div class="detail-toolbar"><div class="dact">' +
-    '<button class="btn primary" onclick="saveAll(' + d.id + ',' + (d.application_id || 0) + ')">保存更正</button>' +
-    '<button class="btn ai-fallback" onclick="reanalyze(' + d.id + ')">重新分析</button>' +
+    '<button class="btn primary quiet" id="btnSaveAll" onclick="saveAll(' + d.id + ',' + (d.application_id || 0) + ')" disabled>保存更正</button>' +
+    '<button class="btn ghost ai-fallback" onclick="reanalyze(' + d.id + ')">重新分析</button>' +
     (d.application_id
       ? '<select id="stageSel" class="stagesel" title="推进阶段（写审计）">' +
         (STAGE_CFG.order || []).filter(function(k){
@@ -2114,19 +2390,19 @@ function fullDetail(d){
           return '<option value="' + esc(k) + '"' + (k === stage ? ' selected' : '') + '>' +
             esc(k) + '</option>';
         }).join('') + '</select>' : '') +
-    '<button class="btn" onclick="archiveOne(' + d.id + ')">归档</button>' +
+    '<button class="btn danger" onclick="archiveOne(' + d.id + ')" title="归档这个候选人（可在归档页恢复）">归档</button>' +
   '</div></div>';
 
   /* 姓名行右侧的动作组（复制信息 / 推进初筛 / 复核 / 写邮件）。
      写邮件排最后且是绿色 —— 它是这条链路上"下一步要做的事"，
      前三项是"顺手记一下"，视觉上不该和它抢。 */
   var headAct = '<div class="dhead-act">' +
-    '<button class="btn" onclick="copyBasicInfo()" ' +
+    '<button class="btn ghost" onclick="copyBasicInfo()" ' +
       'title="复制姓名 / 性别 / 电话 / 邮箱为纯文本">复制信息</button>' +
     (d.application_id && stage === (STAGE_CFG.default_stage || '新投递')
-      ? '<button class="btn" id="btnAdv">推进初筛通过</button>' : '') +
+      ? '<button class="btn primary sm" id="btnAdv">推进初筛通过</button>' : '') +
     (d.application_id
-      ? '<button class="btn' + (isReviewed ? ' reviewed' : '') + '" id="btnReview" '
+      ? '<button class="btn ghost' + (isReviewed ? ' reviewed' : '') + '" id="btnReview" '
         + 'data-undo="' + (isReviewed ? '1' : '0') + '" '
         + 'title="' + (isReviewed ? '已复核 · 点击撤销复核' : '标记这个人的档案已经复核过') + '">'
         + (isReviewed ? '✓ 已复核' : '标记已复核') + '</button>' : '') +
@@ -2143,7 +2419,6 @@ function fullDetail(d){
     if(_slotRange) _slotVal = _slotRange;
   }
   var _slotOpts = interviewSlotOptions(d.edu_level);
-  var _slotPreset = _slotOpts.indexOf(_slotVal) >= 0;
 
   /* 操作条与个人信息完全分离：先铺右上操作条，再从下一行开始个人档案。 */
   return actionBar +
@@ -2201,11 +2476,11 @@ function fullDetail(d){
       if(d.application_id && stage){
         tags += '<span class="chipl stagechip" title="当前阶段">' + esc(stage) + '</span>';
       }
-      tags += outcomeChip(d.outcome || '', stage);
-      /* 录用函已发（系统内发出会自动记时间；线下发的可以手填）—— 有就挂个标，
+      tags += signStatusChip(d) + outcomeChip(d.outcome || '', stage);
+      /* 录用函已发（系统内发出会自动记日期；线下发的可以手填）—— 有就挂个标，
          免得"到底发没发"要去翻审计。 */
       if(d.offer_sent_at){
-        tags += '<span class="chipl offerchip" title="录用函发出时间">录用函 ' +
+        tags += '<span class="chipl offerchip" title="录用函日期">录用函 ' +
           esc(String(d.offer_sent_at).slice(5, 10).replace('-', '/')) + '</span>';
       }
       if(parseFailed){
@@ -2289,19 +2564,12 @@ function fullDetail(d){
           '<input id="ivDate" type="date" value="' +
             esc(String(d.interview_date || '').slice(0, 10)) + '"></span>' +
         '<span class="fld"><span class="fl">面试时间</span>' +
-          '<div class="ivslot">' +
-            '<select id="ivSlotSel" class="vsel" onchange="ivSlotPicked(this.value)">' +
-              '<option value="">固定时段…</option>' +
-              _slotOpts.map(function(x){
-                return '<option value="' + esc(x) + '"' +
-                  (x === _slotVal ? ' selected' : '') + '>' + esc(x) + '</option>';
-              }).join('') +
-              '<option value="__custom"' +
-                ((_slotVal && !_slotPreset) ? ' selected' : '') + '>手动输入…</option>' +
-            '</select>' +
-            '<input id="ivSlot" placeholder="09:30-10:00" ' +
-              'title="支持 09:30-10:00、9点-9点30、上午9:00-9:30；只填开始时间时按学历时长自动补结束" ' +
-              'value="' + esc(_slotVal) + '"></div></span>' +
+          '<input id="ivSlot" list="dlIvSlot" placeholder="09:30-10:00" ' +
+            'title="可从常用时段中选择，也可直接输入：09:30-10:00、9点-9点30、上午9:00-9:30；只填开始时间时按学历时长自动补结束" ' +
+            'value="' + esc(_slotVal) + '">' +
+          '<datalist id="dlIvSlot">' + _slotOpts.map(function(x){
+            return '<option value="' + esc(x) + '"></option>'; }).join('') +
+          '</datalist></span>' +
         '<span class="fld"><span class="fl">方式</span>' +
           '<input id="ivMode" list="dlIvMode" placeholder="现场面试" ' +
             'value="' + esc(d.interview_mode || '') + '"></span>' +
@@ -2316,23 +2584,19 @@ function fullDetail(d){
       '</div>' +
       /* 录用与入职：第二行，与面试事实之间一条细线 —— 它是"面试之后"的事。 */
       '<div class="ivrow">' +
+        /* v6.6.12：录用函只需日期；放在录用单位前面。 */
+        '<span class="fld"><span class="fl">录用函日期</span>' +
+          '<input id="obOffer" type="date" value="' +
+            esc(String(d.offer_sent_at || '').slice(0, 10)) + '"></span>' +
         /* v4.0.16：录用单位是招聘进度表的归属维度，和“面试单位”分开。
-           没有 edit_plan 的角色只读；本机模式/HR 可编辑。
-           这里先给免费输入 + datalist，届别单位还没导入时也不挡手输。 */
+           只有一个输入框 + datalist：既能从届别单位里选，也能直接手输。 */
         '<span class="fld"><span class="fl">录用单位</span>' +
-          '<div class="ivslot">' +
-            '<select id="obHireUnitSel" class="vsel" onchange="hireUnitPicked(this.value)"' +
-              (can('edit_plan') ? '' : ' disabled') + '>' +
-              hireUnitOptionsHtml(d.hire_unit || '') + '</select>' +
-            '<input id="obHireUnit" list="dlHireUnit" placeholder="如：钛所" value="' +
-              esc(d.hire_unit || '') + '"' + (can('edit_plan') ? '' : ' disabled') + '></div></span>' +
+          '<input id="obHireUnit" list="dlHireUnit" placeholder="如：钛所" value="' +
+            esc(d.hire_unit || '') + '"' + (can('edit_plan') ? '' : ' disabled') + '></span>' +
         '<datalist id="dlHireUnit">' + (RECRUIT_UNITS || []).map(function(u){
           return '<option value="' + esc(u) + '"></option>'; }).join('') + '</datalist>' +
         '<span class="fld"><span class="fl">签约情况</span>' +
           signStatusField(d) + '</span>' +
-        '<span class="fld"><span class="fl">录用函发出</span>' +
-          '<input id="obOffer" type="datetime-local" value="' +
-            esc(String(d.offer_sent_at || '').replace(' ', 'T').slice(0, 16)) + '"></span>' +
         '<span class="fld"><span class="fl">签约</span>' +
           '<input id="obSigned" type="date" value="' +
             esc(String(d.signed_at || '').slice(0, 10)) + '"></span>' +
@@ -2355,12 +2619,18 @@ function fullDetail(d){
     '<div class="sec"><h3>邮件发送记录（' + ((emailState.items || []).length) + '）</h3>' +
       ((emailState.items || []).length
         ? emailState.items.map(function(e){
+            var atts = (e.attachments || []);
             return '<div class="doc"><span class="doc-n">' +
               esc(String(e.at || '').replace('T', ' ').slice(0, 16)) + '　' +
-              esc(e.subject || '（无主题）') + '</span>' +
-              '<span class="doc-a"><span class="chipl ' +
-              (e.ok ? 'green' : 'gray') + '">' + (e.ok ? '成功' : '失败') +
-              '</span></span></div>';
+              esc(e.subject || '（无主题）') +
+              (atts.length ? '<span class="hint">　附件 ' + esc(String(atts.length)) + ' 份</span>' : '') +
+              '</span>' +
+              '<span class="doc-a">' +
+              (e.send_id
+                ? '<button class="btn sm" onclick="openMailSend(' + Number(e.send_id) + ')">查看内容</button> '
+                : '<span class="hint" style="margin-right:8px">旧记录未保存正文</span>') +
+              '<span class="chipl ' + (e.ok ? 'green' : 'gray') + '">' +
+              (e.ok ? '成功' : '失败') + '</span></span></div>';
           }).join('')
         : '<div class="hint">还没有发送过邮件</div>') +
     '</div>' +
@@ -2433,7 +2703,8 @@ function _cockpitTabFor(el){
   if(t.indexOf('简历原文') >= 0) return 'resume';
   /* 材料并进「简历」页：原件与补充附件放在原文上方。 */
   if(cls.indexOf('srcbar') >= 0 || t.indexOf('其他附件') >= 0) return 'resume';
-  if(t.indexOf('操作记录') >= 0) return 'audit';
+  /* 操作记录并入「简历」页，放在该页最末（DOM 里它本来就在最后）。 */
+  if(t.indexOf('操作记录') >= 0) return 'resume';
   if(cls.indexOf('ivsec') >= 0 || cls.indexOf('tier-sec') >= 0 ||
      t.indexOf('面试与录用') >= 0 || t.indexOf('备注') >= 0 ||
      t.indexOf('更多操作') >= 0 || t.indexOf('邮件发送记录') >= 0 ||
@@ -2475,8 +2746,7 @@ function _installCockpitTabs(main){
     _mats.forEach(function(el){ _resume.insertAdjacentElement('beforebegin', el); });
   }
   var defs = [
-    ['overview', '概览'], ['resume', '简历'], ['flow', '流程记录'],
-    ['audit', '操作记录']
+    ['overview', '概览'], ['flow', '流程记录'], ['resume', '简历']
   ].filter(function(x){ return keys[x[0]]; });
   if(!defs.length) return;
   var nav = document.createElement('nav');
@@ -2562,6 +2832,13 @@ function _cockpitSideHtml(d){
   h += '<div class="cockpit-ai-actions">' +
     '<button class="btn sm" onclick="reanalyze(' + Number(d.id) + ')">重新分析</button>' +
     '<button class="btn sm" onclick="getOutline(' + Number(d.id) + ')">面试提纲</button>' +
+    '</div>';
+  /* 右下角相似候选人：同学历/同院校层次/方向相近；点姓名只挂起对比，不跳详情。 */
+  h += '<div class="cockpit-similar" id="cockpitSimilar">' +
+    '<div class="cockpit-side-h"><h2>相似候选人</h2>' +
+      '<span class="hint">学历 · 院校层次 · 方向</span></div>' +
+    '<div class="sim-list" id="simList"><div class="hint">读取相似候选人…</div></div>' +
+    '<div class="sim-tray" id="simTray" hidden></div>' +
     '</div></div>';
   return h;
 }
@@ -2571,6 +2848,144 @@ function toggleCockpitAi(btn){
   var open = box.classList.toggle('expanded');
   if(btn) btn.textContent = open ? '收起完整分析' : '展开完整分析';
 }
+/* ---------- 右下角：相似候选人 ----------
+   点姓名只把这个人「挂起」到对比篮，不切换详情；点「开始对比」才进入对比视图。 */
+async function loadSimilarCandidates(cid, force){
+  cid = Number(cid);
+  var box = document.getElementById('simList');
+  if(!cid || !box) return;
+  box.dataset.cid = String(cid);
+  var cached = SIM_CACHE[cid];
+  if(!force && cached && Date.now() - cached.at < 60000){
+    SIM_LAST = cached.items || [];
+    renderSimilarList();
+    renderSimilarTray();
+    return;
+  }
+  box.innerHTML = '<div class="hint">读取相似候选人…</div>';
+  var r = await api('/api/search/similar?candidate_id=' + cid + '&top_k=5');
+  if(!box.isConnected || box.dataset.cid !== String(cid)) return;  /* 已切换候选人 */
+  if(r && r.__err){
+    box.innerHTML = '<div class="hint">相似候选人读取失败：' + esc(r.__err) + '</div>';
+    return;
+  }
+  SIM_LAST = (r && r.results) || [];
+  SIM_LAST.forEach(function(x){
+    SIM_NAMES[Number(x.candidate_id)] = x.name || ('#' + x.candidate_id);
+  });
+  SIM_CACHE[cid] = {at: Date.now(), items: SIM_LAST};
+  renderSimilarList();
+  renderSimilarTray();
+}
+function _simWhy(x){
+  var bits = [];
+  if(x.same_school) bits.push('同校');
+  if(x.same_major) bits.push('同方向');
+  if(!bits.length){
+    if(x.uni_tier && x.uni_tier !== '未识别') bits.push(x.uni_tier);
+    if(x.major) bits.push(x.major);
+  }
+  if(!bits.length && (x.skills || []).length) bits.push(x.skills.slice(0, 2).join('、'));
+  return bits.join(' · ');
+}
+function renderSimilarList(){
+  var box = document.getElementById('simList');
+  if(!box) return;
+  if(!SIM_LAST.length){
+    box.innerHTML = '<div class="hint sim-empty">暂无相似候选人（可能还没建立检索索引）</div>';
+    return;
+  }
+  box.innerHTML = SIM_LAST.map(function(x){
+    var id = Number(x.candidate_id);
+    var pinned = SIM_PINS.indexOf(id) >= 0;
+    var ready = !!SIM_DATA[id];
+    var loading = !!SIM_LOADING[id];
+    var meta = [x.education, x.school].filter(Boolean).join(' · ') || '学历/院校未识别';
+    var why = _simWhy(x);
+    var score = Math.round(Number(x.score || 0) * 100);
+    if(score > 99) score = 99;
+    var scoreTxt = loading ? '打开中…' : (ready ? '✓ 已打开 ' + score + '%' : score + '%');
+    return '<div class="sim-item' + (pinned ? ' on' : '') +
+        (ready ? ' ready' : '') + (loading ? ' loading' : '') +
+        '" data-id="' + id + '" role="button" tabindex="0" ' +
+        'onclick="toggleSimilarPin(' + id + ')" ' +
+        'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();toggleSimilarPin(' + id + ');}" ' +
+        'title="点击' + (pinned ? '移出' : '加入') + '对比并在后台打开档案（不跳转）">' +
+      '<span class="sim-name">' +
+        esc(x.name || ('#' + id)) + '</span>' +
+      '<span class="sim-score" title="综合相似度：向量内容 + 学历/院校层次/方向">' +
+        scoreTxt + '</span>' +
+      '<div class="sim-meta">' + esc(meta) + '</div>' +
+      (why ? '<div class="sim-why">' + esc(why) + '</div>' : '') +
+      '</div>';
+  }).join('');
+}
+function renderSimilarTray(){
+  var box = document.getElementById('simTray');
+  if(!box) return;
+  if(!SIM_PINS.length){ box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = '<span class="sim-tray-t">后台已打开 ' + SIM_PINS.length + ' 人</span>' +
+    SIM_PINS.map(function(id){
+      var ready = !!SIM_DATA[id];
+      return '<button type="button" class="sim-pin' + (ready ? ' ready' : '') +
+        '" onclick="removeSimilarPin(' + id + ')" ' +
+        'title="' + (ready ? '已打开，点击移出' : '正在打开，点击移出') + '">' +
+        (ready ? '✓ ' : '') + esc(SIM_NAMES[id] || ('#' + id)) + ' ×</button>';
+    }).join('');
+}
+async function toggleSimilarPin(id){
+  id = Number(id);
+  if(!id) return;
+  var i = SIM_PINS.indexOf(id);
+  if(i >= 0){
+    SIM_PINS.splice(i, 1);
+    renderSimilarList();
+    renderSimilarTray();
+    return;
+  }
+  if(SIM_PINS.length >= COMPARE_MAX){
+    toast('最多挂起 ' + COMPARE_MAX + ' 人', 'warn'); return;
+  }
+  SIM_PINS.push(id);
+  renderSimilarList();
+  renderSimilarTray();
+  if(SIM_DATA[id] || SIM_LOADING[id]) return;
+  /* 关键：点卡片只在后台“打开”档案：取回完整数据放到 SIM_DATA，
+     **不写 COMPARE_DATA、不渲染对比标签、不切 CUR、不重画详情**。 */
+  SIM_LOADING[id] = true;
+  renderSimilarList();
+  var d = await api('/api/candidates/' + id);
+  delete SIM_LOADING[id];
+  if(d && !d.__err){
+    SIM_DATA[id] = d;
+    /* 保持当前正在看的候选人不变；只把新档案挂到对比页签池，
+       像“对比档案”那样后台打开，HR 想看时再点顶部页签。 */
+    _mountPinned(id, d);
+  }else{
+    toast('相似档案读取失败：' + ((d && d.__err) || '未知错误'), 'warn');
+  }
+  if(document.getElementById('simList')){
+    renderSimilarList();
+    renderSimilarTray();
+  }
+}
+function removeSimilarPin(id){
+  id = Number(id);
+  SIM_PINS = SIM_PINS.filter(function(x){ return Number(x) !== id; });
+  /* 只从后台页签池移除；若当前正在看的就是他，回到列表里剩下的第一个。 */
+  var wasActive = Number(COMPARE_ACTIVE) === id;
+  COMPARE_IDS = COMPARE_IDS.filter(function(x){ return Number(x) !== id; });
+  delete COMPARE_DATA[id];
+  delete SIM_DATA[id];
+  if(wasActive && COMPARE_IDS.length){
+    COMPARE_ACTIVE = Number(COMPARE_IDS[0]);
+    openPinnedProfile(COMPARE_ACTIVE);
+  }
+  renderSimilarList();
+  renderSimilarTray();
+}
+function startSimilarCompare(){}  /* 已移除“开始对比”按钮：点击卡片即后台打开 */
 function _wrapCockpit(box, d){
   var main = document.createElement('div');
   main.className = 'cockpit-main';
@@ -2583,6 +2998,7 @@ function _wrapCockpit(box, d){
   box.appendChild(side);
   box.classList.add('cockpit-on');
   _installCockpitTabs(main);
+  loadSimilarCandidates(d.id);
 }
 
 /* 改某一段教育经历的学校 / 专业（业务方 2026-10-21）。
@@ -2835,6 +3251,55 @@ async function refreshDetailKeepCockpit(){
   if(box) box.scrollTop = scroll;
 }
 /* ---------- 动作 ---------- */
+/* v6.6.11：归岗/改岗位后，后端会在后台按新岗位 JD 用大模型重算档位（6~15 秒）。
+   界面不能停在旧档位上：先显示「分析中」，完成后自动刷新一次。
+   不做无限轮询：最多 20 次（约 1 分钟）；失败的会落 insight_state=failed，
+   刷新后状态显示「待分析/待重算」，HR 可以手动点「重新分析」。 */
+var ANALYSIS_WATCH_TIMER = null;
+async function watchAssignAnalysis(cid, appId){
+  if(!cid) return;
+  if(ANALYSIS_WATCH_TIMER){ clearInterval(ANALYSIS_WATCH_TIMER); ANALYSIS_WATCH_TIMER = null; }
+  var tries = 0, busy = false;
+  ANALYSIS_WATCH_TIMER = setInterval(async function(){
+    if(busy) return;
+    busy = true;
+    try{
+      tries++;
+      var r = await api('/api/candidates/' + cid);
+      if(!r || r.__err){ clearInterval(ANALYSIS_WATCH_TIMER); ANALYSIS_WATCH_TIMER = null; return; }
+      var apps = r.applications || [];
+      var a = appId
+        ? apps.filter(function(x){ return Number(x.id) === Number(appId); })[0]
+        : apps[0];
+      var st = a ? String(a.insight_state || '') : '';
+      var finished = !!a && (st === 'done' || st === 'failed');
+      if(finished || tries >= 20){
+        clearInterval(ANALYSIS_WATCH_TIMER); ANALYSIS_WATCH_TIMER = null;
+        if(CUR && Number(CUR) === Number(cid)) refreshDetailKeepCockpit();
+        if(st === 'done') toast('档位分析完成，已更新档案', 'ok');
+      }
+    } finally { busy = false; }
+  }, 3000);
+}
+/* 批量归岗/批量初筛：列表里出现「分析中」时按 5 秒刷新，全部结束后停。
+   最多 80 次（约 6.5 分钟），避免模型长时间排队时页面永远在后台请求。 */
+var LIST_WATCH_TIMER = null;
+function watchListAnalysis(){
+  if(LIST_WATCH_TIMER) clearInterval(LIST_WATCH_TIMER);
+  var tries = 0, busy = false;
+  LIST_WATCH_TIMER = setInterval(async function(){
+    if(busy) return;                 /* 上一轮列表还没回来时跳过，避免请求叠罗汉 */
+    busy = true;
+    try{
+      tries++;
+      await load();
+      var any = (ITEMS || []).some(function(x){ return x.status_display === '分析中'; });
+      if(!any || tries >= 80){
+        clearInterval(LIST_WATCH_TIMER); LIST_WATCH_TIMER = null;
+      }
+    } finally { busy = false; }
+  }, 5000);
+}
 async function setTier(aid, tier){
   var r = await api('/api/applications/' + aid + '/tier',
     {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({tier: tier})});
@@ -3360,7 +3825,7 @@ function ingestFinal(label, rep, ar){
     (num('other_reused') ? ('，补充附件已存在 ' + num('other_reused')) : '');
   var extra = num('insight_skipped') > 0
     ? '<div style="margin-top:8px;color:var(--ink-2)">有 ' + num('insight_skipped') +
-      ' 人未分析（"入库即分析"当前是关的）——可点「分析待分析的人」批量补上。</div>' : '';
+      ' 人未分析（"入库即分析"当前是关的）——可点「分析未分析的人」批量补上。</div>' : '';
   /* 异常/解析失败/无附件/重复跳过：不能只给一个数字，HR 需要知道是哪个人、
      哪份文件、什么原因。details 已由后端逐条带回（live 任务不截断）。 */
   var bad = (rep.details || []).filter(function(d){
@@ -3821,53 +4286,47 @@ function setAll(on){
 function syncSel(){
   var ids = Object.keys(SEL).filter(function(k){ return SEL[k]; }).map(Number);
   var n = ids.length;
-  /* 勾选**跨筛选/翻页保留**（批量操作需要）；选中数由各按钮文案表达，
-     不再在动作栏里塞一行会换行的说明（只在按钮 title 里保留提示）。 */
+  /* v6.6.17：动作栏分两态。勾选后整条切换为“已选 N 人”的批量动作栏，
+     未勾选时只保留收取/导入/导出/筛选，避免一排灰按钮常驻。 */
+  document.body.classList.toggle('pool-has-sel', n > 0);
+  var sc = document.getElementById('selCount');
+  if(sc) sc.textContent = String(n);
   var visible = {};
   (ITEMS || []).forEach(function(x){ visible[Number(x.id)] = 1; });
   var hidden = ids.filter(function(id){ return !visible[id]; }).length;
   var b = document.getElementById('btnArch');
-  b.textContent = '归档勾选（' + n + '）';
-  b.disabled = n === 0;
+  if(b) b.disabled = n === 0;
   var clearBtn = document.getElementById('btnClearSel');
   if(clearBtn) clearBtn.hidden = n === 0;
   var hint = document.getElementById('selHint');
   if(hint){
-    /* 勾选跨筛选保留的说明不再放在动作栏里：放大字号后它会被挤成竖排，
-       既难看又把工具栏撑出横向滚动。选择状态已经由各按钮上的计数表达。 */
     hint.style.display = 'none';
     hint.textContent = '';
   }
   var ops = document.getElementById('btnBatchOps');
   if(ops){
-    ops.textContent = '批量操作（' + n + '） ▾';
-    /* 菜单本身始终可开：没勾选时里面两项禁用，HR 能看到有哪些操作 */
+    ops.textContent = '更多 ▾';
     ops.disabled = false;
   }
   var ini = document.getElementById('btnInitial');
-  if(ini){
-    ini.textContent = '批量初筛通过（' + n + '）';
-    ini.disabled = n === 0;
-  }
+  if(ini) ini.disabled = n === 0;
   var ba = document.getElementById('btnBulkAssign');
   if(ba){
-    ba.textContent = '批量归岗（' + n + '）';
     ba.disabled = n === 0;
     if(hidden) ba.title = '注意：其中 ' + hidden + ' 人不在当前筛选结果中';
     else ba.removeAttribute('title');
   }
   var bb = document.getElementById('btnBatchBundle');
   if(bb){
-    bb.textContent = '下载选中简历（' + n + '）';
     bb.disabled = n === 0;
     if(hidden) bb.title = '注意：其中 ' + hidden + ' 人不在当前筛选结果中';
     else bb.removeAttribute('title');
   }
   var c = document.getElementById('btnCompare');
   if(c){
-    c.textContent = '对比档案（' + n + '/' + COMPARE_MAX + '）';
     c.disabled = n === 0;
-    c.title = n > 5 ? '最多固定 5 个档案，请减少勾选' : '选择 2-5 人后打开固定档案标签';
+    c.title = n > COMPARE_MAX ? '最多固定 ' + COMPARE_MAX + ' 个档案，请减少勾选'
+                              : '选择 2 人以上后打开固定档案标签';
   }
   /* 分页条上的「全选本页」：逐行勾选后也要同步文案（全选 ↔ 取消全选） */
   var pgs = document.getElementById('pgSelAll');
@@ -3909,6 +4368,7 @@ async function initialPassChecked(){
   if(chk) chk.checked = false;
   await load();
   if(CUR) pick(CUR);
+  if(r.analysis_queued) watchListAnalysis();
 }
 
 /* v4.3.0：批量归岗 —— 弹窗选择在招岗位，确认后逐人归岗 */
@@ -3964,6 +4424,7 @@ async function bulkAssignChecked(){
   if(chk) chk.checked = false;
   await load();
   if(CUR) pick(CUR);
+  if(r.analysis_queued) watchListAnalysis();
 }
 
 async function archiveChecked(){
@@ -4053,6 +4514,30 @@ function formDiff(){
 /* 一次保存整张档案改过的部分：基本信息 / 面试与录用 / 备注。
    分三次请求是因为后端本来就是三个职责不同的接口；在这里编排比造一个"什么都管"的接口稳。
    **没改的字段不提交**（避免把没填的项清成 NULL）。 */
+/* v6.6.17：没有改动时「保存更正」不再亮着；一旦编辑就变为可点主按钮。
+   只比较表单快照，不触发任何写操作。 */
+function refreshSaveState(){
+  var btn = document.getElementById('btnSaveAll');
+  if(!btn) return;
+  var dirty = false;
+  try{
+    var diff = formDiff();
+    dirty = !!(Object.keys(diff.基本信息).length ||
+               Object.keys(diff.面试与录用).length ||
+               diff.备注 !== null);
+  }catch(e){
+    dirty = true;
+  }
+  btn.disabled = !dirty;
+  btn.classList.toggle('dirty', dirty);
+  btn.classList.toggle('quiet', !dirty);
+}
+document.addEventListener('input', function(ev){
+  if(ev.target && ev.target.closest && ev.target.closest('#detail')) refreshSaveState();
+}, true);
+document.addEventListener('change', function(ev){
+  if(ev.target && ev.target.closest && ev.target.closest('#detail')) refreshSaveState();
+}, true);
 async function saveAll(cid, aid){
   var diff = formDiff();
   var nB = Object.keys(diff.基本信息).length;
@@ -4110,12 +4595,12 @@ async function openDoc(id, inline){
   var _loading = '<!doctype html><meta charset="utf-8"><title>正在准备预览…</title>' +
     '<body style="margin:0;height:100vh;display:flex;align-items:center;' +
     'justify-content:center;font:15px/1.7 system-ui,-apple-system,\'Microsoft YaHei\',sans-serif;' +
-    'color:#1d1d1f;background:#f5f5f7">' +
+    'color:#18181b;background:#f8fafc">' +
     '<div style="text-align:center">' +
-    '<div style="width:26px;height:26px;margin:0 auto 14px;border-radius:50%;' +
-    'border:3px solid #d2d2d7;border-top-color:#0071e3;animation:sp .8s linear infinite"></div>' +
+    '<div style="width:24px;height:24px;margin:0 auto 14px;border-radius:50%;' +
+    'border:2px solid #d4d4d8;border-top-color:#0071e3;animation:sp .8s linear infinite"></div>' +
     '<div style="font-weight:600;margin-bottom:6px">正在准备预览…</div>' +
-    '<div style="color:#6e6e73;font-size:13px">Word 文件需先转换为 PDF，首次约 5–10 秒；' +
+    '<div style="color:#8b8f98;font-size:13px">Word 文件需先转换为 PDF，首次约 5–10 秒；' +
     '同一份文件之后会直接打开。</div></div>' +
     '<style>@keyframes sp{to{transform:rotate(360deg)}}</style></body>';
   if(w){
@@ -4126,9 +4611,9 @@ async function openDoc(id, inline){
       try{
         w.document.open();
         w.document.write('<!doctype html><meta charset="utf-8"><body style="font:15px/1.8 ' +
-          'system-ui,\'Microsoft YaHei\',sans-serif;padding:28px;color:#1d1d1f">' +
-          '<b>预览失败</b><p style="color:#6e6e73">' + msg + '</p>' +
-          '<p style="color:#6e6e73">可以关闭本页，改用「下载」获取原文件。</p></body>');
+          'system-ui,\'Microsoft YaHei\',sans-serif;padding:28px;color:#18181b">' +
+          '<b>预览失败</b><p style="color:#8b8f98">' + msg + '</p>' +
+          '<p style="color:#8b8f98">可以关闭本页，改用「下载」获取原文件。</p></body>');
         w.document.close();
       }catch(e){}
     }else{
@@ -4907,6 +5392,7 @@ async function pick(id){
   }
   MODE = 'detail';
   COMPARE_IDS = []; COMPARE_DATA = {}; COMPARE_ACTIVE = null;
+  clearSimilarSelection();
   highlightRow(id);          /* 只换高亮，不重建列表（见 highlightRow 的说明） */
   /* 先把右栏换成新人的骨架屏；旧档案不能留到请求返回后再突然跳。 */
   var box = document.getElementById('detail');
@@ -7052,8 +7538,10 @@ function renderRecruitPage(){
           '</option>';
       }).join('') + '</select>';
   }
-  if(meta.can_edit) h += '<button class="btn" onclick="recruitNewYear()">新建届别</button>';
   if(meta.can_edit) h += '<button class="btn primary" onclick="recruitImport()">导入计划</button>';
+  h += '<details class="rp-more"><summary class="btn">更多 ▾</summary>' +
+    '<div class="rp-more-panel">';
+  if(meta.can_edit) h += '<button class="btn" onclick="recruitNewYear()">新建届别</button>';
   if(meta.can_export){
     h += '<select class="sel" id="rpExportKind">' +
       '<option value="official">官方版式</option>' +
@@ -7061,11 +7549,8 @@ function renderRecruitPage(){
       '<option value="roster">面试总名单</option></select>' +
       '<button class="btn btn-green" onclick="recruitExport()">导出</button>';
   }
-  h += '<button class="btn" onclick="initRecruit()">刷新</button>';
-  if(can('chat')){
-    h += '<button class="btn" onclick="recruitAskAssistant()">让助手总结</button>';
-  }
-  h += '</div></div>';
+  h += '<button class="btn" onclick="initRecruit()">刷新</button>' +
+    '</div></details></div></div>';
 
   if(!year){
     h += '<div class="rp-empty"><h3 style="margin:0 0 8px">还没有招聘届别</h3>' +
@@ -7157,7 +7642,13 @@ function renderRecruitProgress(body){
       : '<button class="btn" onclick="recruitToggleEdit(true)">编辑计划</button>';
     h += '<button class="btn" onclick="recruitAddUnit()">新增单位</button>';
   }
-  h += '</div>';
+  h += '<button class="btn primary rp-ai" onclick="recruitAskAssistant()" ' +
+    'title="让智能助手汇总当前招聘进度">' +
+    '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="M12 3l1.7 4.6L18.5 9l-4.8 1.4L12 15l-1.7-4.6L5.5 9l4.8-1.4L12 3Z"/>' +
+    '<path d="M19 14l.8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14Z"/>' +
+    '</svg>让助手总结</button>' +
+    '</div>';
 
   if(!rows.length){
     body.innerHTML = h + '<div class="rp-empty">当前筛选下没有计划行。' +
@@ -8671,8 +9162,8 @@ function chartNiceMax(v){
   var step = n <= 1 ? 1 : (n <= 2 ? 2 : (n <= 5 ? 5 : 10));
   return step * p;
 }
-var CHART_COLORS = ['#C56A45','#4E79A7','#59A14F','#E15759','#B07AA1',
-                    '#76B7B2','#EDC948','#9C755F'];
+var CHART_COLORS = ['#0071e3','#0ea5e9','#10b981','#f59e0b',
+                    '#0b6bb3','#f43f5e','#64748b','#14b8a6'];
 
 function parseMermaidPie(code){
   var title = '', rows = [];
@@ -9027,50 +9518,15 @@ function interviewSlotOptions(edu){
   });
   return out;
 }
-function ivSlotPicked(v){
-  var inp = document.getElementById('ivSlot');
-  if(!inp) return;
-  if(v === '__custom'){
-    inp.focus();
-    try{ inp.select(); }catch(_e){}
-    return;
-  }
-  if(v) inp.value = v;
-}
 /* 录用单位的候选来自招聘进度（RECRUIT_UNITS），但用户很可能没先打开过
-   招聘进度页；打开档案时按需拉一次，否则 datalist 一直是空的。 */
-function hireUnitOptionsHtml(current){
-  var units = ((typeof RECRUIT_UNITS !== 'undefined' && RECRUIT_UNITS) || []);
-  var cur = String(current || '');
-  var out = '<option value="">固定单位…</option>' + units.map(function(u){
-    return '<option value="' + esc(u) + '"' + (u === cur ? ' selected' : '') + '>' + esc(u) + '</option>';
-  }).join('');
-  out += '<option value="__custom"' +
-    ((cur && units.indexOf(cur) < 0) ? ' selected' : '') + '>手动输入…</option>';
-  return out;
-}
+   招聘进度页；打开档案时按需拉一次，否则 datalist 一直是空的。
+   页面只保留一个输入框（+ datalist），不再额外放下拉框。 */
 function refreshHireUnitOptions(){
   var dl = document.getElementById('dlHireUnit');
   if(dl){
     dl.innerHTML = ((typeof RECRUIT_UNITS !== 'undefined' && RECRUIT_UNITS) || [])
       .map(function(u){ return '<option value="' + esc(u) + '"></option>'; }).join('');
   }
-  var sel = document.getElementById('obHireUnitSel');
-  var inp = document.getElementById('obHireUnit');
-  if(sel){
-    var cur = inp ? inp.value : '';
-    sel.innerHTML = hireUnitOptionsHtml(cur);
-  }
-}
-function hireUnitPicked(v){
-  var inp = document.getElementById('obHireUnit');
-  if(!inp) return;
-  if(v === '__custom'){
-    inp.focus();
-    try{ inp.select(); }catch(_e){}
-    return;
-  }
-  if(v) inp.value = v;
 }
 function ensureHireUnits(){
   if(((typeof RECRUIT_UNITS !== 'undefined' && RECRUIT_UNITS) || []).length){
@@ -10749,7 +11205,7 @@ function renderChatMessages(hmsgs){
     if((m.drafts || []).length) renderDraftCards(node, m.drafts);
     if((m.proposals || []).length) renderProposalCards(node, m.proposals);
     if(m.role === 'assistant' && _idx === ((hmsgs || []).length - 1) &&
-       m.metrics && ['rounds','time','no_progress'].indexOf(m.metrics.stop_reason) >= 0){
+       m.metrics && ['time','no_progress'].indexOf(m.metrics.stop_reason) >= 0){
       node.insertAdjacentHTML('beforeend', continueRowHtml(m.metrics));
     }
     if(m.run_id) node.setAttribute('data-run-id', m.run_id);
@@ -11830,6 +12286,14 @@ async function askAgent(override){
       setStatus('正在调用：' + (ev.tool_label || ev.tool || '工具') + '…');
     } else if(ev.type === 'tool_progress'){
       run.progress = ev;
+      if(ev.phase === 'done' || ev.status === 'done' || ev.status === 'error'){
+        run.progress = null;
+        renderTaskProgress(RUN_HOLDER, null);
+        setStatus(ev.status === 'error' ? '工具执行失败，正在整理…'
+                                        : '工具已完成，正在整理…');
+        chatAutoScroll();
+        return;
+      }
       run.statusBase = (ev.tool_label || '正在处理') +
         (ev.total ? (' · ' + Number(ev.done || 0) + '/' + Number(ev.total)) : '');
       if(viewing()){
@@ -12197,8 +12661,10 @@ function openPropCandidate(cid, ev){
 }
 function toggleProps(){
   var box = document.getElementById('propBox');
+  if(!box) return;
   var open = box.classList.toggle('on');
-  document.getElementById('btnProp').classList.toggle('on', open);
+  var btn = document.getElementById('btnProp');
+  if(btn) btn.classList.toggle('on', open);
   if(open) loadProps();
 }
 function propRowHtml(p){
@@ -12218,7 +12684,14 @@ function updatePropCount(){
   var btn = document.getElementById('btnProp');
   if(btn) btn.textContent = '待确认提案（' + PROPS.length + '）';
   var n = document.getElementById('propCount');
-  if(n) n.textContent = '共 ' + PROPS.length + ' 条待确认';
+  if(n) n.textContent = '待确认提案（' + PROPS.length + '）';
+  var hc = document.getElementById('ovTodoCount');
+  if(hc){
+    var total = Number(window.OV_TODO_BASE || 0) + PROPS.length;
+    hc.textContent = total ? '（' + total + '）' : '';
+  }
+  var ov = document.querySelector('.ov-props');
+  if(ov) ov.style.display = PROPS.length ? '' : 'none';
   if(!PROPS.length){
     var box = document.getElementById('propBox');
     if(box && box.classList.contains('on')){
@@ -12245,7 +12718,7 @@ async function loadProps(){
     return;
   }
   box.innerHTML = '<div class="prow" style="border-bottom:1px solid var(--line)">' +
-    '<span class="ptext hint" id="propCount">共 ' + PROPS.length + ' 条待确认</span>' +
+    '<span class="ptext hint" id="propBoxCount">共 ' + PROPS.length + ' 条待确认</span>' +
     '<span class="pacts">' +
       '<button class="btn sm" onclick="decideAllProps(\'approve\')">全部确认执行</button>' +
       '<button class="btn sm" onclick="decideAllProps(\'reject\')">全部拒绝</button>' +
@@ -12757,6 +13230,7 @@ async function adoptSuggestedJob(cid){
   if(a.__err){ toast(a.__err, 'danger'); return; }
   toast(a.job_title ? ('已归岗到「' + a.job_title + '」') : '已归岗', 'ok');
   refreshDetailKeepCockpit();
+  if(a.analysis_queued) watchAssignAnalysis(cid, a.application_id);
 }
 async function openAssignJob(cid){
   var j = await api('/api/jobs');
@@ -12780,6 +13254,7 @@ async function openAssignJob(cid){
   if(r.__err){ toast(r.__err); return; }
   toast('已归岗到「' + hit.title + '」');
   refreshDetailKeepCockpit();
+  if(r.analysis_queued) watchAssignAnalysis(cid, r.application_id);
 }
 async function avatarRefresh(cid){
   var r = await api('/api/candidates/' + cid + '/avatar', {method:'POST',
@@ -13063,7 +13538,9 @@ async function runScan(){
     headers:{'Content-Type':'application/json'}, body: JSON.stringify({stuck_days: 7})});
   if(r.__err){ toast('失败：' + r.__err); return; }
   toast('扫描完成：新增 ' + (r.proposed || r.created || 0) + ' 条待确认提案');
-  loadProps();
+  /* 提案已经并入「今日待办」：概览页直接重绘，别只更新一个隐藏的旧面板。 */
+  if(MODE === 'overview') await showOverview();
+  else loadProps();
 }
 async function restoreChat(){
   var ok = await askConfirm({title: '恢复对话', okText: '恢复',
@@ -14116,8 +14593,9 @@ document.addEventListener('keydown', function(ev){
 
 /* ---------- 窄屏动作栏：次要动作收进「更多操作」 ---------- */
 function _top2OverflowIds(){
-  return ['btnExportRoster','btnBundle','top2AllBox','btnArch',
-          'btnCompare','btnClearSel','btnPipe'];
+  /* 批量动作属于“已选 N 人”情境栏，不再参与窄屏“更多操作”搬移；
+     否则没勾选时也会被搬进菜单里，出现一排无效按钮。 */
+  return ['top2AllBox','btnPipe'];
 }
 function _top2MoveOut(el, panel){
   if(!el || el._top2Marker) return;

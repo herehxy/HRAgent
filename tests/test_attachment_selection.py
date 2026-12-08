@@ -57,10 +57,11 @@ class ResumeSelectionTest(unittest.TestCase):
         atts = [_att("anything.png", "身份证 公民身份号码", data=b"x")]
         self.assertEqual(mailbox.choose_resume_attachment(atts), 0)
 
-    def test_single_xlsx_is_not_treated_as_resume(self):
+    def test_single_xlsx_is_treated_as_resume(self):
+        # xlsx 已由 parse.py 用 openpyxl 支持；单附件必须能选中，
+        # 否则 Excel 简历只会被当“其他附件”归档，永远进不了人才库。
         atts = [_att("成绩单.xlsx", "", ok=False, data=b"x")]
-        self.assertEqual(mailbox.choose_resume_attachment(atts), -1,
-                         "表格在白名单里但不能解析，不能建成空候选人")
+        self.assertEqual(mailbox.choose_resume_attachment(atts), 0)
 
     def test_prepare_attachments_parses_text_and_marks_ok(self):
         atts = [{"filename": "a.txt", "mime": "text/plain",

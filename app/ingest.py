@@ -51,6 +51,9 @@ from .pipeline import subject_meta as subject_meta_mod
 from .pipeline import major_llm as major_llm_mod
 from .pipeline import majors as majors_mod
 from .pipeline import tier as tier_mod
+from .logs import get_logger, log_context, log_fields
+
+_LOG = get_logger("ingest")
 
 
 # ---- 后台分析进度表（v1.24.9）：进程级共享，server 的 /api/tasks/{id} 从这里读 ----
@@ -103,13 +106,13 @@ def _persist_progress(tid: str, *, force: bool = False) -> None:
     with _PROGRESS_LOCK:
         p = dict(_PROGRESS.get(tid) or {})
         path = _PROGRESS_DB.get(tid)
-        last = _PROGRESS_LAST.get(tid, 0.0)
-    if not p or not path:
-        return
-    now_t = time.time()
-    if not force and now_t - last < 1.0:
-        return
-    _PROGRESS_LAST[tid] = now_t
+        if not p or not path:
+            return
+        now_t = time.time()
+        # 判断与写入必须在同一把锁里，否则两个线程会同时通过节流检查。
+        if not force and now_t - _PROGRESS_LAST.get(tid, 0.0) < 1.0:
+            return
+        _PROGRESS_LAST[tid] = now_t
     data = {k: v for k, v in p.items()
             if k not in ("title", "total", "done", "failed", "status", "message",
                          "started_at", "kind", "meta")}
@@ -339,9 +342,22 @@ def archive_file(cfg: dict, filename: str, data: bytes) -> tuple[str, int]:
     lp_makedirs(folder, exist_ok=True)
     path = os.path.join(folder, f"{digest[:16]}_{mb.safe_filename(filename)}")
     path = os.path.join(folder, fit_name(folder, os.path.basename(path)))
-    if not lp_exists(path):
-        with lp_open(path, "wb") as fh:
-            fh.write(data)
+    # 已存在且大小一致才算完整；崩溃/断电留下的半截文件按大小能识别出来。
+    if lp_exists(path):
+        try:
+            if os.path.getsize(path) == len(data):
+                return path, len(data)
+        except OSError:
+            pass
+    # 先写 .part 再原子替换：否则半截文件一旦存在，之后 lp_exists 为真就永远
+    # 跳过重写，台账大小是完整的、磁盘上却是坏的，解析永远失败。
+    from .paths import long_path
+    tmp = path + ".part"
+    with lp_open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(long_path(tmp), long_path(path))
     return path, len(data)
 
 
@@ -582,8 +598,9 @@ def ensure_person(conn, cand: dict, channel: str, text: str,
     return cid, True, {}
 
 
-def _regrade_if_unconfirmed(conn, app: dict, g: dict) -> bool:
+def _regrade_if_unconfirmed(conn, app: dict, g: dict, cand: dict | None = None) -> bool:
     """同一投递收到新版本简历时刷新系统建议——但**不触碰 HR 已确认的结果**。"""
+    cand = cand or {}
     if app.get("tier_final") or (app.get("status") or "") == "已确认":
         return False
     conn.execute(
@@ -591,14 +608,16 @@ def _regrade_if_unconfirmed(conn, app: dict, g: dict) -> bool:
            reasons = ?, risks = ?, hits = ?, miss = ?, preferred_hit = ?, breakdown = ?,
            extract_mode = ?, confidence = ?, updated_at = ?
            WHERE id = ?""",
-        (g["score"], g["tier_suggested"], 1 if g["needs_review"] else 0,
+        (g.get("score"),
+         g.get("tier_suggested") or app.get("tier_suggested"),
+         1 if g.get("needs_review") else 0,
          json.dumps(g["reasons"], ensure_ascii=False),
          json.dumps(g["risks"], ensure_ascii=False),
          json.dumps(g["hit"], ensure_ascii=False),
          json.dumps(g["miss"], ensure_ascii=False),
          json.dumps(g["preferred_hit"], ensure_ascii=False),
          json.dumps(g["breakdown"], ensure_ascii=False),
-         None, None, db.now(), app["id"]),
+         cand.get("extract_mode"), cand.get("confidence"), db.now(), app["id"]),
     )
     conn.commit()
     return True
@@ -744,6 +763,28 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
         prev_cand = (db.get_candidate(conn, prior_doc["candidate_id"])
                      if prior_doc and prior_doc.get("candidate_id") else None)
         if not (prev_cand and prev_cand.get("archived_at")):
+            # 原件被手工删了/被杀软隔离：重复判定不能只看库里的哈希，
+            # 否则一次次 skipped_dup，原件永远不补回来。
+            from .paths import lp_isfile as _lp_isfile
+            _prior_path = (prior_doc or {}).get("archived_path") or ""
+            if prior_doc and _prior_path and not _lp_isfile(_prior_path):
+                try:
+                    _payload = data
+                    if _payload is None and local_path:
+                        from .paths import lp_open as _lp_open
+                        with _lp_open(local_path, "rb") as _fh:
+                            _payload = _fh.read()
+                    if _payload is not None:
+                        _new_path, _new_size = archive_file(cfg, filename, _payload)
+                        conn.execute(
+                            "UPDATE documents SET archived_path=?, size=? WHERE id=?",
+                            (_new_path, _new_size, prior_doc["id"]))
+                        conn.commit()
+                        prior_doc["archived_path"] = _new_path
+                        result["notes"].append("原原件已不在磁盘上，本次已补回归档")
+                except Exception as _exc:                    # noqa: BLE001
+                    result["notes"].append(
+                        f"原件缺失且补回失败：{type(_exc).__name__}: {_exc}")
             result["status"] = "skipped_dup"
             result["notes"].append("同一份简历已入库（SHA256 相同），本次不重复导入")
             if prior_doc:
@@ -795,7 +836,8 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
         if data is not None:
             archived, size = archive_file(cfg, filename, data)
         elif local_path:
-            with open(local_path, "rb") as fh:
+            from .paths import lp_open as _lp_open2
+            with _lp_open2(local_path, "rb") as fh:
                 payload = fh.read()
             archived, size = archive_file(cfg, filename, payload)
         else:
@@ -804,12 +846,16 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
         # —— 解析（失败不阻断）——
         # 邮件路径会先在 `_prepare_attachments()` 里解析一次并传进来，
         # 避免同一份图片被 OCR 两遍；文件夹导入等旧路径仍在这里解析。
+        _parse_started = time.time()
         if preparsed is not None:
             text, engine, ok = preparsed
             text = str(text or "")
             ok = bool(ok and text.strip())
         else:
             text, engine, ok = parse_mod.parse_file_ex(archived)
+        _LOG.info("简历解析完成", extra=log_fields(
+            file=filename, engine=engine, ok=bool(ok), chars=len(text or ""),
+            elapsed_ms=int((time.time() - _parse_started) * 1000)))
     if not ok:
         result["notes"].append(f"解析未成功（{engine}），已标『简历读不出』，原件保留")
 
@@ -866,7 +912,9 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
         if major_note:
             result["notes"].append(major_note)
             if route:
-                g = grade(cand, route["jd"])
+                # route["jd"] 可能是 None（岗位没填 JD/解析失败），必须回退默认尺子，
+                # 否则 grade() 里 jd.get 直接 AttributeError，整封邮件入库失败。
+                g = grade(cand, route["jd"] or jd)
             else:
                 g = grade(cand, jd, job_confirmed=(job_id is not None))
             result["tier"] = g["tier_suggested"]
@@ -882,6 +930,10 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
     result["name"] = cand.get("name")
     result["tier"] = g["tier_suggested"]
     result["score"] = g["score"]
+    # v6.6.22：明细/日志里能直接看到本份简历走的是模型还是规则，
+    # 不用再去 applications 表反查；规则降级时这里就是 heuristic。
+    result["extract_mode"] = cand.get("extract_mode")
+    result["confidence"] = cand.get("confidence")
     # v1.24.9：详情行也带上parse_failed，上层统计用**字段**判断，
     # 不再靠匹配 notes 里的文案（文案一改统计就静默归零，这个坑踩过）。
     result["parse_failed"] = bool(g.get("parse_failed"))
@@ -1023,7 +1075,7 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
         if updated_fields:
             result["notes"].append("已按最新简历刷新档案：" + "、".join(
                 db.AUDIT_FIELD_LABEL.get(k, k) for k in updated_fields))
-        refreshed = _regrade_if_unconfirmed(conn, existing, g)
+        refreshed = _regrade_if_unconfirmed(conn, existing, g, cand)
         _fill_missing_gender(conn, cid, cand.get("gender"))
         if refreshed:
             result["status"] = "merged_version"
@@ -1140,9 +1192,12 @@ def cleanup_stale_temp_dirs(max_age_hours: int = 24) -> int:
 
 def _hash_path(path: str | None) -> str:
     if not path or not os.path.exists(path):
-        return sha256_bytes(b"")
+        # 返回空文件的哈希会让"文件在 glob 后消失"被误判为重复投递、串到
+        # 别的 0 字节文档上；直接失败交给上层记 failed 更安全。
+        raise FileNotFoundError(f"来源文件不存在：{path or '（空路径）'}")
     h = hashlib.sha256()
-    with open(path, "rb") as fh:
+    from .paths import lp_open as _lp_open3
+    with _lp_open3(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(8192), b""):
             h.update(chunk)
     return h.hexdigest()
@@ -1426,11 +1481,13 @@ def reanalyze_full(conn, cfg: dict, jd_default: dict, tiers: dict, candidate_id:
         with lk:                                # 写段持锁（v1.24.8）
             conn.execute(
                 """UPDATE applications SET score=?, tier_suggested=?, extract_mode=?,
+                       confidence=?, needs_review=?,
                        reasons=?, risks=?, hits=?, miss=?, preferred_hit=?, breakdown=?,
                        suggested_job_id=COALESCE(?, suggested_job_id),
                        suggested_job_reason=COALESCE(?, suggested_job_reason),
                        updated_at=? WHERE id=?""",
                 (g.get("score"), _keep_tier, cand.get("extract_mode"),
+                 cand.get("confidence"), 1 if g.get("needs_review") else 0,
                  json.dumps(g.get("reasons") or [], ensure_ascii=False),
                  json.dumps(g.get("risks") or [], ensure_ascii=False),
                  json.dumps(g.get("hit") or [], ensure_ascii=False),
@@ -1457,7 +1514,8 @@ def reanalyze_full(conn, cfg: dict, jd_default: dict, tiers: dict, candidate_id:
     # 让 analyze_one 在下面按新原文重炼（它只在 projects_json 为 NULL 时调模型）。
     with lk:
         db.update_candidate(conn, candidate_id, projects_json=None)
-    analyze_one(conn, candidate_id, app_id, source="manual_reanalyze", wlock=lk)
+    analyze_one(conn, candidate_id, app_id, source="manual_reanalyze", wlock=lk,
+                job_id=(app_row.get("job_id") or None))
     steps.append("重算系统自动分析（含项目经历）")
 
     with lk:                                    # 审计也是写，v1.24.8
@@ -1510,15 +1568,25 @@ def _prepare_attachments(atts: list[dict]) -> list[dict]:
                 ext = mime_ext.get(str(item.get("mime") or "").lower(), "")
             path = os.path.join(td, f"{i}{ext}")
             data = item.get("data") or b""
+            _t0 = time.time()
+            _LOG.info("附件预解析开始", extra=log_fields(
+                file=name, bytes=len(data), ext=ext or "(未知)"))
             try:
                 with open(path, "wb") as fh:
                     fh.write(data)
                 text, engine, ok = parse_mod.parse_file_ex(path)
             except Exception as exc:                          # noqa: BLE001
                 text, engine, ok = "", f"preparse_failed:{type(exc).__name__}", False
+                _LOG.exception("附件预解析异常", extra=log_fields(
+                    file=name, bytes=len(data),
+                    elapsed_ms=int((time.time() - _t0) * 1000)))
             item["_text"] = str(text or "")
             item["_engine"] = str(engine or "")
             item["_ok"] = bool(ok and item["_text"].strip())
+            _LOG.info("附件预解析完成", extra=log_fields(
+                file=name, bytes=len(data), engine=item["_engine"],
+                ok=item["_ok"], chars=len(item["_text"]),
+                elapsed_ms=int((time.time() - _t0) * 1000)))
             out.append(item)
     return out
 
@@ -1601,6 +1669,14 @@ def _save_other_attachments(conn, cfg: dict, atts: list[dict],
                 "raw_text": text, "parse_engine": engine,
                 "parse_ok": ok, "kind": "other",
             })
+            if _existing:
+                # 旧台账的原件已丢失：本次 archive_file 写出的新副本要回写到
+                # 那条台账，否则文件成“无账野文件”，页面仍指向 404。
+                conn.execute(
+                    "UPDATE documents SET archived_path=?, size=?, "
+                    "parse_engine=?, parse_ok=? WHERE id=?",
+                    (archived, size, engine, ok, _existing["id"]))
+                conn.commit()
             # 同一份文件先在“无简历邮件”里以 candidate_id=NULL 归档，后来
             # 又随某人的简历投递：insert_document 命中旧行直接返回，若不回填，
             # 这个人永远在档案里看不到这份材料。
@@ -1769,11 +1845,10 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
             _att_skipped = list(mail.get("attachments_skipped") or [])
             # 格式不在白名单的附件带原始字节，后面原样归档；
             # 超限/空/解码失败没有可用字节，只记原因。
-            _skip_archive = [s for s in _att_skipped
-                             if s.get("reason") == "extension_not_allowed" and s.get("data")]
-            _skip_rejected = [s for s in _att_skipped
-                              if not (s.get("reason") == "extension_not_allowed"
-                                      and s.get("data"))]
+            # 带字节的被拒附件（白名单外/超限/解码失败）一律原样归档：
+            # 不解析也要保住原件，否则“收到了但没存”就是永久丢件。
+            _skip_archive = [s for s in _att_skipped if s.get("data")]
+            _skip_rejected = [s for s in _att_skipped if not s.get("data")]
             # 台账里的附件清单要等**实际归档结果**出来后再写，不能先写“已归档”。
             _manifest = _attachment_skip_meta(_skip_rejected)
             db.record_email(conn, {
@@ -1800,67 +1875,84 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                                     f"{_SKIP_REASON_LABEL.get(s.get('reason'), '未收取')}"
                                     for s in _skip_rejected],
                     })
-                else:
+                if not _skip_rejected:
                     report["no_attachment"] += 1
-                    _body = _mail_body_text(mail)
-                    _subj = str(mail.get("subject") or "")
-                    _created = False
-                    # 没有附件 ≠ 没有投递信息。邮件标题/正文里常写着姓名、电话、
-                    # 学校、专业 —— 这类“正文投递”也建档，否则 HR 只看到“无附件”，
-                    # 人却永远进不了人才库。通知/简报不满足投递特征，不会误建。
-                    if (_looks_like_application(_subj, _body, meta)
-                            and _has_mail_identity(_subj, _body, meta)):
-                        _fname = re.sub(r'[\\/:*?"<>|]+', "_", _subj).strip()[:80]
-                        _fname = (_fname or "无附件邮件") + ".txt"
-                        _text = _mail_profile_text(mail)
-                        try:
-                            _r = ingest_one(
-                                conn, cfg, eff_jd, tiers, filename=_fname,
-                                data=_text.encode("utf-8"), local_path=None,
-                                channel="邮件正文",
-                                applied_at=mail.get("received_at") or db.now(),
-                                source_message_id=mid, job_id=eff_job_id,
-                                use_llm=use_llm, llm_conf=llm_conf,
-                                subject_meta=meta,
-                                preparsed=(_text, "邮件正文", True))
-                            if _r.get("status") in ("added", "merged_version"):
-                                _created = True
-                                report["from_mail_body"] = int(
-                                    report.get("from_mail_body") or 0) + 1
-                                if _r["status"] == "added":
-                                    report["added"] += 1
-                                else:
-                                    report["merged_versions"] += 1
-                                _r.setdefault("notes", []).append(
-                                    "无简历附件：已按邮件主题与正文建档，建议 HR 复核")
-                                report["details"].append(_r)
+                _body = _mail_body_text(mail)
+                _subj = str(mail.get("subject") or "")
+                _created = False
+                # 没有附件 ≠ 没有投递信息。邮件标题/正文里常写着姓名、电话、
+                # 学校、专业 —— 这类“正文投递”也建档，否则 HR 只看到“无附件”，
+                # 人却永远进不了人才库。通知/简报不满足投递特征，不会误建。
+                if (_looks_like_application(_subj, _body, meta)
+                        and _has_mail_identity(_subj, _body, meta)):
+                    _fname = re.sub(r'[\\/:*?"<>|]+', "_", _subj).strip()[:80]
+                    _fname = (_fname or "无附件邮件") + ".txt"
+                    _text = _mail_profile_text(mail)
+                    _body_failed = False
+                    try:
+                        _r = ingest_one(
+                            conn, cfg, eff_jd, tiers, filename=_fname,
+                            data=_text.encode("utf-8"), local_path=None,
+                            channel="邮件正文",
+                            applied_at=mail.get("received_at") or db.now(),
+                            source_message_id=mid, job_id=eff_job_id,
+                            use_llm=use_llm, llm_conf=llm_conf,
+                            subject_meta=meta,
+                            preparsed=(_text, "邮件正文", True))
+                        if _r.get("status") in ("added", "merged_version"):
+                            _created = True
+                            report["from_mail_body"] = int(
+                                report.get("from_mail_body") or 0) + 1
+                            if _r["status"] == "added":
+                                report["added"] += 1
                             else:
-                                report["skipped_dup"] += 1
-                                report["details"].append(_r)
-                                _created = True  # 已按正文处理过，不再重复记“无附件”
-                        except Exception as exc:              # noqa: BLE001
-                            report["failed"] += 1
-                            report["details"].append({
-                                "file": _subj or "（无附件邮件）",
-                                "status": "failed",
-                                "notes": [f"按邮件正文建档失败：{exc}"],
-                            })
-                    if not _created:
-                        # 让完成弹窗能列出"哪封邮件没有附件"，而不是只给一个数字。
+                                report["merged_versions"] += 1
+                            _r.setdefault("notes", []).append(
+                                "无简历附件：已按邮件主题与正文建档，建议 HR 复核")
+                            report["details"].append(_r)
+                        else:
+                            report["skipped_dup"] += 1
+                            report["details"].append(_r)
+                            _created = True  # 已按正文处理过，不再重复记“无附件”
+                    except Exception as exc:              # noqa: BLE001
+                        report["failed"] += 1
+                        _body_failed = True
                         report["details"].append({
                             "file": _subj or "（无附件邮件）",
-                            "status": "no_attachment",
-                            "name": None,
-                            "notes": [f"发件人：{mail.get('from_addr') or '未知'}；"
-                                      f"{mail.get('error') or '没有简历附件'}"],
+                            "status": "failed",
+                            "notes": [f"按邮件正文建档失败：{exc}"],
                         })
-                db.update_email(
-                    conn, mid, processed=1, processed_at=db.now(),
-                    attachment_skipped_json=(
-                        json.dumps(_manifest, ensure_ascii=False) if _manifest else None),
-                    error=mail.get("error") or (
-                        "有附件未收取" if _skip_rejected else "无简历附件"))
-                db.update_email(conn, mid, dead_letter=0, dead_at=None)
+                if not _created:
+                    # 让完成弹窗能列出"哪封邮件没有附件"，而不是只给一个数字。
+                    report["details"].append({
+                        "file": _subj or "（无附件邮件）",
+                        "status": "no_attachment",
+                        "name": None,
+                        "notes": [f"发件人：{mail.get('from_addr') or '未知'}；"
+                                  f"{mail.get('error') or '没有简历附件'}"],
+                    })
+                    if _skip_rejected:
+                        # 附件被超限/解码挡下、正文也没建出人：不能标已处理，
+                        # 否则原件永远没有，下次还被 processed 跳过。
+                        report["failed"] += 1
+                        _body_failed = True
+                _body_failed = bool(locals().get("_body_failed"))
+                if _body_failed:
+                    # 正文建档失败不能标 processed=1，否则下次被跳过、人永久丢失。
+                    db.bump_email_retry(conn, mid, "按邮件正文建档失败")
+                    db.update_email(
+                        conn, mid, processed=0, processed_at=None,
+                        error="按邮件正文建档失败，等待下次同步重试")
+                else:
+                    db.update_email(
+                        conn, mid, processed=1, processed_at=db.now(),
+                        attachment_skipped_json=(
+                            json.dumps(_manifest, ensure_ascii=False) if _manifest else None),
+                        error=mail.get("error") or (
+                            "有附件未收取" if _skip_rejected else "无简历附件"))
+                    db.update_email(conn, mid, dead_letter=0, dead_at=None,
+                                    retry_count=0)
+                    db.clear_dead_by_uid(conn, mail.get("mailbox"), mail.get("uid"))
                 continue
             # 被拒收的附件（超限/空/解码失败）：重试也不会变好，只留痕。
             if _skip_rejected:
@@ -1917,6 +2009,12 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
 
             for att in _resume_atts:
                 report["attachments"] += 1
+                _att_started = time.time()
+                _att_name = att.get("filename") or "（未命名简历附件）"
+                _LOG.info("附件入库开始", extra=log_fields(
+                    file=_att_name, bytes=len(att.get("data") or b""),
+                    parse_engine=att.get("_engine") or "",
+                    parse_ok=att.get("_ok") if "_ok" in att else None))
                 try:
                     r = ingest_one(conn, cfg, eff_jd, tiers,
                                    filename=att["filename"], data=att["data"],
@@ -1941,10 +2039,24 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                         pf += 1
                     if _mail_cid is None and r.get("candidate_id"):
                         _mail_cid = r["candidate_id"]
+                    _LOG.info("附件入库结束", extra=log_fields(
+                        file=_att_name, status=r.get("status"),
+                        candidate_id=r.get("candidate_id"),
+                        extract_mode=r.get("extract_mode"),
+                        tier=r.get("tier"),
+                        elapsed_ms=int((time.time() - _att_started) * 1000)))
                     report["details"].append(r)
                 except Exception as exc:  # 单份附件失败不影响整批
                     failed += 1
-                    _failed_names.append(att.get("filename") or "（未命名简历附件）")
+                    _failed_names.append(_att_name)
+                    # 以前只写进界面报表，运行日志里看不到，排障时无从下手。
+                    _LOG.exception("附件入库异常", extra=log_fields(
+                        file=_att_name, error=f"{type(exc).__name__}: {exc}",
+                        elapsed_ms=int((time.time() - _att_started) * 1000)))
+                    print(f"[ingest] 邮件「{mail.get('subject')}」附件"
+                          f"「{_att_name}」处理失败："
+                          f"{type(exc).__name__}: {exc}", file=sys.stderr)
+                    traceback.print_exc()
                     _manifest.append({
                         "filename": att.get("filename") or "",
                         "status": "failed", "reason": "resume",
@@ -2054,8 +2166,13 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                 error=(_err_text or None),
             )
             if _mail_ok:
-                # 手动重试死信或游标回退后重新入库成功 → 清掉死信标记。
-                db.update_email(conn, mid, dead_letter=0, dead_at=None)
+                # 成功即清零失败计数：否则 retry_count 只增不减，"连续失败 3 次转死信"
+                # 会退化成"历史累计 3 次"——失败过两次后成功，下一次瞬时失败就直接进死信。
+                db.update_email(conn, mid, dead_letter=0, dead_at=None,
+                                retry_count=0)
+                # FETCH 失败留下的 `imap:...:uid` 占位行可能另有 message_id，
+                # 按 uid 一起清，否则它每一批都会被当死信重新抓。
+                db.clear_dead_by_uid(conn, mail.get("mailbox"), mail.get("uid"))
         # 入库完成 → 后台异步做分析（不阻断本次返回，失败也不影响上面这些计数）。
         # spawn=False 时（逐封调用的批次）由调用方在整批结束后挂一次分析（v1.29.4）。
         if spawn:
@@ -2473,11 +2590,32 @@ def _ingest_mail_item(item: dict, *, cfg: dict, jd: dict, tiers: dict,
     """处理一封邮件；**用自己的一份局部报表**，便于并发后按顺序合并。"""
     local = _empty_mail_report()
     local["blocked_files"] = []
-    try:
-        ingest_mails([item], cfg, jd, tiers, db_path, job_id,
-                     use_llm, llm_conf, report=local, spawn=False)
-    except Exception as exc:                                 # noqa: BLE001
-        local["_exc"] = f"{type(exc).__name__}: {exc}"
+    _subject = str(item.get("subject") or "")
+    _uid = str(item.get("uid") or "")
+    _atts = item.get("attachments") or []
+    _started = time.time()
+    with log_context(mail_uid=_uid or None, subject=_subject or None):
+        _LOG.info("邮件入库开始", extra=log_fields(
+            attachments=len(_atts), use_llm=bool(use_llm)))
+        try:
+            ingest_mails([item], cfg, jd, tiers, db_path, job_id,
+                         use_llm, llm_conf, report=local, spawn=False)
+        except Exception as exc:                             # noqa: BLE001
+            local["_exc"] = f"{type(exc).__name__}: {exc}"
+            _LOG.exception("邮件入库异常", extra=log_fields(
+                error=f"{type(exc).__name__}: {exc}",
+                elapsed_ms=int((time.time() - _started) * 1000)))
+            print(f"[ingest] 邮件「{_subject}」入库异常："
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            traceback.print_exc()
+        else:
+            _LOG.info("邮件入库结束", extra=log_fields(
+                added=local.get("added"),
+                merged_versions=local.get("merged_versions"),
+                skipped_dup=local.get("skipped_dup"),
+                failed=local.get("failed"),
+                parse_failed=local.get("parse_failed"),
+                elapsed_ms=int((time.time() - _started) * 1000)))
     return local
 
 
@@ -2524,10 +2662,33 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
     old_uidvalidity = (str(cursor_raw.get("uidvalidity") or "")
                        if isinstance(cursor_raw, dict) else "")
     cursor_uidvalidity = old_uidvalidity
+    # 死信自动重试：每次收取额外带上少量已转死信的 UID（在游标之前，
+    # 正常增量搜索拿不到）。限量 + 只重试未超过上限的，坏邮件不会每批都拖很久。
+    retry_uids: list[str] = []
+    if cfg.get("mode") == "imap":
+        try:
+            retry_uids = db.dead_letter_retry_uids(
+                conn, folder_name, limit=5, max_retry=10)
+        except Exception as exc:                             # noqa: BLE001
+            print(f"[ingest] 读取死信重试清单失败（不影响正常收取）："
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
     conn.close()
 
     newest = cursor or ""
     stopped = False
+    _LOG.info("邮箱收取开始", extra=log_fields(
+        mode=cfg.get("mode"), account=account or "(未配置)", folder=folder_name,
+        task=progress_tid, cursor=cursor or "(无)", limit=limit,
+        retry_dead=len(retry_uids), use_llm=bool(use_llm)))
+    if retry_uids:
+        _emit_progress(on_progress, phase="download", started=started,
+                       message=f"本批附带重试 {len(retry_uids)} 封死信邮件…")
+    def _mb_progress(msg, done=None, total=None):
+        """IMAP 阶段进度：连接 → 登录 → 搜索 → 下载第 N 封。
+        以前整段只写“正在连接邮箱并下载新邮件…”，大邮箱会被误认为卡死。"""
+        update_progress(progress_tid, message=msg, done=done, total=total)
+        _emit_progress(on_progress, phase="download", started=started,
+                       message=msg, done=done, total=total)
     _emit_progress(
         on_progress, phase="download", started=started,
         message=("正在连接邮箱并下载新邮件…"
@@ -2566,7 +2727,8 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                 mails, _downloaded_upto = mb.fetch_imap(
                     cfg, cursor, limit,
                     should_stop=lambda: stop_requested(progress_tid),
-                    meta=_meta)
+                    meta=_meta, progress_cb=_mb_progress,
+                    extra_uids=retry_uids)
                 if _meta.get("batch_limit_hit"):
                     report["batch_limit_hit"] = True
                     report["note"] = ("本批达到内存上限，已先处理下载到的邮件；"
@@ -2585,12 +2747,16 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                     cursor = ""
                     newest = ""
                     cursor_uidvalidity = _uv
+                    retry_uids = []        # 旧命名空间的 UID 不能再拿去重试
                     report["uidvalidity_reset"] = True
                     continue
                 if _uv:
                     cursor_uidvalidity = _uv
                 break
             except Exception as exc:
+                _LOG.warning("邮箱下载异常", extra=log_fields(
+                    error=f"{type(exc).__name__}: {exc}",
+                    retries=retries, elapsed_ms=int((time.time() - started) * 1000)))
                 if stop_requested(progress_tid):
                     stopped = True
                     report.pop("error", None)
@@ -2601,6 +2767,16 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                 retries += 1
                 report["reconnects"] = retries
                 report.pop("error", None)
+                if retries >= 8:
+                    report["error"] = (
+                        f"连接邮箱连续失败 {retries} 次：{type(exc).__name__}: {exc}。"
+                        "请检查这台电脑的代理/VPN、杀毒软件是否拦截了 IMAP 下载，"
+                        "或稍后重试；已下载的邮件不会丢失。")
+                    update_progress(progress_tid, status="error",
+                                    message=report["error"])
+                    _LOG.error("邮箱下载连续失败，停止重试", extra=log_fields(
+                        retries=retries, error=report["error"]))
+                    break
                 delay = min(60, 2 ** min(retries, 6))
                 update_progress(
                     progress_tid,
@@ -2617,10 +2793,11 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                     break
                 continue
 
-        # 下载阶段用户就点了停止：不把下载到的最新 UID 当游标。
-        if stop_requested(progress_tid):
+        # 下载阶段用户就点了停止：邮件已经全在内存里，继续入库，不能整批丢弃。
+        _stopped_during_download = bool(stop_requested(progress_tid))
+        if _stopped_during_download:
             stopped = True
-        if not report.get("error") and not stopped:
+        if not report.get("error") and (not stopped or _stopped_during_download):
             total = len(mails)
             # ⚠️ **不要在这里把 newest 推到下载到的最新 UID**。
             # `fetch_imap` 会先把新邮件全部下载完再返回；若用户在此期间
@@ -2628,6 +2805,9 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
             # 最大 UID 之后开始，这批邮件永久漏收。游标只跟"成功入库的
             # 最后一封"走（下面的 newest = item["uid"]）。
             report["new_mails"] = total
+            _LOG.info("邮件下载完成，开始入库", extra=log_fields(
+                task=progress_tid, new_mails=total,
+                elapsed_ms=int((time.time() - started) * 1000)))
             update_progress(
                 progress_tid, total=total,
                 message=(f"已下载 {total} 封新邮件，开始入库…" if total
@@ -2643,6 +2823,23 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
             def _mail_subject(item: dict) -> str:
                 return str(item.get("subject") or item.get("file_name")
                            or f"UID {item.get('uid') or '?'}")[:120]
+
+            _retry_set = {str(x) for x in retry_uids}
+
+            def _cursor_uid(uid) -> str:
+                """死信重试的 UID 不是本批连续区间的终点，不能拿来推进游标。
+
+                否则换账号/空游标时，旧账号一条 UID 5000 的死信会把游标直接
+                推到 5000，UID 201..4999 永远拉不到。
+                """
+                return "" if str(uid) in _retry_set else str(uid or "")
+
+            def _uid_max(cur: str, uid) -> str:
+                """游标只进不退（调用方传 `_cursor_uid()` 过滤过的 UID）。"""
+                try:
+                    return str(uid) if int(uid) > int(cur or 0) else (cur or "")
+                except (TypeError, ValueError):
+                    return str(uid or cur or "")
 
             def _mail_items(local: dict, item: dict) -> list[dict]:
                 rows = [_progress_item(d) for d in (local.get("details") or [])]
@@ -2677,17 +2874,35 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                 _err = str(local.get("_exc") or "")
                 if kind == "exc":
                     report["failed"] = int(report.get("failed") or 0) + 1
-                    if _mid:
-                        try:
-                            _c = db.connect(db_path)
-                            try:
-                                db.bump_email_retry(_c, _mid, f"入库异常：{_err}")
-                            finally:
-                                _c.close()
-                        except Exception:                    # noqa: BLE001
-                            pass
                 _retry = _email_retry_count(db_path, _mid)
-                _names = local.get("blocked_files") or report.get("blocked_files") or []
+                # 本次失败必须且只能记一次：
+                #  · 正常在 ingest_mails 里已 bump（_retry>0）→ 不再加；
+                #  · record_email 之前就抛异常时台账行根本不存在，UPDATE 永远 0 行，
+                #    会永久卡在 retry=0、转不了死信 → 先 INSERT OR IGNORE 占位再记。
+                if _mid and _retry <= 0:
+                    try:
+                        _c = db.connect(db_path)
+                        try:
+                            db.record_email(_c, {
+                                "message_id": _mid,
+                                "uid": item.get("uid"),
+                                "mailbox": item.get("mailbox"),
+                                "from_addr": item.get("from_addr"),
+                                "subject": item.get("subject"),
+                                "received_at": item.get("received_at"),
+                                "has_attachment": bool(item.get("attachments")),
+                                "attachment_count": len(item.get("attachments") or []),
+                            })
+                            _retry = db.bump_email_retry(
+                                _c, _mid,
+                                f"{'入库异常' if kind == 'exc' else '入库失败'}：{_err}".strip("："))
+                        finally:
+                            _c.close()
+                    except Exception:                        # noqa: BLE001
+                        pass
+                # 只用本封的失败清单：report 里的是整批累计值，会把上一封的附件名
+                # 串进这一封的死信文案，HR 会去补错文件。
+                _names = local.get("blocked_files") or []
                 _names_txt = ("：" + "、".join(_names[:5])) if _names else ""
                 _word = "入库异常" if kind == "exc" else "入库失败"
                 _marked = False
@@ -2754,7 +2969,7 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
             idx = 0
             abort = False
             while idx < len(mails) and not abort:
-                if stop_requested(progress_tid):
+                if not _stopped_during_download and stop_requested(progress_tid):
                     stopped = True
                     if progress_tid:
                         update_progress(
@@ -2790,18 +3005,18 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                     if local.get("_exc"):
                         action, done = _mail_failed(item, local, done, "exc")
                         if action == "dead":
-                            newest = item.get("uid") or newest
+                            newest = _uid_max(newest, _cursor_uid(item.get("uid")))
                             continue
                         abort = True
                         break
                     if int(local.get("failed") or 0) or int(local.get("other_failed") or 0):
                         action, done = _mail_failed(item, local, done, "att")
                         if action == "dead":
-                            newest = item.get("uid") or newest
+                            newest = _uid_max(newest, _cursor_uid(item.get("uid")))
                             continue
                         abort = True
                         break
-                    newest = item.get("uid") or newest
+                    newest = _uid_max(newest, _cursor_uid(item.get("uid")))
                     done += 1
                     if progress_tid:
                         update_progress(progress_tid, done=done)
@@ -2862,7 +3077,7 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                 # 越过这封继续拉后面的；下次收取从它的下一封开始。
                 # 注意：不能同时改 cursor，否则函数末尾的
                 # `newest != cursor` 会认为“没有变化”而不落盘。
-                newest = _eu
+                newest = _uid_max(newest, _cursor_uid(_eu))
                 report["dead_lettered"] = int(report.get("dead_lettered") or 0) + 1
                 report["details"].append({
                     "file": f"UID {_eu}", "status": "dead_letter",
@@ -2887,12 +3102,30 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
         spawn_auto_analysis(db_path, report)
     else:
         # ---- 旧路径（eml 演练模式 / 不带进度的调用）----
+        _uv_reset_done = False
         try:
             if cfg.get("mode") == "imap":
-                # 无进度条调用（助手 / CLI）也要尊重 limit：
-                # 旧版走 mb.incoming()，它内部固定 fetch_imap(limit=200)，
-                # 于是助手传 limit=0（全部）也只会收 200 封，和界面口径不一致。
-                mails, new_cursor = mb.fetch_imap(cfg, cursor, limit)
+                # 无进度条调用（助手 / CLI）也要尊重 limit 与 UIDVALIDITY：
+                # 旧版走 mb.incoming() 固定 200 封，且邮箱重建后旧游标只会回显
+                # 最大 UID、被过滤成空结果，新邮件永远收不进来。
+                while True:
+                    _meta: dict = {}
+                    mails, new_cursor = mb.fetch_imap(
+                        cfg, cursor, limit, meta=_meta, extra_uids=retry_uids)
+                    _uv = str(_meta.get("uidvalidity") or "")
+                    if (_uv and not _uv_reset_done
+                            and ((old_uidvalidity and _uv != old_uidvalidity)
+                                 or (cursor and not old_uidvalidity))):
+                        _uv_reset_done = True
+                        cursor = ""
+                        newest = ""
+                        cursor_uidvalidity = _uv
+                        retry_uids = []
+                        report["uidvalidity_reset"] = True
+                        continue
+                    if _uv:
+                        cursor_uidvalidity = _uv
+                    break
             else:
                 mails, new_cursor = mb.incoming(cfg, cursor)
         except Exception as exc:
@@ -2904,12 +3137,55 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                        started=started,
                        message=f"已发现 {len(mails)} 封邮件，正在收取…")
         report = ingest_mails(mails, cfg, jd, tiers, db_path, job_id, use_llm, llm_conf)
-        # 旧路径（CLI / 助手收信工具，没有逐封进度）也要遵守同一条规则：
-        # 这一批里只要有附件失败，游标就停在原处，下次整批重扫；已入库的
-        # 邮件按 message_id 去重，不会重复建档。否则失败的那封会被游标越过。
-        if not (report.get("failed") or report.get("other_failed")):
-            newest = new_cursor or newest
-        else:
+        # 旧路径没有逐封 `_mail_failed`：这里按台账补上同样的死信语义。
+        # 只把游标推进到「已处理 或 已转死信」的最后一封 —— 永久失败的邮件
+        # 连续 MAX_EMAIL_RETRIES 次后转死信并越过；否则游标永远停在同一封，
+        # 后面的邮件每次重扫都收不进来。
+        _ok_uid = cursor or ""
+        _dead = 0
+        _blocked = False
+        try:
+            _c = db.connect(db_path)
+            try:
+                for _it in mails:
+                    _u = str(_it.get("uid") or "")
+                    if not _u:
+                        continue
+                    _row = _c.execute(
+                        "SELECT processed, dead_letter, retry_count "
+                        "FROM email_messages WHERE message_id=?",
+                        (_it.get("message_id") or "",)).fetchone()
+                    if _row is not None and (_row["processed"] or _row["dead_letter"]):
+                        if not _blocked:
+                            _ok_uid = _u
+                        continue
+                    _retry = int((_row["retry_count"] if _row is not None else 0) or 0)
+                    if _row is not None and _retry >= MAX_EMAIL_RETRIES:
+                        db.mark_email_dead(
+                            _c, _it.get("message_id") or "",
+                            f"连续 {_retry} 次失败，已转入死信")
+                        _report_item = {
+                            "file": _it.get("subject") or f"UID {_u}",
+                            "status": "dead_letter",
+                            "notes": [f"连续 {_retry} 次失败，已转入死信"]}
+                        report.setdefault("details", []).append(_report_item)
+                        _dead += 1
+                        if not _blocked:
+                            _ok_uid = _u
+                    else:
+                        # 还有重试预算：游标停在这封之前，下次继续重试它。
+                        _blocked = True
+            finally:
+                _c.close()
+        except Exception as exc:                             # noqa: BLE001
+            print(f"[ingest] 旧路径死信结算失败（不影响已入库邮件）："
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        if _dead:
+            report["dead_lettered"] = _dead
+        # 还有失败的邮件没转死信：游标只能停在它之前，不能用 new_cursor 越过。
+        newest = (_ok_uid if _blocked
+                  else (_ok_uid or new_cursor or newest))
+        if report.get("failed") or report.get("other_failed"):
             report["retry_pending"] = True
         if progress_tid:
             update_progress(progress_tid, done=len(mails))
@@ -2934,6 +3210,14 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
         if not _ok:
             report["cursor_saved"] = False
             report["cursor_error"] = _err
+    _LOG.info("邮箱收取结束", extra=log_fields(
+        mode=cfg.get("mode"), task=progress_tid, mails=report.get("mails"),
+        added=report.get("added"), merged_versions=report.get("merged_versions"),
+        skipped_dup=report.get("skipped_dup"), failed=report.get("failed"),
+        parse_failed=report.get("parse_failed"),
+        stopped=bool(report.get("stopped")),
+        error=report.get("error") or report.get("cursor_error") or None,
+        elapsed_ms=int((time.time() - started) * 1000)))
     return report
 
 
@@ -2962,9 +3246,36 @@ def _insight_targets(report: dict) -> list[dict]:
     return out
 
 
+def _mark_insight_state(conn, application_id: int, state: str) -> None:
+    """记录一条投递的大模型分析状态（v6.6.11）。
+
+    只写 `insight_state`（done/failed）与 `insight_at`，**不动档位、阶段、岗位**。
+    `insight_at` 只在模型真的给出结论时写（`done`）；规则降级写 `failed`，
+    这样「待分析」仍只留给从没进过大模型的人——用户明确要求的口径：
+    **只有没进过 LLM 分析的人，才显示「待分析」**。
+    """
+    if not application_id:
+        return
+    try:
+        _now = db.now()
+        if state == "done":
+            conn.execute(
+                "UPDATE applications SET insight_state='done', insight_at=?, "
+                "updated_at=? WHERE id=?", (_now, _now, int(application_id)))
+        else:
+            conn.execute(
+                "UPDATE applications SET insight_state=?, updated_at=? WHERE id=?",
+                (state, _now, int(application_id)))
+        conn.commit()
+    except Exception as exc:                               # noqa: BLE001
+        print(f"[analyze] 写分析状态失败（分析结论不受影响）："
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def analyze_one(conn, candidate_id: int, application_id: int,
                 source: str = "auto_ingest",
-                wlock: threading.RLock | None = None) -> dict | None:
+                wlock: threading.RLock | None = None,
+                job_id: int | None = None) -> dict | None:
     """给一位候选人跑一次分析并落库，返回落库的 insight（失败返回 None）。
 
     **自动与手动共用这一份逻辑**（v1.13.4）："入库即分析"开关关掉后，HR 手动批量
@@ -2972,6 +3283,10 @@ def analyze_one(conn, candidate_id: int, application_id: int,
     "自动分析的"口径不一致，那比没有开关更糟。
     分析只写 `candidate_insights` 与「系统建议档位」，**不动 HR 已确认的档位、
     不动阶段、不动岗位**。
+
+    `job_id`（v6.6.11）：归岗/改岗位后的重算。必须**显式指定刚归的岗位**，
+    不能走 `resolve_candidate_job` 按"最近一条已归岗投递"猜——一个人有多条投递时，
+    那条规则可能选到另一个岗位的 JD，分析结论就会张冠李戴。
 
     `wlock`（v1.24.8）：并发分析时传入共享连接的写锁。**只在落库那一小段加锁**，
     读与模型调用都不持锁——并发收益 99.98% 来自"并行等模型"，不要自己掐掉。
@@ -2982,12 +3297,18 @@ def analyze_one(conn, candidate_id: int, application_id: int,
     with lk:
         cand = db.candidate_detail(conn, candidate_id)
         if not cand:
+            _mark_insight_state(conn, application_id, "failed")
             return None
         apps = cand.get("applications") or []
         app_row = next((a for a in apps if a.get("id") == application_id),
                        apps[0] if apps else {})
-        # 未归岗时 jd 为 None —— 不硬套默认尺子，但仍产出简历画像
-        jd, _meta = db.resolve_candidate_job(conn, cand)
+        if job_id:
+            # 已明确归到这个岗位：JD 就是它，别再按"最近一条"猜
+            _job = db.get_job(conn, int(job_id)) or {}
+            jd = db._fill_jd_meta(db.job_of(conn, int(job_id)), _job)
+        else:
+            # 未归岗时 jd 为 None —— 不硬套默认尺子，但仍产出简历画像
+            jd, _meta = db.resolve_candidate_job(conn, cand)
         # 读完收一次事务，别把只读事务带进后面的网络等待
         try:
             conn.commit()
@@ -2997,6 +3318,7 @@ def analyze_one(conn, candidate_id: int, application_id: int,
     # ↓ 这一段**不持锁**：耗时 6~15 秒的网络调用，并发全靠它
     ins = auto_insight(cand, jd, app_row)
     if not ins:
+        _mark_insight_state(conn, application_id, "failed")
         return None
 
     # 项目经历：**入库分析阶段一并提炼并缓存**（v5.0.1）。
@@ -3019,6 +3341,17 @@ def analyze_one(conn, candidate_id: int, application_id: int,
 
     # 落库：只包住写操作，串行化的成本约 1.7ms，可忽略
     with lk:
+        # v6.6.11：调用期间岗位被改/被取消 → 本次结论按旧岗位算，整条作废。
+        # 不写 insight、不写档位，交给最新一次归岗任务重跑（避免"新岗位 + 旧结论"）。
+        if job_id:
+            _cur_job = conn.execute(
+                "SELECT job_id FROM applications WHERE id = ?",
+                (application_id,)).fetchone()
+            if _cur_job is not None and _cur_job["job_id"] != int(job_id):
+                print(f"[analyze] 候选人#{candidate_id} 投递#{application_id} "
+                      f"分析期间岗位已变更，本次结论作废", file=sys.stderr)
+                _mark_insight_state(conn, application_id, "failed")
+                return None
         db.upsert_insight(conn, candidate_id, application_id,
                           summary=ins.get("summary") or "",
                           reasons=ins.get("reasons"),
@@ -3034,8 +3367,11 @@ def analyze_one(conn, candidate_id: int, application_id: int,
         mt = ins.get("suggested_tier")
         if mt and mt in tiers_mod.all_tiers() and application_id:
             ar = conn.execute(
-                "SELECT tier_suggested, tier_final FROM applications WHERE id=?",
+                "SELECT tier_suggested, tier_final, job_id FROM applications WHERE id=?",
                 (application_id,)).fetchone()
+            # v6.6.11：归岗后重算期间，HR 可能又改了岗位/取消了归岗。
+            # 这时本次结论是按**旧岗位**算的，不能再写回档位（会张冠李戴）。
+            _stale_job = bool(job_id and ar and ar["job_id"] != int(job_id))
             # v1.24.15：这里曾经只有"HR 未确认"一个条件，而注释写着「D 不覆盖」——
             # 代码根本没实现。学历不够的人若因未归岗被存成 C，模型就能改成 A。
             # 现在由 auto_insight 产出的 `edu_gate` 现算裁决，
@@ -3050,7 +3386,8 @@ def analyze_one(conn, candidate_id: int, application_id: int,
                 print(f"[analyze] 候选人#{candidate_id} 模型建议 {mt} 档被学历门槛否决"
                       f"（{gate.get('edu')}<{gate.get('edu_min')}），保留 {_t}", file=sys.stderr)
                 mt = _t
-            if ar and not ar["tier_final"] and ar["tier_suggested"] != mt \
+            if ar and not ar["tier_final"] and not _stale_job \
+                    and ar["tier_suggested"] != mt \
                     and not (_edu_locked and ar["tier_suggested"] == tiers_mod.hard_shortfall_tier()
                              and mt != tiers_mod.hard_shortfall_tier()):
                 conn.execute(
@@ -3059,6 +3396,11 @@ def analyze_one(conn, candidate_id: int, application_id: int,
                 conn.commit()
                 print(f"[analyze] 候选人#{candidate_id} 档位 "
                       f"{ar['tier_suggested']} → {mt}（{_src}）", file=sys.stderr)
+        # v6.6.11：只有模型真的给出了结论才记「分析过」（insight_at）。
+        # 规则降级（model 为空）不能算——否则一个从没进过模型的人会被当成已分析，
+        # 状态从「待分析」变成「待重算」，反而掩盖了"模型没跑"这件事。
+        _mark_insight_state(conn, application_id,
+                            "done" if ins.get("model") else "failed")
     return ins
 
 
@@ -3183,3 +3525,160 @@ def spawn_auto_analysis(db_path: str, report: dict, limit: int = 0) -> int:
     report["insight_queued"] = len(targets)
     report["insight_concurrency"] = conc
     return len(targets)
+
+
+# ============================================================
+# 归岗/改岗位后自动重算档位（v6.6.11）
+# ============================================================
+
+_ASSIGN_ANALYSIS_LOCK = threading.Lock()
+#: 正在排队/运行中的 (库路径, application_id)。同一投递重复归岗只跑一次，
+#: 避免 HR 连点两下就在后台重复调用两次模型。
+_ASSIGN_ANALYSIS_INFLIGHT: set[tuple[str, int]] = set()
+#: 每个投递**最近一次**的分析请求（seq + entry）。为什么需要它：
+#: 分析跑到一半 HR 又把岗位改成另一个时，不能直接丢弃新请求——
+#: 否则跑完的是旧岗位的结论，档案显示的就是"新岗位 + 旧岗位分析"。
+#: 记下最新请求，当前这次跑完后按最新岗位再跑一次。
+_ASSIGN_ANALYSIS_LATEST: dict[tuple, dict] = {}
+_ASSIGN_ANALYSIS_SEQ = 0
+
+
+def spawn_assign_analysis(db_path: str, targets: list[dict],
+                          source: str = "assign_job") -> int:
+    """归岗/改岗位后，后台按**新岗位 JD** 重跑一次大模型分析，返回排队条数。
+
+    为什么归岗必须自动分析：`assign_job` 只跑规则通道（学历门槛 + 技能命中），
+    档位本来要模型给；不触发分析，归岗后档位就是空的，界面只能显示「待分析」，
+    看起来像这个人从没被分析过——HR 已明确指出这是错的。
+
+    约束与入库自动分析完全一致：
+      · 只写 `candidate_insights` 与「系统建议档位」，不动阶段/岗位/HR 已定档；
+      · 后台异步、**不阻断归岗接口返回**（模型一次 6~15 秒，批量归岗不能逐个等）；
+      · 模型未启用 / `TP_AUTO_INSIGHT=0` 时直接跳过（不排队，避免界面永远「分析中」）。
+    """
+    if not targets:
+        return 0
+    if os.environ.get("TP_AUTO_INSIGHT", "1") == "0":
+        return 0
+    try:
+        from .agent import llm as _llm
+        _cfg = _llm.load_cfg() or {}
+        if not (_cfg.get("enabled", True) and _cfg.get("api_key")):
+            return 0
+    except Exception as exc:                               # noqa: BLE001
+        print(f"[assign_insight] 读取模型配置失败，跳过自动分析："
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 0
+
+    key_db = os.path.abspath(db_path) if db_path and db_path != ":memory:" else db_path
+    global _ASSIGN_ANALYSIS_SEQ
+    queued: list[dict] = []
+    deferred = 0
+    with _ASSIGN_ANALYSIS_LOCK:
+        for t in targets:
+            try:
+                aid = int(t.get("application_id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not aid:
+                continue
+            key = (key_db, aid)
+            entry = {"application_id": aid,
+                     "candidate_id": int(t.get("candidate_id") or 0),
+                     "job_id": t.get("job_id")}
+            _ASSIGN_ANALYSIS_SEQ += 1
+            _ASSIGN_ANALYSIS_LATEST[key] = {"seq": _ASSIGN_ANALYSIS_SEQ,
+                                            "entry": entry}
+            if key in _ASSIGN_ANALYSIS_INFLIGHT:
+                deferred += 1     # 已在跑：跑完会按最新请求再跑，这里不重复排队
+                continue
+            _ASSIGN_ANALYSIS_INFLIGHT.add(key)
+            queued.append(entry)
+    if not queued:
+        return deferred
+
+    # 先把状态写成 queued（同步可见，刷新页面就能看到「分析中」），再起后台线程
+    try:
+        _c = db.connect(db_path)
+        try:
+            _now = db.now()
+            for t in queued:
+                _c.execute("UPDATE applications SET insight_state='queued', "
+                           "updated_at=? WHERE id=?", (_now, t["application_id"]))
+            _c.commit()
+        finally:
+            _c.close()
+    except Exception as exc:                               # noqa: BLE001
+        print(f"[assign_insight] 写队列状态失败（分析照常进行）："
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+
+    conc = analyze_concurrency(db_path) if db_path else 1
+
+    def _one(t: dict) -> bool:
+        aid = int(t["application_id"])
+        key = (key_db, aid)
+        while True:
+            # 取这次要跑的"最新请求"：如果上一次跑的时候 HR 又改了岗位，
+            # 最新请求已经换成新岗位，这一次结束会再跑一遍（见下面 seq 比较）。
+            with _ASSIGN_ANALYSIS_LOCK:
+                _latest = _ASSIGN_ANALYSIS_LATEST.get(key)
+                _seq = _latest["seq"] if _latest else 0
+                cur = dict(_latest["entry"]) if _latest else dict(t)
+            conn = None
+            ok = True
+            try:
+                conn = db.connect(db_path)
+                conn.execute("UPDATE applications SET insight_state='running', "
+                             "updated_at=? WHERE id=?", (db.now(), aid))
+                conn.commit()
+                analyze_one(conn, int(cur["candidate_id"]), aid, source=source,
+                            job_id=cur.get("job_id"))
+            except Exception as exc:                       # noqa: BLE001 — 单条失败不扩散
+                ok = False
+                print(f"[assign_insight] 投递#{aid} 分析失败："
+                      f"{type(exc).__name__}: {exc}", file=sys.stderr)
+                traceback.print_exc()
+                try:
+                    if conn is None:
+                        conn = db.connect(db_path)
+                    # 失败要落状态：否则界面会一直停在「分析中」，看起来像卡死
+                    _mark_insight_state(conn, aid, "failed")
+                except Exception:                          # noqa: BLE001
+                    pass
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:                      # noqa: BLE001
+                        pass
+            with _ASSIGN_ANALYSIS_LOCK:
+                _latest2 = _ASSIGN_ANALYSIS_LATEST.get(key)
+                if _latest2 and _latest2["seq"] != _seq:
+                    continue       # 有新请求（岗位又改了）：按最新岗位再跑一次
+                _ASSIGN_ANALYSIS_INFLIGHT.discard(key)
+                _ASSIGN_ANALYSIS_LATEST.pop(key, None)
+            return ok
+
+    def _work() -> None:
+        ok = fail = 0
+        try:
+            if conc <= 1:
+                for t in queued:
+                    if _one(t):
+                        ok += 1
+                    else:
+                        fail += 1
+            else:
+                with ThreadPoolExecutor(max_workers=conc,
+                                        thread_name_prefix="assign-insight") as ex:
+                    for r in ex.map(_one, queued):
+                        if r:
+                            ok += 1
+                        else:
+                            fail += 1
+        finally:
+            print(f"[assign_insight] 归岗后分析完成 {ok} 条，失败 {fail} 条"
+                  f"（并发 {conc}）", file=sys.stderr)
+
+    threading.Thread(target=_work, name="assign-insight", daemon=True).start()
+    return len(queued) + deferred

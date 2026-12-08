@@ -443,7 +443,9 @@ def evaluate_alerts(*, tokens_in: int = 0, prompt_estimate: int = 0,
     tool_calls = max(0, int(tool_calls or 0))
     tool_errors = min(tool_calls, max(0, int(tool_errors or 0)))
     rounds = max(0, int(rounds or 0))
-    max_rounds = max(1, int(max_rounds or 5))
+    # max_rounds<=0 表示“不限制工具轮数”（2026-11-30 业务方定调）：
+    # 超时、停止、重复调用三道条件负责收敛，这里不再产生轮次告警。
+    max_rounds = max(0, int(max_rounds or 0))
     trimmed_tokens = max(0, int(trimmed_tokens or 0))
     alerts: list[dict] = []
 
@@ -477,7 +479,7 @@ def evaluate_alerts(*, tokens_in: int = 0, prompt_estimate: int = 0,
             f"工具错误 {tool_errors}/{tool_calls}（{error_rate:.0%}）",
             round(error_rate, 3), err_warn)
 
-    if rounds >= max_rounds:
+    if max_rounds > 0 and rounds >= max_rounds:
         add("round_limit", "warn",
             f"本轮用满 {rounds}/{max_rounds} 个工具轮次，可能需要拆分问题",
             rounds, max_rounds)

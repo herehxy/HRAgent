@@ -201,11 +201,120 @@ class MailRetryTest(unittest.TestCase):
             conn = db.connect(dbp)
             try:
                 row = conn.execute(
-                    "SELECT processed, failed, error FROM email_messages "
+                    "SELECT processed, failed, retry_count, error FROM email_messages "
                     "WHERE message_id = ?", ("retry-test-1",)).fetchone()
                 self.assertEqual(row["processed"], 0)
                 self.assertEqual(row["failed"], 1)
+                self.assertEqual(row["retry_count"], 1)
                 self.assertIn("重试", row["error"] or "")
+            finally:
+                _close_physical(conn)
+
+    def test_success_resets_retry_count(self):
+        """成功一次后 retry_count 必须归零，否则下一次瞬时失败就直接进死信。"""
+        with tempfile.TemporaryDirectory() as d:
+            dbp = os.path.join(d, "workbench.db")
+            conn = db.connect(dbp)
+            db.record_email(conn, {"message_id": "retry-test-2",
+                                   "subject": "测试岗位",
+                                   "mailbox": "INBOX"})
+            db.bump_email_retry(conn, "retry-test-2", "第一次失败")
+            db.bump_email_retry(conn, "retry-test-2", "第二次失败")
+            _close_physical(conn)
+            mail = {
+                "message_id": "retry-test-2", "subject": "测试岗位",
+                "from_addr": "a@example.com", "received_at": "2026-01-01 10:00:00",
+                "attachments": [{
+                    "filename": "cv.pdf", "mime": "application/pdf",
+                    "data": b"%PDF-1.4 test",
+                }],
+            }
+            with mock.patch.object(ingest, "ingest_one", return_value={
+                    "status": "added", "candidate_id": 1, "application_id": 1,
+                    "file": "cv.pdf"}):
+                ingest.ingest_mails([mail], {}, {}, {}, dbp, spawn=False)
+            conn = db.connect(dbp)
+            try:
+                row = conn.execute(
+                    "SELECT processed, retry_count, dead_letter FROM email_messages "
+                    "WHERE message_id = ?", ("retry-test-2",)).fetchone()
+                self.assertEqual(row["processed"], 1)
+                self.assertEqual(row["retry_count"], 0)
+                self.assertEqual(row["dead_letter"], 0)
+            finally:
+                _close_physical(conn)
+
+
+class ArchiveAtomicTest(unittest.TestCase):
+    def test_truncated_existing_file_is_rewritten(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = {"archive_dir": d}
+            data = b"%PDF-1.4 full resume bytes" * 10
+            path, size = ingest.archive_file(cfg, "cv.pdf", data)
+            self.assertEqual(size, len(data))
+            with open(path, "wb") as fh:          # 模拟写到一半崩溃
+                fh.write(data[:5])
+            path2, _ = ingest.archive_file(cfg, "cv.pdf", data)
+            self.assertEqual(path2, path)
+            with open(path2, "rb") as fh:
+                self.assertEqual(fh.read(), data)
+
+
+class PurgeSharedDocumentTest(unittest.TestCase):
+    def test_shared_document_row_survives_purge(self):
+        """A、B 共用一条原件台账时，彻底删除 A 不能把 B 的 resume_doc_id 删悬空。"""
+        with tempfile.TemporaryDirectory() as d:
+            conn = db.connect(os.path.join(d, "workbench.db"))
+            try:
+                a = db.insert_candidate(conn, {"identity_key": "a", "name": "甲"})
+                b = db.insert_candidate(conn, {"identity_key": "b", "name": "乙"})
+                aa = db.insert_application(conn, {"candidate_id": a, "stage": "新投递"})
+                ba = db.insert_application(conn, {"candidate_id": b, "stage": "新投递"})
+                did = db.insert_document(conn, {
+                    "file_hash": "samehash", "candidate_id": a, "application_id": aa,
+                    "file_name": "同一份.pdf", "file_path": "p", "archived_path": "p",
+                    "size": 1, "kind": "resume"})
+                conn.execute("UPDATE applications SET resume_doc_id=? WHERE id=?", (did, ba))
+                conn.execute("UPDATE candidates SET archived_at=datetime('now') WHERE id=?", (a,))
+                conn.commit()
+                out = db.purge_due_candidates(conn, 30, only_ids=[a])
+                self.assertEqual(len(out["people"]), 1)
+                row = conn.execute("SELECT candidate_id FROM documents WHERE id=?",
+                                   (did,)).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row["candidate_id"], b)
+                self.assertFalse(conn.execute(
+                    "SELECT 1 FROM candidates WHERE id=?", (a,)).fetchone())
+            finally:
+                _close_physical(conn)
+
+
+class GradeNoneJdTest(unittest.TestCase):
+    def test_grade_tolerates_missing_jd(self):
+        from app.pipeline import tier
+        g = tier.grade({}, None)
+        self.assertIn("tier_suggested", g)
+        self.assertIn("score", g)
+
+
+class DeadLetterRetryTest(unittest.TestCase):
+    def test_dead_letters_are_selected_without_new_mail(self):
+        with tempfile.TemporaryDirectory() as d:
+            conn = db.connect(os.path.join(d, "workbench.db"))
+            try:
+                db.record_email(conn, {"message_id": "dead-1", "uid": "100",
+                                       "mailbox": "INBOX", "subject": "坏邮件"})
+                db.record_email(conn, {"message_id": "dead-2", "uid": "101",
+                                       "mailbox": "INBOX", "subject": "更好"})
+                db.record_email(conn, {"message_id": "ok-1", "uid": "102",
+                                       "mailbox": "INBOX", "subject": "正常"})
+                db.mark_email_dead(conn, "dead-1", "失败 3 次")
+                db.mark_email_dead(conn, "dead-2", "失败 11 次")
+                conn.execute("UPDATE email_messages SET retry_count=11 "
+                             "WHERE message_id='dead-2'")
+                conn.commit()
+                got = db.dead_letter_retry_uids(conn, "INBOX", limit=5, max_retry=10)
+                self.assertEqual(got, ["100"])
             finally:
                 _close_physical(conn)
 
@@ -371,6 +480,35 @@ class NameExtractionSafetyTest(unittest.TestCase):
         self.assertEqual(out["name"], "李雷")
         self.assertNotEqual(out["name"], "候选人")
         self.assertEqual(out["contact"].get("phone"), "13800138000")
+
+    def test_model_read_timeout_falls_back_to_rules(self):
+        """模型读响应超时不能冒到入库层：应降级规则抽取，不让整批失败。"""
+        text = ("个人简历—李雷 求职意向：研发\n"
+                "电话：13800138000\n发表 SCI 论文两篇")
+        conf = {"api_key": "x", "base_url": "https://api.example.com/v1",
+                "model": "m"}
+        with mock.patch.object(llm, "load_cfg", return_value={}), \
+                mock.patch.object(extract_mod, "extract_llm",
+                                  side_effect=TimeoutError("The read operation timed out")):
+            out = extract_mod.extract(text, {}, use_llm=True, llm_conf=conf,
+                                      filename="李雷-简历.pdf")
+        self.assertEqual(out["name"], "李雷")
+        self.assertEqual(out["contact"].get("phone"), "13800138000")
+
+    def test_model_incomplete_read_falls_back_to_rules(self):
+        """网关截断响应（http.client.HTTPException）也必须降级，不能冒到入库层。"""
+        import http.client
+        text = "姓名：李雷\n电话：13800138000"
+        conf = {"api_key": "x", "base_url": "https://api.example.com/v1",
+                "model": "m"}
+        with mock.patch.object(llm, "load_cfg", return_value={}), \
+                mock.patch.object(
+                    extract_mod, "extract_llm",
+                    side_effect=http.client.IncompleteRead(b"partial")):
+            out = extract_mod.extract(text, {}, use_llm=True, llm_conf=conf,
+                                      filename="李雷-简历.pdf")
+        self.assertEqual(out["name"], "李雷")
+        self.assertIn(out.get("extract_mode"), ("heuristic", "failed"))
 
     def test_model_sees_real_name_and_placeholder_is_repaired(self):
         captured = {}
@@ -649,19 +787,14 @@ class AgentLiveTraceTest(unittest.TestCase):
 
 
 class AgentRoundBudgetTest(unittest.TestCase):
-    """2026-11-16：轮次按任务复杂度自适应，到顶返回可继续标记。"""
+    """2026-11-30：不再限制工具轮数，靠超时/停止/重复调用收敛。"""
 
-    def test_round_budget_adapts_to_task(self):
-        from app.agent import loop
+    def test_no_round_limit_alert_when_unlimited(self):
+        from app.agent import context_governance as cg
 
-        self.assertEqual(loop._round_budget({"max_tool_rounds": 4}, "帮我查一下张三", [], None)[0], 5)
-        self.assertEqual(loop._round_budget(
-            {}, "筛选出符合条件的人，然后导出名单", [], None)[0], 8)
-        self.assertEqual(loop._round_budget(
-            {}, "批量处理", [], {"id": "one_sentence_batch"})[0], 10)
-        self.assertEqual(loop._round_budget(
-            {"max_tool_rounds": 4, "max_tool_rounds_cap": 6},
-            "筛选，然后导出", [], None)[0], 6)
+        alerts = cg.evaluate_alerts(tokens_in=1000, budget=10000,
+                                    rounds=99, max_rounds=0)
+        self.assertFalse([a for a in alerts if a.get("code") == "round_limit"])
 
     def test_finalize_reports_can_continue(self):
         import time as _time
@@ -675,16 +808,16 @@ class AgentRoundBudgetTest(unittest.TestCase):
                 rid = db.begin_agent_run(conn, "conv-budget", "HR", "q")
                 ctx = ToolCtx(db_path=dbp, session_id="conv-budget",
                               operator="HR", role="hr",
-                              metrics={"stop_reason": "rounds",
-                                       "max_rounds": 8,
-                                       "max_rounds_cap": 12,
+                              metrics={"stop_reason": "time",
+                                       "max_rounds": 0,
+                                       "max_rounds_cap": 0,
                                        "max_run_seconds": 120})
                 ctx.run_id = rid
                 out = loop._finalize(ctx, "q", "已查到的结果", [], "llm",
                                      8, {}, _time.time())
                 self.assertTrue(out["can_continue"])
-                self.assertEqual(out["stop_reason"], "rounds")
-                self.assertEqual(out["metrics"]["max_rounds"], 8)
+                self.assertEqual(out["stop_reason"], "time")
+                self.assertEqual(out["metrics"]["max_rounds"], 0)
             finally:
                 _close_physical(conn)
 

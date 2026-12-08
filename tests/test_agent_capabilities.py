@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -422,6 +423,101 @@ class StageModelTest(unittest.TestCase):
         targets = {(a.get("outcome"), a.get("to"))
                    for a in stages.actions_of("已面试")}
         self.assertIn(("不录用", "已面试"), targets)
+
+
+class ToolExecutionTest(unittest.TestCase):
+    """工具必须真的能执行：list_jobs 曾因缺少 if 分支永远报“未知工具”。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="tool-exec-")
+        self.path = os.path.join(self.tmp, "t.db")
+        self.conn = db.connect(self.path)
+        self.jid = db.create_job(
+            self.conn, "数字化工程师",
+            jd={"role": "数字化工程师",
+                "must": {"skills_required": ["Python"]}},
+            operator="t")
+        self.cid = db.insert_candidate(
+            self.conn, {"identity_key": "tool-1", "name": "工具甲"})
+        db.insert_application(self.conn, {"candidate_id": self.cid,
+                                          "channel": "测试", "stage": "新投递"})
+        self.ctx = tools.ToolCtx(db_path=self.path, role="hr",
+                                 cfg={"local": True})
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_list_jobs_executes(self):
+        out = json.loads(tools.execute("list_jobs", {}, self.ctx))
+        self.assertEqual(out.get("open_count"), 1)
+        self.assertEqual(out["jobs"][0]["title"], "数字化工程师")
+
+    def test_bulk_assign_creates_pending_proposal(self):
+        out = json.loads(tools.execute(
+            "bulk_assign_job",
+            {"candidate_ids": [str(self.cid)], "job": "数字化"},
+            self.ctx))
+        self.assertEqual(out.get("status"), "pending_confirmation")
+        self.assertTrue(out.get("proposal_id"))
+        row = self.conn.execute(
+            "SELECT tool,status FROM proposals WHERE id=?",
+            (out["proposal_id"],)).fetchone()
+        self.assertEqual(row["tool"], "bulk_assign_job")
+        self.assertEqual(row["status"], "待确认")
+
+    def test_unassign_job_creates_proposal_and_clears_only_job(self):
+        from app import actions
+        app = self.conn.execute(
+            "SELECT id FROM applications WHERE candidate_id=?", (self.cid,)
+        ).fetchone()
+        self.conn.execute(
+            "UPDATE applications SET job_id=?, tier_final='B', updated_at=? WHERE id=?",
+            (self.jid, db.now(), app["id"]))
+        self.conn.commit()
+        out = json.loads(tools.execute(
+            "unassign_job", {"application_ids": [app["id"]]}, self.ctx))
+        self.assertEqual(out.get("status"), "pending_confirmation")
+        r = actions.apply_proposal(self.path, out["proposal_id"], "approve",
+                                   "hr", "hr")
+        self.assertTrue(r.get("ok"), r)
+        row = self.conn.execute(
+            "SELECT job_id, tier_final, stage FROM applications WHERE id=?",
+            (app["id"],)).fetchone()
+        self.assertIsNone(row["job_id"])
+        self.assertEqual(row["tier_final"], "B")
+        self.assertEqual(row["stage"], "新投递")
+
+    def test_unassign_rejects_ambiguous_candidate(self):
+        app = self.conn.execute(
+            "SELECT id FROM applications WHERE candidate_id=?", (self.cid,)
+        ).fetchone()
+        self.conn.execute(
+            "UPDATE applications SET job_id=? WHERE id=?", (self.jid, app["id"]))
+        db.insert_application(self.conn, {"candidate_id": self.cid,
+                                          "channel": "测试2", "stage": "新投递",
+                                          "job_id": self.jid})
+        self.conn.commit()
+        out = json.loads(tools.execute(
+            "unassign_job", {"candidate_ids": [str(self.cid)]}, self.ctx))
+        self.assertIn("error", out)
+        self.assertIn("2 条", out.get("hint", "") + json.dumps(
+            out.get("details", []), ensure_ascii=False))
+
+
+class AgentLoopGuardTest(unittest.TestCase):
+    def test_fake_completion_claims_are_detected(self):
+        self.assertTrue(loop._looks_like_fake_proposal(
+            "已为 13 位候选人提交归岗提案，待您确认。", []))
+        self.assertTrue(loop._looks_like_fake_proposal(
+            "以上回退提案已提交，请点击下方「确认」按钮完成操作。", []))
+        self.assertFalse(loop._looks_like_fake_proposal(
+            "我会帮您生成待确认的提案。", []))
+
+    def test_successful_write_disables_guard(self):
+        self.assertFalse(loop._looks_like_fake_proposal(
+            "已提交待确认提案。", [
+                {"tool": "bulk_assign_job", "write": True, "ok": True}]))
+
 
 
 class ModelErrorTextTest(unittest.TestCase):

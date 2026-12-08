@@ -4,7 +4,9 @@
 
 四层治理：
 
-1. **轮数上限**（`max_tool_rounds`，默认 5）：防止小模型陷入无限调用、费用失控；
+1. **不限制工具轮数**（2026-11-30 业务方定调）：只保留总时长超时、用户停止、
+   连续两轮完全相同的工具调用（原地打转）三道停止条件；工具报错如实回给模型，
+   由它继续换方法，不因一次失败或轮次到顶把任务截断；
 2. **写入只产出提案**：改档/改阶段/加标签/合并一律走 `proposals`，等 HR 确认；
    模型拿到的工具返回里明确写着"尚未生效"，因此不可能声称已完成；
 3. **全量运行留痕**：`agent_runs` 记录问题、工具链、轮数、token、耗时、模式，可复盘可核算；
@@ -23,15 +25,19 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 
 from .. import db, stages as stages_mod, tiers as tiers_mod
+from ..logs import get_logger, log_fields
 from ..pipeline import normalize as nz
 from . import context_governance as cg
 from . import llm
 from . import tools as tools_write
-from .router import route_tools, tool_catalog_text
+from .router import (_is_followup_confirmation, route_tools,
+                     tool_catalog_text)
 from .skills import match_skill
 from .tool_args import validate_tool_args
 from .tools import (DISABLED_TOOLS, MANAGE_BY_OLD, STAGES, TOOL_SPECS,
                     ToolCtx, execute)
+
+_LOG = get_logger("agent.loop")
 
 # --------------------------------------------------------------- 文本形式的工具调用
 #
@@ -193,6 +199,15 @@ SYSTEM_PROMPT = (
     "并给出你能做的替代（例如草稿已经写好，点「确认并发送」即可）。\n"
     "4d) 每个工具的参数里都写了它**什么时候不要用**，动手前先看清；"
     "工具返回 error 时如实转述原因，不要换个说法掩盖。\n"
+    # 2026-11-30 截图：模型连续多轮回答「我将提交归岗提案，请确认是否继续？」，
+    # 用户回「继续」后仍旧重复，一个提案都没生成。根因有两层：
+    # ① 路由器按最近两条用户消息取关键词，连续确认后原始意图被挤出窗口，
+    #    写工具消失（见 router._is_followup_confirmation）；
+    # ② 提示词没说明「继续」就是授权，模型误以为还要再征求一次同意。
+    "4e) 用户回复「继续 / 确认 / 同意 / 全部同意 / 提交」时，"
+    "**这就是对你上一轮方案的授权**：立刻按方案调用写工具生成待确认提案，"
+    "**绝对不要再问一遍『是否继续』**。提案本身仍需要 HR 点确认按钮，"
+    "所以不存在『默认写库』的风险；反过来，反复询问却不提交，等于没有执行。\n"
     "5) 引用技能或结论时，尽量带上简历原文证据（工具会返回 evidence 字段）。\n"
     "7) 人是用**姓名**指人的：candidate_id 可以直接写候选人姓名（系统会自动解析成正确的 id）；"
     "**绝对不要凭空编数字 id**——编了会直接报'未找到候选人'。\n"
@@ -376,7 +391,14 @@ _COMPLETED_ACTION_RE = re.compile(
     r"[^\n]{0,60}?"
     r"(?:提案|待确认|待\s*(?:HR|您|你)\s*确认|标签|备注|档位|阶段)"
     r"|(?:已经|已)\s*[^\n。]{0,20}?(?:加入|写入|更新|打上|贴上)\s*[^\n。]{0,8}?标签"
-    r"|(?:已|均已)\s*[^\n。]{0,16}?提交\s*[^\n。]{0,8}?提案",
+    r"|(?:已|均已)\s*[^\n。]{0,16}?提交\s*[^\n。]{0,8}?提案"
+    # 「以上提案已提交」「回退提案已提交」：主语在前、完成态在后。
+    # 截图的真实形态，必须单独覆盖。
+    r"|(?:提案|操作|回退|归岗)[^\n。]{0,8}?(?:已|均已)\s*"
+    r"(?:提交|生成|创建|完成|生效)"
+    # 「已提交归岗提案」：动词后直接跟提案，没有“的”隔开
+    r"|(?:已|均已)\s*[^\n。]{0,20}?(?:提交|生成|创建)[^\n。]{0,8}?"
+    r"(?:提案|归岗|回退)",
     re.IGNORECASE)
 
 
@@ -388,6 +410,14 @@ _COMPLETED_ACTION_RE = re.compile(
 #: 只给名字的**不猜**：重名候选人在真实库里是常事，猜错就是替 HR 做了错决定。
 _RECOVER_ID_RE = re.compile(
     r"(?:#|＃|ID\s*[:：=]|application_id\s*[:=])\s*(\d{1,9})", re.IGNORECASE)
+
+#: 「要我再确认一次吗」型回答（v6.6.11）。
+#: 用户已经说过「继续/确认」，模型却再次征求同意、本轮又没有产生任何写提案——
+#: 2026-11-30 截图实测就是这样连续重复的。命中后给模型一次**明确执行**的提醒，
+#: 只提醒一次；它仍然不调工具时按原答复返回（不替它猜动作）。
+_CONFIRM_ASK_RE = re.compile(
+    r"请确认是否继续|是否继续|确认(?:之后|后)(?:我|就)|"
+    r"需要(?:您|你)确认|等待(?:您|你)确认|请(?:您|你)?先?确认")
 
 def _looks_like_fake_proposal(answer: str, trace: list[dict]) -> bool:
     """这段答复是不是「口头提案」——本轮没真正操作，却在声称动过档案。
@@ -449,7 +479,11 @@ def _looks_like_fake_proposal(answer: str, trace: list[dict]) -> bool:
     这才是稳定的判据：找的是结构（已 + 动作动词），不是词义。
     """
     a = answer or ""
-    if not a or any(t.get("write") for t in trace):
+    if not a:
+        return False
+    # 只有**成功**的写工具才算“真的做过”。写工具失败后仍声称已提交，
+    # 是同一类假承诺，也必须拦（实测：写入报错后模型照样说“已提交提案”）。
+    if any(t.get("write") and t.get("ok", True) for t in trace):
         return False
     # 完成态 + 动作动词。将来式/条件式不匹配这个结构，天然排除。
     return bool(_COMPLETED_ACTION_RE.search(a))
@@ -524,7 +558,12 @@ def _summarize_actions(trace: list[dict]) -> str:
     if not writes:
         return "这一轮没有产生任何需要确认的操作。请再说一次你要做什么，我来提交。"
     names = {"set_stage": "推进阶段", "set_tier": "调整档位", "add_tag": "添加标签",
-             "add_note": "添加备注", "merge_candidates": "合并档案"}
+             "add_note": "添加备注", "merge_candidates": "合并档案",
+             "bulk_assign_job": "批量归岗", "assign_job": "指定岗位",
+             "unassign_job": "取消归岗",
+             "bulk_initial_pass": "批量初筛通过", "archive_batch": "批量归档",
+             "manage_conversation": "管理会话",
+             "manage_candidate": "候选人操作"}
     done = []
     for t in writes:
         r = t.get("result")
@@ -954,45 +993,6 @@ def _result_brief(result: str) -> str:
     return str(result or "")[:160]
 
 
-#: 一句话里出现这些词，基本就是“多步任务”，给足轮次才不会做到一半被截断。
-_MULTI_STEP_RE = re.compile(
-    r"(?:然后|接着|最后|并且|同时|一并|分别|逐个|批量|全部|"
-    r"先[^。；;]{0,24}(?:再|然后)|"
-    r"(?:筛选|找出|查)[^。；;]{0,30}(?:导出|邮件|通知|安排))")
-
-
-def _looks_multi_step(message: str, groups: list[str] | None) -> bool:
-    if _MULTI_STEP_RE.search(str(message or "")):
-        return True
-    domains = {g for g in (groups or [])
-               if g and not str(g).startswith(("skill:", "core"))}
-    return len(domains) >= 3
-
-
-def _round_budget(cfg: dict, message: str, groups: list[str] | None,
-                  skill: dict | None) -> tuple[int, int]:
-    """按任务复杂度分配工具轮次，返回 (本轮轮次, 硬上限)。
-
-    口径（2026-11-16 业务方确认）：
-      · 单步查询（查人/统计/看进度）最低 5 轮（沿用 `max_tool_rounds`，不足 5 时按 5）；
-      · 多步任务（筛选→导出→发邮件）8 轮；
-      · 命中 SOP 的多步任务 8 轮，「一句话批量」10 轮；
-      · `max_tool_rounds` 是简单任务预算，`max_tool_rounds_cap` 是硬上限（默认 12），
-        防止模型无限跑、费用失控。
-    """
-    # 业务方 2026-11-16：最低 5 轮，避免简单操作比原来 4 轮还少
-    base = max(5, int(cfg.get("max_tool_rounds", 5) or 5))
-    cap = max(base, int(cfg.get("max_tool_rounds_cap", 12) or 12))
-    if skill:
-        want = 10 if skill.get("id") == "one_sentence_batch" else 8
-    elif _looks_multi_step(message, groups):
-        want = 8
-    else:
-        want = base          # 基本操作不降级：保持配置的 max_tool_rounds（默认 4）
-    rounds = want if want <= base else min(cap, max(base, want))
-    return max(2, rounds), cap
-
-
 def _calls_signature(calls: list[dict]) -> str:
     """一组工具调用的规范化指纹：用于识别“两轮都在做同一件事”。"""
     items = []
@@ -1013,6 +1013,10 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
               extra_context: str | None = None) -> dict:
     started = time.time()
     ctx.session_id = ctx.session_id or uuid.uuid4().hex[:12]
+    _LOG.info("助手回合开始", extra=log_fields(
+        session=ctx.session_id, run=getattr(ctx, "run_id", None),
+        message_chars=len(str(user_message or "")),
+        history=len(history or []), resume=bool(resume)))
     # 问候/致谢/告别/乱码：固定短回复，绝不为了"你好"跑一轮模型和工具。
     _simple = _simple_reply(user_message)
     if _simple:
@@ -1047,6 +1051,13 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
     # 业务 SOP：命中就注入固定步骤，并把该 SOP 需要的工具补进本轮可见集。
     # 不额外调用模型，不增加一轮延迟；只是让模型少走弯路。
     _skill = match_skill(user_message, history)
+    # “回退/撤销/取消归岗”优先走 unassign_job。即使命中了“一句话批量”SOP，
+    # 也不能把 assign_job 注入可见工具——那会让模型把“撤销”理解成“再归岗一次”。
+    _undo_intent = bool(re.search(
+        r"取消归岗|撤销归岗|回退归岗|恢复未归岗|移除岗位|撤销岗位|回退|撤销",
+        str(user_message or "")))
+    if _undo_intent:
+        _skill = None
     if _skill:
         ctx.skill, ctx.skill_name = _skill["id"], _skill["name"]
         _have = {s["function"]["name"] for s in _allowed_specs}
@@ -1090,6 +1101,13 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
             marker="\n…（SOP 过长，已截断）…\n")
 
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    if _undo_intent:
+        messages.append({"role": "system", "content":
+            "【强约束：撤销/回退意图】用户说回退/撤销/取消归岗时，"
+            "绝对不能调用 assign_job / bulk_assign_job 或 "
+            "manage_candidate(action=assign_job/bulk_assign_job)：那会把人重新归岗。"
+            "只能调用 unassign_job（明确到 application_ids；不明确就先问清是哪几条投递），"
+            "并生成待确认提案。没有唯一目标时如实说明，不能猜，也不能报告已提交。"})
     if _small_model:
         messages.append({"role": "system", "content": _SMALL_MODEL_PROMPT})
     _wd = "一二三四五六日"[datetime.now().weekday()]
@@ -1185,14 +1203,12 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
     trace: list[dict] = []
     usage_total: dict = {}
     model_used = cfg.get("model")
-    max_rounds, _rounds_cap = _round_budget(cfg, user_message, _route_groups, _skill)
-    # 动态预算最多延长 4 轮（简单 5→9，多步 8→12），不会无限跑。
-    _max_extend = max(0, min(4, _rounds_cap - max_rounds))
-    _rounds_extended = 0
-    ctx.metrics["max_rounds"] = max_rounds
-    ctx.metrics["max_rounds_cap"] = _rounds_cap
-    # 时间预算与轮次预算同时生效：模型在工具之间打转时，轮次可能还没到，
-    # 但用户已经等太久。到点就收尾，由用户决定是否点「继续」。
+    # 不再限制工具轮数（业务方 2026-11-30）：轮次上限会在“查人→看档→核对”
+    # 的最后一步把任务截断。保留三道真正的停止条件：
+    #   ① 用户点停止；② 总时长超时；③ 连续两轮发出完全相同的工具调用（原地打转）。
+    # 工具报错会如实回给模型，由它自行换方法，不再因为一次失败就强制收尾。
+    ctx.metrics["max_rounds"] = 0
+    ctx.metrics["max_rounds_cap"] = 0
     _wall_budget = int(cfg.get("max_run_seconds") or 120)
     ctx.metrics["max_run_seconds"] = _wall_budget
     ctx.metrics["stop_reason"] = "running"
@@ -1461,6 +1477,13 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
             _emit({"type": "tool_result", "id": p["tc"].get("id", ""),
                    "tool": fn, "tool_label": _TOOL_LABEL.get(fn, fn),
                    "ok": ok, "summary": _result_brief(result)})
+            # 长任务进度卡必须随工具结束一起收尾：否则工具已经返回、
+            # 模型正在写答复，界面还留着一条“正在处理”的 indeterminate 进度条。
+            ctx.progress = {}
+            _emit({"type": "tool_progress", "id": p["tc"].get("id", ""),
+                   "tool": fn, "tool_label": _TOOL_LABEL.get(fn, fn),
+                   "phase": "done", "status": "done" if ok else "error",
+                   "message": "已完成" if ok else "工具执行失败"})
             _live_update(ctx, trace, thinking=_thinking_text())
             messages.append({"role": "tool", "tool_call_id": p["tc"].get("id", ""),
                              "name": fn, "content": model_result})
@@ -1507,12 +1530,27 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 _record(p)
         return len(prepared)
 
+    def _recover_fake_write(answer: str) -> str:
+        """答复声称“已提交/已生成提案”，但本轮没有成功的写工具 —— 改成如实说明。
+
+        **不替模型猜动作**：截图里“回退刚才的操作”被模型误解成 assign_job，
+        自动补做反而会生成一个错误的归岗提案。写类动作必须由模型在正常工具轮里
+        明确调用；这里只负责把“按钮其实不存在”这件事说清楚，避免 HR 去点空气。
+        """
+        if not answer or _cancelled():
+            return answer
+        if not _looks_like_fake_proposal(answer, trace):
+            return answer
+        _failed = [t for t in trace if t.get("write") and not t.get("ok", True)]
+        _why = "刚才的写操作没有成功" if _failed else "系统没有生成任何待确认提案"
+        return ("这次没有真正提交：" + _why + "。\n\n"
+                "为避免让你点一个不存在的「确认」按钮，我已停在这里。"
+                "请回复「继续」，我会重新提交；如果连续失败，请把右侧「工具调用」展开截图发我。")
+
     try:
-        # v6.4.5：动态轮次预算。起始预算仍是 5/8 轮，但**每轮如果确实产生了
-        # 新的工具调用且没有全部失败，就自动延长 1 轮，最多到硬上限**。
-        # 以前固定 5 轮，正常“查人→看档案→补统计”多查两步就被判超预算；
-        # 现在只拦真正打转/报错/超时的，正常任务允许跑到 cap。
-        while rounds < max_rounds:
+        # 不设工具轮数上限：由用户停止、总时长、重复调用三道条件负责收敛。
+        _confirm_nudged = False
+        while True:
             if _cancelled():
                 ctx.metrics["stop_reason"] = "stopped"
                 return _finalize(ctx, user_message, "已停止。", trace, "stopped",
@@ -1563,12 +1601,40 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                     raise ValueError("模型返回了空答复")
                 _streamed_answer = answer      # 前端已经流式看到的版本
 
-                # 所有“出口检测/补做”兜底已停用（业务方 2026-11-05）：
-                # 它们会在正常导出、进度、名单回答上误判，并把 LLM 原文替换成
-                # 系统拼接的文案（例如“这一轮没有产生任何需要确认的操作”）。
-                # 现在回答完全以模型本轮输出为准；写操作仍由模型显式调工具生成提案。
-                if emit and answer != _streamed_answer:
+                # v6.6.11：模型说「我将提交/生成…，请确认是否继续」却一个写工具都没调。
+                # 提案本身就是"等 HR 确认"的机制，不需要在聊天里再征一次同意——
+                # 这正是 2026-11-30 截图里反复出现、永远不执行的那句话。
+                # 命中后提醒一次「现在执行」；不替它猜动作，也不改写最终答复。
+                _wants_exec = (bool(_CONFIRM_ASK_RE.search(answer))
+                               and not any(t.get("write") for t in trace)
+                               and (_is_followup_confirmation(user_message)
+                                    or bool(re.search(
+                                        r"(?:将|会|准备|即将|接下来)[^\n。]{0,30}"
+                                        r"(?:提交|生成|创建|归岗|执行)", answer))))
+                if _wants_exec and not _confirm_nudged:
+                    _confirm_nudged = True
+                    messages.append({"role": "assistant", "content": answer})
+                    messages.append({"role": "user", "content":
+                        "不要再询问是否继续：立刻调用对应的写工具生成待确认提案。"
+                        "提案本身会等 HR 点确认，不存在直接写库的风险。"})
+                    if emit and _stream_answer:
+                        _replace_answer("")
+                    continue
+
+                # 只拦「声称已提交、实际没有成功写工具」这一种形态：
+                # 先逼模型补做，补不成再把假完成态改成如实说明。
+                # 其余回答仍以模型原文为准，不恢复旧的泛化出口检测。
+                answer = _recover_fake_write(answer)
+                # 已经提醒过一次「现在执行」，模型仍然只说不做：不要把
+                # 「请确认是否继续」原样再抛给 HR（那正是死循环的观感），
+                # 如实说明这次没有提交，并给出下一步。
+                if _wants_exec and _confirm_nudged:
+                    answer = ("这次没有真正提交：模型只说了要提交，没有调用写工具。"
+                              "请回复「继续」再试一次；若连续出现，"
+                              "请到「设置 → 模型」检查模型是否可用。")
+                if emit and _stream_answer and answer != _streamed_answer:
                     _replace_answer(answer)
+                ctx.metrics["stop_reason"] = "done"
                 return _finalize(ctx, user_message, answer, trace, "llm", rounds,
                                  usage_total, started, model_used,
                                  thinking=_thinking_text())
@@ -1598,19 +1664,8 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
             _run_calls(calls)
             _detail["tool_calls"] = int(ctx.metrics.get("tool_calls") or 0) - _c0
             _detail["tool_errors"] = int(ctx.metrics.get("tool_errors") or 0) - _e0
-            # 这一轮有新的工具调用、且不是全部报错 → 预算自动 +1（不超过硬上限）。
-            # 真正打转的已在上面的 `_sig == _last_call_sig` 处停住；
-            # 全部工具报错或额度到 cap 时不再延长，直接进入总结轮。
-            if (rounds >= max_rounds and rounds < _rounds_cap
-                    and _rounds_extended < _max_extend
-                    and _detail["tool_calls"] > 0
-                    and _detail["tool_errors"] < _detail["tool_calls"]):
-                max_rounds = min(_rounds_cap, max_rounds + 1)
-                _rounds_extended += 1
-                ctx.metrics["max_rounds"] = max_rounds
-                ctx.metrics["rounds_extended"] = _rounds_extended
-        # 预算用尽/检测到原地打转，强制收敛；不再做邮件/口头提案等出口兜底，
-        # 最终答复以模型输出为准。提示里说明“还有什么没做”，方便用户点「继续」。
+        # 只有“超时 / 原地打转 / 用户停止”会走到这里；工具报错不截断，
+        # 模型可以继续换方法重试。
         _stop = str(ctx.metrics.get("stop_reason") or "")
         # 保存断点：下一轮点「继续」时把真实工具结果带回来，而不是只靠文字总结。
         try:
@@ -1626,7 +1681,7 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
             _force_msg = ("请先总结已经拿到的结果；"
                           "如果还有没做完的步骤，只列出下一步要做什么，不要解释内部原因。")
         else:
-            ctx.metrics["stop_reason"] = "rounds"
+            ctx.metrics["stop_reason"] = "time"
             _force_msg = ("请基于已获取的信息给出当前能确定的完整结果；"
                           "如果还有没做完的步骤，只列出下一步要做什么，不要解释内部原因。")
         messages.append({"role": "user", "content": _force_msg})
@@ -1654,8 +1709,10 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
         _note_reasoning(final)
         _fa = _strip_tool_call_text(final.get("content") or "").strip()
         _streamed_answer = _fa
-        # 数据来源兜底已停用，见上方说明；不再替换最终答复。
-        if emit and _fa != _streamed_answer:
+        # 收尾轮最容易出现“轮次用完了，模型直接报告已完成”。
+        # 仍然只处理这一种假完成态：先补做，补不成改写成如实说明。
+        _fa = _recover_fake_write(_fa)
+        if emit and _stream_answer and _fa != _streamed_answer:
             _replace_answer(_fa)
         return _finalize(ctx, user_message, _fa,
                          trace, "llm", rounds, usage_total, started, model_used,
@@ -2253,6 +2310,14 @@ def _finalize(ctx: ToolCtx, question: str, answer: str, trace: list[dict], mode:
             pass
 
     # ---- 本轮运行指标：先算，再写 agent_runs，并随答复返回给右栏 ----
+    _LOG.info("助手回合结束", extra=log_fields(
+        session=getattr(ctx, "session_id", None),
+        run=getattr(ctx, "run_id", None), mode=mode, rounds=rounds,
+        model=model or "", answer_chars=len(answer or ""),
+        trace_tools=len(trace or []),
+        tokens_in=(usage or {}).get("prompt_tokens"),
+        tokens_out=(usage or {}).get("completion_tokens"),
+        elapsed_ms=latency))
     _metrics = dict(getattr(ctx, "metrics", {}) or {})
     _budget_info = dict(_metrics.get("budget_info") or {})
     _budget = int(_budget_info.get("budget")
@@ -2283,7 +2348,7 @@ def _finalize(ctx: ToolCtx, question: str, answer: str, trace: list[dict], mode:
         prompt_estimate=int((_gov or {}).get("estimated_after") or _prompt_est),
         budget=_budget, tool_tokens=_tool_tokens,
         tool_calls=_tool_calls, tool_errors=_tool_errors,
-        rounds=rounds, max_rounds=int(_metrics.get("max_rounds") or 5),
+        rounds=rounds, max_rounds=int(_metrics.get("max_rounds") or 0),
         cache_hit_tokens=_cache_hit, cache_reported=_cache_reported,
         trimmed_tokens=_trimmed_max,
         thresholds=_metrics.get("alert_thresholds") or {})
@@ -2504,7 +2569,7 @@ def _finalize(ctx: ToolCtx, question: str, answer: str, trace: list[dict], mode:
         "run_id": _run_id,
         "pending_proposals": briefs,
         "stop_reason": _stop_reason,
-        "can_continue": _stop_reason in ("rounds", "time", "no_progress"),
+        "can_continue": _stop_reason in ("time", "no_progress"),
         "disclaimer": "系统只给建议，最终档位与招聘决定由 HR 确认。"
                       "写操作一律以『待确认提案』形式提交，不会自动生效。",
     }

@@ -124,9 +124,18 @@ from .paths import DATA_DIR  # 数据目录（认 TP_DATA_DIR，可能不在 BAS
 from .paths import cfg as _cfg_path
 from .paths import resolve_data_path
 from . import paths as _paths
+from .logs import get_logger as _get_logger, setup_logging as _setup_logging
+from .logs import log_context as _log_context, log_fields as _log_fields
 from .version import VERSION as PRODUCT_VERSION
 # 允许用 TP_DB_PATH 指向另一个库：演练、验收、接口实测时不必动真实人才库
 DB_PATH = os.environ.get("TP_DB_PATH") or os.path.join(DATA_DIR, "workbench.db")
+# v6.6.22：结构化运行日志。启动器和源码入口都会调；这里再兜一次，
+# 保证 `python -m app.server` / 测试服务也写 data/hragent.log。
+try:
+    _setup_logging(DATA_DIR)
+except Exception:                                            # noqa: BLE001
+    pass
+_LOG = _get_logger("server")
 JD_PATH = _cfg_path("jd.json")
 TIERS_PATH = _cfg_path("tiers.json")
 #: v2.0.4：从简历里抽出来的证件照落这里（相对 BASE 的 data/avatars/）
@@ -215,6 +224,40 @@ def _repair_signature(conn) -> str | None:
 
 
 app = FastAPI(title="NIN人才库智能助手", version=PRODUCT_VERSION)
+
+
+@app.middleware("http")
+async def _log_http_requests(request: Request, call_next):
+    """请求级日志：慢请求/4xx/5xx 进 INFO/WARN，普通请求只在 DEBUG 级别。
+
+    这样 `hragent.log` 既能看到“谁在什么时候调了哪个接口、耗时多少”，
+    又不会因为每次轮询任务进度把日志刷满。
+    """
+    _t0 = time.time()
+    try:
+        response = await call_next(request)
+    except Exception:
+        _LOG.exception("HTTP 请求异常", extra={"hra_fields": {
+            "method": request.method, "path": request.url.path,
+            "elapsed_ms": int((time.time() - _t0) * 1000)}})
+        raise
+    _ms = int((time.time() - _t0) * 1000)
+    # 浏览器每次加载都会请求 favicon；没有图标时 404 会把 warn 日志刷满，
+    # 这不是业务异常，直接跳过。
+    if request.url.path == "/favicon.ico" and response.status_code == 404:
+        return response
+    _fields = {"hra_fields": {
+        "method": request.method, "path": request.url.path,
+        "status": response.status_code, "elapsed_ms": _ms}}
+    if response.status_code >= 500:
+        _LOG.error("HTTP 请求失败", extra=_fields)
+    elif response.status_code >= 400:
+        _LOG.warning("HTTP 请求异常", extra=_fields)
+    elif _ms >= 2000:
+        _LOG.info("HTTP 慢请求", extra=_fields)
+    else:
+        _LOG.debug("HTTP 请求", extra=_fields)
+    return response
 
 
 # ---- v3.0.2：SQLite 写锁竞争不再变成 500「Internal Server Error」----
@@ -912,14 +955,43 @@ def api_login_hint(request: Request) -> dict:
         conn.close()
 
 
+#: 登录失败节流：key=账号+来源。只存进程内，重启清零即可。
+_LOGIN_FAILS: dict[str, tuple[int, float]] = {}
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_MAX_FAILS = 5
+_LOGIN_LOCK_SECONDS = 60
+
+
+def _login_key(request: Request, username: str) -> str:
+    host = (request.client.host if request.client else "") or "?"
+    return f"{str(username or '').strip().lower()}@{host}"
+
+
 @app.post("/api/login")
-def api_login(req: LoginReq) -> dict:
+def api_login(req: LoginReq, request: Request) -> dict:
+    key = _login_key(request, req.username)
+    now = time.time()
+    with _LOGIN_LOCK:
+        if len(_LOGIN_FAILS) > 200:            # 防止随机用户名把字典撑大
+            for _k, (_n, _until) in list(_LOGIN_FAILS.items()):
+                if _n < _LOGIN_MAX_FAILS and _until < now:
+                    _LOGIN_FAILS.pop(_k, None)
+        fails, until = _LOGIN_FAILS.get(key, (0, 0.0))
+        if fails >= _LOGIN_MAX_FAILS and until > now:
+            raise HTTPException(
+                status_code=429,
+                detail=f"密码错误次数过多，请 {int(until - now) + 1} 秒后再试")
     conn = db.connect(DB_PATH)
     try:
         auth.ensure_seed_users(conn)
         r = auth.authenticate(conn, req.username, req.password)
         if not r:
+            with _LOGIN_LOCK:
+                fails = fails + 1 if fails < _LOGIN_MAX_FAILS else _LOGIN_MAX_FAILS
+                _LOGIN_FAILS[key] = (fails, now + (_LOGIN_LOCK_SECONDS if fails >= _LOGIN_MAX_FAILS else 0))
             raise HTTPException(status_code=401, detail="用户名或密码错误")
+        with _LOGIN_LOCK:
+            _LOGIN_FAILS.pop(key, None)
         return r
     finally:
         conn.close()
@@ -1204,12 +1276,6 @@ def api_user_delete(username: str,
         return {"ok": True, "sessions_cleared": kicked}
     finally:
         conn.close()
-
-
-@app.get("/api/me")
-def api_me(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
-           x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
-    return _session(x_tp_token, x_tp_role)
 
 
 @app.get("/api/meta")
@@ -2166,8 +2232,12 @@ def _tier_detail_of(item: dict, jd_map: dict, cats: list) -> dict | None:
         _src = "学历门槛（规则判定，可复现）"
     elif tier:
         _src = "模型分析（自动分析给出的建议档）"
+    elif str(item.get("insight_state") or "") in ("queued", "running"):
+        _src = "分析中（正在按当前岗位重算档位）"
+    elif item.get("insight_at"):
+        _src = "待重算（当前岗位的档位还没出来）"
     else:
-        _src = "待分析（模型尚未给出结论）"
+        _src = "待分析（还没用大模型分析过）"
     try:
         _mm = major_match({"skills": item.get("skills") or [],
                            "major": item.get("major"),
@@ -2480,6 +2550,9 @@ def api_candidate_avatar(cid: int, ticket: str | None = None,
     if rel == avatar_mod.NONE_MARK:
         raise HTTPException(status_code=404, detail="这份简历里没有可用的证件照")
     path = _abs_stored(rel)
+    # 与原件下载同一道纵深防御：头像路径虽只由应用写入，也不能直接信任。
+    if not _inside_allowed_root(path):
+        raise HTTPException(status_code=403, detail="头像路径超出允许范围，已拒绝")
     # 存在性判断走 long_path：超长路径（>260）在 Windows 上 os.path.isfile
     # 会静默返回 False，症状是"照片还在、页面说没有"。
     if not _paths.lp_isfile(path):
@@ -3327,7 +3400,9 @@ def api_bulk_initial_pass(req: BulkInitialReq,
                           if out.get("no_suggestion") else "")
                        + (f"；{out['already_passed']} 人已在初筛通过或更后"
                           if out.get("already_passed") else "")
-                       + (f"；失败 {out['failed']} 人" if out.get("failed") else ""))
+                       + (f"；失败 {out['failed']} 人" if out.get("failed") else "")
+                       + (f"；{out['analysis_queued']} 人正在后台自动分析档位"
+                          if out.get("analysis_queued") else ""))
         return out
     finally:
         conn.close()
@@ -3369,7 +3444,9 @@ def api_bulk_assign_job(req: BulkAssignReq,
                        + (f"；{out['unchanged']} 人已在该岗位"
                           if out.get("unchanged") else "")
                        + (f"；跳过 {out['skipped']} 人" if out.get("skipped") else "")
-                       + (f"；失败 {out['failed']} 人" if out.get("failed") else ""))
+                       + (f"；失败 {out['failed']} 人" if out.get("failed") else "")
+                       + (f"；{out['analysis_queued']} 人正在后台自动分析档位"
+                          if out.get("analysis_queued") else ""))
         return out
     finally:
         conn.close()
@@ -3566,6 +3643,9 @@ def _startup_purge_task() -> None:
     daemon 线程随进程退出，不留残留。**清理失败只打印、不阻断启动**——
     数据清理是后台维护动作，不该让 HR 打不开工作台。
     """
+    _LOG.info("服务启动", extra={"hra_fields": {
+        "version": PRODUCT_VERSION, "data_dir": DATA_DIR,
+        "db": DB_PATH, "python": sys.version.split()[0]}})
     # 上次进程里的 running 智能助手记录不可能还在生成：标成中断，
     # 否则历史里会永远停在「生成中」，且刷新后看起来像丢了对话。
     try:
@@ -3825,6 +3905,10 @@ def api_assign_job(cid: int, req: AssignJobReq,
                                _load(TIERS_PATH), s["username"], s["role"])
         if r.get("error"):
             raise HTTPException(status_code=400, detail=r["error"])
+        # v6.6.11：归岗后自动按新岗位重算档位，结果里如实说明（后台进行中）
+        if r.get("analysis_queued"):
+            r["note"] = ((r.get("note") or "") + "；" if r.get("note") else "") \
+                + "正在后台按该岗位 JD 自动分析档位，稍后自动更新"
         return r
     finally:
         conn.close()
@@ -4709,11 +4793,12 @@ def api_interview_info(aid: int, req: dict,
         # v1.29.2：录用函发送时间。发录用函时**系统自动写**；这里允许人事手填
         # （比如函是纸质/由别人代发的）。手填前端会弹一次确认。
         if "offer_sent_at" in req:
-            v = str(req.get("offer_sent_at") or "").strip()[:19]
-            if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?", v):
+            # v6.6.12：录用函只需到天；旧的 datetime 值取日期部分兼容。
+            v = str(req.get("offer_sent_at") or "").strip()[:10]
+            if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
                 raise HTTPException(status_code=422,
-                                    detail="录用函发送时间格式应为 YYYY-MM-DD 或 YYYY-MM-DD HH:MM")
-            patch["offer_sent_at"] = v.replace("T", " ") or None
+                                    detail="录用函日期格式应为 YYYY-MM-DD")
+            patch["offer_sent_at"] = v or None
         if "onboard_status" in req:
             v = str(req.get("onboard_status") or "").strip()
             if v and v not in ONBOARD_STATUS:
@@ -4765,6 +4850,10 @@ def api_interview_info(aid: int, req: dict,
                         "note": "已保存：面试结论 + 阶段已推进到「已面试」。"}
             return {"ok": True, "id": aid, "changed": [], "advanced": False,
                     "note": "没有要修改的字段。"}
+        # v6.6.12：记录保存前阶段。db.update_application_fields 已统一执行
+        # 「签约时间/入职期限/已签约 → 待入职」；这里只负责把结果转成接口提示。
+        _stage_before = stages_mod.normalize_stage(
+            (db.get_application(conn, aid) or {}).get("stage"))
         r = db.update_application_fields(conn, aid, operator=s["username"],
                                          role=s["role"], **patch) or {}
         # v1.29.4（业务方）：人事处**填完面试基本信息**（面试单位已登记）而阶段
@@ -4776,14 +4865,12 @@ def api_interview_info(aid: int, req: dict,
         _stage_now = stages_mod.normalize_stage(_ap_now.get("stage"))
         _order = stages_mod.all_stages()
         _promoted_to = None
-        # 签约情况改成「已签约」时，阶段从「已发放offer」自动进入最后的「待入职」。
-        # 拒签/毁约不改阶段，停在 offer 阶段由进度条画红 ×。
-        if (str(patch.get("sign_status") or "") == "已签约"
-                and _stage_now == "已发放offer" and "待入职" in _order):
-            db.set_application_stage(conn, aid, "待入职", sign_status="已签约",
-                                     operator=s["username"], role=s["role"],
-                                     skip_auto_archive=True,
-                                     expected_stage=str(_ap_now.get("stage") or ""))
+        # v6.6.12：签约时间、入职期限或「已签约」保存后，db 层已自动推进到
+        # 「待入职」。这里识别并回传 advanced_to，前端照旧弹一次提醒。
+        if (_stage_now == "待入职" and _stage_before != "待入职"
+                and "待入职" in _order and _stage_before in _order
+                and _order.index(_stage_before) < _order.index("待入职")
+                and any(k in patch for k in ("signed_at", "onboard_deadline", "sign_status"))):
             _promoted_to = "待入职"
         elif (_stage_now in _order and "待面试" in _order
               and _order.index(_stage_now) < _order.index("待面试")
@@ -5276,11 +5363,21 @@ def _file_session(header_token: str | None, query_token: str | None,
     if query_token and scope:
         payload = _verify_file_ticket(query_token, scope)
         if payload:
-            role = str(payload["r"])
-            return {"username": str(payload["u"]), "role": role,
-                    "display_name": str(payload["u"]),
-                    "permissions": auth.permissions(role),
-                    "anonymous": False, "mode": "login", "ticket": True}
+            # 票据签发后账号可能被停用/降级：回查当前状态，不能只信票据里的旧角色。
+            _uname = str(payload["u"])
+            _conn = db.connect(DB_PATH)
+            try:
+                _u = _conn.execute(
+                    "SELECT active, role FROM users WHERE username=?",
+                    (_uname,)).fetchone()
+            finally:
+                _conn.close()
+            if _u is not None and int(_u["active"] or 0):
+                role = str(_u["role"] or payload["r"])
+                return {"username": _uname, "role": role,
+                        "display_name": _uname,
+                        "permissions": auth.permissions(role),
+                        "anonymous": False, "mode": "login", "ticket": True}
     # 票据无效 → 匿名，由 require() 统一 401（不静默放行）
     return _session(None, None)
 
@@ -5314,6 +5411,15 @@ def api_file_sign(req: dict = Body(...),
         scope = f"outbox:{oid}"
         url = (f"/api/mail/outbox/{urllib.parse.quote(oid)}"
                + "?name=" + urllib.parse.quote(str(req.get("name") or "")))
+    elif kind == "mail_send":
+        try:
+            sid = int(req.get("id"))
+            idx = int(req.get("index") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="缺少发送记录 id")
+        scope = f"mail_send:{sid}:{idx}"
+        url = (f"/api/mail/sends/{sid}/attachment?i={idx}"
+               + ("&inline=1" if inline else ""))
     elif kind == "avatar":
         try:
             cid = int(req.get("id"))
@@ -6291,18 +6397,31 @@ def api_agent_chat_stream(req: ChatReq,
         q.put(ev)
 
     def _work() -> None:
-        try:
-            out = run_agent(req.message, ctx, req.history, emit=_emit,
-                            should_stop=cancel.is_set, resume=bool(req.resume),
-                            extra_context=req.extra_context)
-            out["session"] = {"role": s["role"], "mode": s.get("mode")}
-            q.put({"type": "done", **out})
-        except Exception as exc:                              # noqa: BLE001
-            _abort_agent_run(getattr(ctx, "run_id", None),
-                             f"{type(exc).__name__}: {exc}")
-            q.put({"type": "error", "message": llm.friendly_error(exc)})
-        finally:
-            _chat_release(ctx.session_id)
+        _t0 = time.time()
+        with _log_context(session=getattr(ctx, "session_id", None),
+                          run=getattr(ctx, "run_id", None),
+                          model=getattr(ctx, "model", None)):
+            _LOG.info("助手运行开始", extra=_log_fields(
+                message_chars=len(str(req.message or "")),
+                history=len(req.history or []), resume=bool(req.resume)))
+            try:
+                out = run_agent(req.message, ctx, req.history, emit=_emit,
+                                should_stop=cancel.is_set, resume=bool(req.resume),
+                                extra_context=req.extra_context)
+                out["session"] = {"role": s["role"], "mode": s.get("mode")}
+                _LOG.info("助手运行结束", extra=_log_fields(
+                    answer_chars=len(str((out or {}).get("answer") or "")),
+                    elapsed_ms=int((time.time() - _t0) * 1000)))
+                q.put({"type": "done", **out})
+            except Exception as exc:                          # noqa: BLE001
+                _LOG.exception("助手运行异常", extra=_log_fields(
+                    error=f"{type(exc).__name__}: {exc}",
+                    elapsed_ms=int((time.time() - _t0) * 1000)))
+                _abort_agent_run(getattr(ctx, "run_id", None),
+                                 f"{type(exc).__name__}: {exc}")
+                q.put({"type": "error", "message": llm.friendly_error(exc)})
+            finally:
+                _chat_release(ctx.session_id)
 
     try:
         threading.Thread(target=_work, name="agent-stream", daemon=True).start()
@@ -6786,7 +6905,8 @@ def api_audit(entity: str | None = None, entity_id: str | None = None, limit: in
         require(s, "read")
     conn = db.connect(DB_PATH)
     try:
-        items = db.list_audit(conn, entity=entity, entity_id=entity_id, limit=limit)
+        items = db.list_audit(conn, entity=entity, entity_id=entity_id,
+                              limit=max(1, min(int(limit or 200), 2000)))
         return {"count": len(items), "items": items}
     finally:
         conn.close()
@@ -9213,6 +9333,141 @@ class _MailSendUncertain(HTTPException):
         self.uncertain = True
 
 
+@app.get("/api/mail/sends/{sid}")
+def api_mail_send_detail(sid: int,
+                         x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                         x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    """回看一封已发送邮件：正文 + 附件清单（附件走带票据的下载接口）。"""
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "read")
+    conn = db.connect(DB_PATH)
+    try:
+        d = db.get_mail_send(conn, sid)
+    finally:
+        conn.close()
+    if not d:
+        raise HTTPException(status_code=404, detail="没有这条发送记录")
+    atts = []
+    for i, a in enumerate(d.get("attachments") or []):
+        atts.append({"index": i, "filename": a.get("filename"),
+                     "size": a.get("size"),
+                     "available": bool(a.get("path") and _paths.lp_exists(a["path"]))})
+    return {"ok": True, "id": d["id"], "to": d.get("to_addr"),
+            "subject": d.get("subject"), "body_text": d.get("body_text") or "",
+            "body_html": d.get("body_html") or "", "template_name": d.get("template_name"),
+            "ok_sent": bool(d.get("ok")), "error": d.get("error") or "",
+            "created_at": d.get("created_at") or "", "attachments": atts}
+
+
+@app.get("/api/mail/sends/{sid}/attachment")
+def api_mail_send_attachment(sid: int, i: int = 0, inline: int = 0,
+                             ticket: str | None = None,
+                             x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                             x_tp_role: str | None = Header(default=None, alias="X-TP-Role")):
+    """下载当时发送的附件副本（票据绑定 sid+index）。"""
+    s = _file_session(x_tp_token, ticket, f"mail_send:{sid}:{i}")
+    require(s, "read")
+    conn = db.connect(DB_PATH)
+    try:
+        d = db.get_mail_send(conn, sid)
+    finally:
+        conn.close()
+    if not d:
+        raise HTTPException(status_code=404, detail="没有这条发送记录")
+    atts = d.get("attachments") or []
+    if i < 0 or i >= len(atts):
+        raise HTTPException(status_code=404, detail="没有这个附件")
+    a = atts[i]
+    p = a.get("path") or ""
+    if not p or not _paths.lp_exists(p) or not _inside_allowed_root(p):
+        raise HTTPException(status_code=404, detail="附件副本已不在磁盘上")
+    name = a.get("filename") or os.path.basename(p)
+    _ext_mime = _mime_of(name).split(";", 1)[0].strip().lower()
+    _safe = {"application/pdf", "text/plain", "image/jpeg", "image/png",
+             "image/gif", "image/webp"}
+    media = _ext_mime if _ext_mime in _safe else "application/octet-stream"
+    return FileResponse(_paths.long_path(p), filename=name,
+                        content_disposition_type="inline" if inline and media != "application/octet-stream" else "attachment",
+                        media_type=media, headers=_FILE_SAFE_HEADERS)
+
+
+MAIL_SENT_DIRNAME = "mail_sent"
+
+
+def _mail_sent_dir() -> str:
+    d = os.path.join(DATA_DIR, MAIL_SENT_DIRNAME)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _record_mail_send(req: MailSendReq, session: dict, result: dict,
+                      plain: str, html_body: str | None,
+                      attachments: list[dict]) -> int | None:
+    """发送后留档：正文快照 + 附件副本。
+
+    附件已在上游读进内存；这里复制到 `data/mail_sent/<id>/`，与 outbox 的
+    30/90 天临时区解耦——临时附件被清理后，发送记录里仍能打开当时发的那份。
+    """
+    conn = None
+    sid = None
+    try:
+        conn = db.connect(DB_PATH)
+        sid = db.insert_mail_send(conn, {
+            "candidate_id": req.candidate_id,
+            "application_id": req.application_id,
+            "to_addr": req.to,
+            "subject": req.subject,
+            "body_text": (plain or "")[:500000],
+            "body_html": (html_body or "")[:500000],
+            "template_name": req.template_name,
+            "attachments_json": "[]",
+            "ok": bool(result.get("ok")),
+            "error": None if result.get("ok") else str(result.get("error") or ""),
+            "operator": session.get("username"),
+            "created_at": db.now(),
+        })
+        folder = os.path.join(_mail_sent_dir(), str(sid))
+        os.makedirs(folder, exist_ok=True)
+        metas = []
+        used: set[str] = set()
+        for a in attachments or []:
+            name = mb.safe_filename(a.get("filename") or "附件")
+            stem, ext = os.path.splitext(name)
+            i = 2
+            while name in used:
+                name = f"{stem}({i}){ext}"
+                i += 1
+            used.add(name)
+            data = a.get("data") or b""
+            # 路径预算与原件区共用同一套（Windows 260 字符）。
+            from .paths import fit_name, long_path
+            name = fit_name(folder, name)
+            path = os.path.join(folder, name)
+            try:
+                tmp = path + ".part"
+                with open(long_path(tmp), "wb") as fh:
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(long_path(tmp), long_path(path))
+                metas.append({"filename": name, "size": len(data),
+                              "path": path,
+                              "sha256": hashlib.sha256(data).hexdigest()})
+            except OSError as exc:
+                metas.append({"filename": name, "size": len(data),
+                              "path": "", "error": f"{type(exc).__name__}: {exc}"})
+        db.set_mail_send_attachments(conn, sid, json.dumps(metas, ensure_ascii=False))
+        return sid
+    except Exception as exc:                                 # noqa: BLE001
+        _LOG.warning("发送邮件留档失败（不影响已发出的邮件）", extra={
+            "hra_fields": {"candidate_id": req.candidate_id,
+                           "error": f"{type(exc).__name__}: {exc}"}})
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def _mail_send_sync(req: MailSendReq, s: dict) -> dict:
     """**真正发信**。需要 `confirm` 权限；成功与否都留痕。
 
@@ -9265,12 +9520,15 @@ def _mail_send_sync(req: MailSendReq, s: dict) -> dict:
                 if not _d:
                     att_missing.append(f"{_name}（附件 #{_a.document_id} 不在库里）")
                     continue
-                _p = _d.get("archived_path") or ""
+                _p = _abs_stored(_d.get("archived_path") or "")
                 if not _p or not _paths.lp_exists(_p):
                     att_missing.append(f"{_name}（原件文件已不在归档区）")
                     continue
+                if not _inside_allowed_root(_p):
+                    att_missing.append(f"{_name}（原件路径超出允许范围）")
+                    continue
                 try:
-                    with open(_p, "rb") as _fh:
+                    with open(_paths.long_path(_p), "rb") as _fh:
                         att_payloads.append({"filename": _name, "data": _fh.read()})
                 except OSError as _e:
                     att_missing.append(f"{_name}（读不出来：{type(_e).__name__}）")
@@ -9291,6 +9549,8 @@ def _mail_send_sync(req: MailSendReq, s: dict) -> dict:
             )
     r = mail_send_mod.send_mail(req.to, req.subject, plain, html=html_body,
                                  attachments=att_payloads or None)
+    # 发送后立刻留档正文与附件副本；失败不影响「邮件已经发出」这个事实。
+    _record_mail_send(req, s, r, plain, html_body, att_payloads)
     _written: dict = {}          # 实际回写下去的字段（给前端提示用）
     _write_warn = ""             # 回写失败时的警告（邮件已发出，不算发送失败）
     conn = None
@@ -9357,11 +9617,11 @@ def _mail_send_sync(req: MailSendReq, s: dict) -> dict:
                         )
                         _written["stage"] = "待面试"
                 elif _kind == "offer":
-                    # 录用函发出时刻 = 这一刻。**绝不手工填**，HR 常记错日期，
-                    # 而"录用函发送时间"是后面所有时限的起算点。
+                    # 录用函发出日期 = 当天（业务方 2026-11-30：只需到天）。
+                    # 它仍是后续时限的起算点，但不再记录具体时刻。
                     db.update_application_fields(conn, int(req.application_id),
                                                  operator=s["username"], role=s["role"],
-                                                 offer_sent_at=db.now())
+                                                 offer_sent_at=db.today())
                     _written = {"offer_sent_at": "已记录"}
                     # 发出录用函 = 流程推进到「已发放offer」（若还没到）
                     _cur = db.get_application(conn, int(req.application_id)) or {}

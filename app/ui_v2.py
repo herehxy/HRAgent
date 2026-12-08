@@ -75,26 +75,26 @@ _PAGE = r"""<!DOCTYPE html>
     <span><b>人才库智能体</b></span>
   </div>
   <!-- 智能助手是全局入口，不属于某个业务组，放在品牌下方最上面。 -->
-  <button data-view="chat" class="on">
+  <button data-view="chat" title="智能助手" aria-label="智能助手" class="on">
     <svg class="ico" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 0 1-12.2 7.6L3.5 20.5l.9-4.8A8.5 8.5 0 1 1 20.5 12Z"/><path d="M8.6 11.8h.01M12 11.8h.01M15.4 11.8h.01"/></svg>
     <span>智能助手</span></button>
   <div class="sgroup">招聘</div>
-  <button data-view="pool">
+  <button data-view="pool" title="人才库" aria-label="人才库">
     <svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.6 19.2c.5-3.3 2.7-5.2 5.4-5.2s4.9 1.9 5.4 5.2"/><path d="M16.2 5.6a3 3 0 0 1 0 5.9"/><path d="M17.6 19.2c-.2-2.3-1-4-2.4-4.9 2.7-.3 5.1 1.5 5.4 4.9"/></svg>
     <span>人才库</span></button>
-  <button data-view="schedule">
+  <button data-view="schedule" title="日程安排" aria-label="日程安排">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3.2" y="5" width="17.6" height="15" rx="2"/><path d="M7.5 3.5v3M16.5 3.5v3M3.2 9.5h17.6"/><path d="M7.5 13h.01M12 13h.01M16.5 13h.01M7.5 16.5h.01M12 16.5h.01"/></svg>
     <span>日程安排</span></button>
-  <button data-view="mail">
+  <button data-view="mail" title="写邮件" aria-label="写邮件">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2.2"/><path d="m3.8 7.2 7.1 5.2a2 2 0 0 0 2.2 0l7.1-5.2"/></svg>
     <span>写邮件</span></button>
-  <button data-view="recruit">
+  <button data-view="recruit" title="招聘进度" aria-label="招聘进度">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3.2" y="4.5" width="17.6" height="15" rx="2"/><path d="M3.2 9.2h17.6M8.4 9.2v10.3M15.6 9.2v10.3"/><path d="M7 6.8h.01M10.2 6.8h.01"/></svg>
     <span>招聘进度</span></button>
-  <button data-view="org">
+  <button data-view="org" title="岗位管理" aria-label="岗位管理">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="7.5" width="18" height="12" rx="2.2"/><path d="M9 7.5V6a1.8 1.8 0 0 1 1.8-1.8h2.4A1.8 1.8 0 0 1 15 6v1.5"/><path d="M3 12.2h18"/></svg>
     <span>岗位管理</span></button>
-  <button data-view="archive">
+  <button data-view="archive" title="归档" aria-label="归档">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3.2" y="4.5" width="17.6" height="4.4" rx="1.4"/><path d="M4.8 8.9V18a1.8 1.8 0 0 0 1.8 1.8h10.8A1.8 1.8 0 0 0 19.2 18V8.9"/><path d="M9.6 12.4h4.8"/></svg>
     <span>归档</span></button>
   <!-- 账号管理/系统配置不再占左侧导航：设置从账号行右侧齿轮打开。 -->
@@ -186,43 +186,54 @@ _PAGE = r"""<!DOCTYPE html>
   <div class="count" id="count" aria-live="polite"></div>
 </div>
 
-<div class="top2">
-  <button class="btn btn-primary btn-lg" id="btnIngestMail" onclick="doIngest('mailbox')">收取邮箱简历</button>
-  <button class="btn btn-primary btn-lg" id="btnIngestDir" onclick="document.getElementById('upFolder').click()"
-          title="每次点击都可以自己选择一个文件夹，批量导入里面的简历">导入本地文件夹</button>
-  <button class="btn btn-primary btn-lg" id="btnUpload" onclick="document.getElementById('upFile').click()"
-          title="手机拍的纸质简历照片、扫描件，直接选文件上传入库（不用先改配置目录）">上传简历照片/文件</button>
-  <input id="upFile" type="file" multiple hidden
-         accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.pdf,.docx,.doc,.txt" onchange="doUpload(this.files)">
-  <input id="upFolder" type="file" webkitdirectory directory multiple hidden
-         accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.pdf,.docx,.doc,.txt" onchange="doUploadFolder(this.files)">
-  <span class="vdiv"></span>
-  <button class="btn btn-green btn-lg" id="btnExportRoster" onclick="doExport()">导出名单</button>
-  <button class="btn btn-green btn-lg" id="btnBundle" onclick="doBundle()">下载初筛简历</button>
-  <span class="vdiv"></span>
-  <label class="allbox" id="top2AllBox" title="勾选当前筛选条件下的全部人（含其他页）"><input type="checkbox" id="chkAll"> 全选筛选结果</label>
-  <!-- v4.3.0：批量初筛通过 + 批量归岗收进「批量操作」菜单 -->
-  <div class="more" id="moreBatchOps">
-    <button class="btn btn-primary btn-lg" id="btnBatchOps" onclick="toggleBatchOpsMenu()">批量操作 ▾</button>
-    <div class="morePanel" id="batchOpsPanel">
-      <button class="btn" id="btnInitial" onclick="toggleBatchOpsMenu();initialPassChecked()" disabled>批量初筛通过（0）</button>
-      <button class="btn" id="btnBulkAssign" onclick="toggleBatchOpsMenu();bulkAssignChecked()" disabled>批量归岗（0）</button>
-      <button class="btn" id="btnBatchBundle" onclick="toggleBatchOpsMenu();batchDownloadResumes()" disabled>下载选中简历（0）</button>
-      <button class="btn" onclick="toggleBatchOpsMenu();batchReanalyze()">批量重新分析</button>
-      <button class="btn" onclick="toggleBatchOpsMenu();analyzePending()">分析未分析的人</button>
+<div class="top2" id="poolActions">
+  <!-- v6.6.17：动作栏分两态。未勾选时只放“收/导/上传/筛选”；勾选后整条
+       切换为“已选 N 人”的批量动作栏。所有入口都保留，只是不做常驻的灰按钮。 -->
+  <div class="pool-actions pool-actions-idle" id="poolIdleActions">
+    <button class="btn btn-primary btn-lg" id="btnIngestMail" onclick="doIngest('mailbox')">收取邮箱简历</button>
+    <button class="btn btn-primary btn-lg" id="btnIngestDir" onclick="document.getElementById('upFolder').click()"
+            title="每次点击都可以自己选择一个文件夹，批量导入里面的简历">导入本地文件夹</button>
+    <button class="btn btn-primary btn-lg" id="btnUpload" onclick="document.getElementById('upFile').click()"
+            title="手机拍的纸质简历照片、扫描件，直接选文件上传入库（不用先改配置目录）">上传简历照片/文件</button>
+    <input id="upFile" type="file" multiple hidden
+           accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.pdf,.docx,.doc,.txt" onchange="doUpload(this.files)">
+    <input id="upFolder" type="file" webkitdirectory directory multiple hidden
+           accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.pdf,.docx,.doc,.txt" onchange="doUploadFolder(this.files)">
+    <span class="vdiv"></span>
+    <div class="more" id="poolExport">
+      <button class="btn btn-green btn-lg" id="btnPoolExport" onclick="togglePoolExport()">导出 ▾</button>
+      <div class="morePanel" id="poolExportPanel">
+        <button class="btn" id="btnExportRoster" onclick="togglePoolExport();doExport()">导出名单</button>
+        <button class="btn" id="btnBundle" onclick="togglePoolExport();doBundle()">下载初筛简历</button>
+      </div>
     </div>
+    <span class="vdiv"></span>
+    <div class="more" id="poolMaint">
+      <button class="btn" id="btnPoolMaint" onclick="togglePoolMaint()"
+              title="批量重新分析 / 分析未分析的人">分析 ▾</button>
+      <div class="morePanel" id="poolMaintPanel">
+        <button class="btn" onclick="togglePoolMaint();batchReanalyze()">批量重新分析</button>
+        <button class="btn" onclick="togglePoolMaint();analyzePending()">分析未分析的人</button>
+      </div>
+    </div>
+    <span class="vdiv"></span>
+    <label class="allbox" id="top2AllBox" title="勾选当前筛选条件下的全部人（含其他页）"><input type="checkbox" id="chkAll"> 全选筛选结果</label>
+    <span class="vdiv"></span>
+    <button class="btn btn-lg" id="btnPipe" onclick="togglePipe()">投递管道 ▾</button>
   </div>
-  <button class="btn btn-lg" id="btnArch" onclick="archiveChecked()" disabled>归档勾选（0）</button>
-  <button class="btn btn-lg" id="btnCompare" onclick="compareChecked()" disabled>对比档案（0/10）</button>
-  <button class="btn btn-lg" id="btnClearSel" onclick="clearSel()" hidden title="清空所有已勾选的人（含不在当前筛选结果里的）">清空选择</button>
-  <span class="hint" id="selHint" style="display:none"></span>
-  <span class="vdiv"></span>
-  <button class="btn btn-lg" id="btnPipe" onclick="togglePipe()">投递管道 ▾</button>
-  <!-- 「超期设置」已挪进管道面板右上角（业务方 2026-10-21）：
-       它只影响管道看板里"停留超 N 天"的标红，是管道自己的参数，
-       放在工具栏里既占位置、也让人以为它管的是别的东西。 -->
-  <span class="vdiv"></span>
-  <button class="btn btn-primary btn-lg" id="btnProp" onclick="toggleProps()">待确认提案</button>
+
+  <div class="pool-actions pool-actions-sel" id="poolSelActions">
+    <span class="selcount">已选 <b id="selCount" class="num">0</b> 人</span>
+    <button class="btn primary" id="btnInitial" onclick="initialPassChecked()" disabled>批量初筛通过</button>
+    <button class="btn" id="btnBulkAssign" onclick="bulkAssignChecked()" disabled>批量归岗</button>
+    <button class="btn" id="btnBatchBundle" onclick="batchDownloadResumes()" disabled>下载简历</button>
+    <button class="btn" id="btnBatchReanalyze" onclick="batchReanalyze()">批量重新分析</button>
+    <button class="btn" id="btnArch" onclick="archiveChecked()" disabled>归档</button>
+    <button class="btn" id="btnCompare" onclick="compareChecked()" disabled>对比档案</button>
+    <button class="btn" id="btnClearSel" onclick="clearSel()" hidden title="清空所有已勾选的人（含不在当前筛选结果里的）">清空选择</button>
+  </div>
+
+  <!-- 待确认提案已并入「今日概览 → 今日待办」，不再单独占顶部按钮。 -->
   <div class="more top2-more" id="moreTop2">
     <button class="btn btn-lg" id="btnTop2More" onclick="toggleTop2More()"
             aria-haspopup="true" aria-controls="top2MorePanel"
@@ -242,7 +253,7 @@ _PAGE = r"""<!DOCTYPE html>
 <div id="archView"></div>
 
 <div class="pipe" id="pipe"></div>
-<div class="propbox" id="propBox"></div>
+<div class="propbox" id="propBox" hidden></div>
 
 <div class="listmask" id="listMask" onclick="toggleListDrawer()"></div>
 <div class="wrap" id="wrapBox">
@@ -337,10 +348,20 @@ def get_ui_asset(name: str):
     return _ASSETS.get(name)
 
 
+def _json_for_script(data) -> str:
+    """内联进 <script> 的 JSON：转义 `<`/`>` 与 JS 行分隔符。
+
+    只做 json.dumps 不够：阶段名里出现 `</script><script>…` 会提前闭合脚本。
+    """
+    return (json.dumps(data, ensure_ascii=False)
+            .replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
 def render_page_v2(auth_enabled: bool = False) -> str:
     """渲染 v2 预览页（注入阶段/档位配置，与旧版同一份真源）。"""
     _stage_cfg = stages_mod.load_cfg()
-    stages_json = json.dumps({
+    stages_json = _json_for_script({
         "order": stages_mod.all_stages(),
         "pipeline": (_stage_cfg.get("pipeline") or []),
         "terminal": (_stage_cfg.get("terminal") or []),
@@ -353,11 +374,11 @@ def render_page_v2(auth_enabled: bool = False) -> str:
         # 那正是"改了不生效"的根因：服务端按阶段校验值域，前端给的选项压根不合法。
         "outcomes": (_stage_cfg.get("outcomes") or {}),
         "actions": (_stage_cfg.get("actions") or {}),
-    }, ensure_ascii=False)
-    tiers_json = json.dumps({
+    })
+    tiers_json = _json_for_script({
         "order": tiers_mod.all_tiers(),
         "labels": tiers_mod.labels(),
-    }, ensure_ascii=False)
+    })
     # 构建标记：页脚显示"v2 预览 · 10-21 15:40 · js-ab12cd34"。
     # 不能只看本文件 mtime —— 只改 JS/CSS 时页脚时间不变，HR 会以为浏览器
     # 还在跑旧前端。取三个源文件的最大 mtime，并附上内容 hash 短码。

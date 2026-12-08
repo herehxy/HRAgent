@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import threading
 import traceback
@@ -186,6 +187,77 @@ def _resolve_user_home(cli_value: str | None,
         return fallback
 
     return _default_user_home()
+
+
+def _cleanup_old_program_backups(base: str, keep: int = 2,
+                                 log=print) -> dict:
+    """清理历次升级留下的整份程序备份，每类只留最新 `keep` 份。
+
+    更新器每次替换 `_internal` 都会把旧程序整目录改名为 `_program_*` /
+    `_internal_*`；长期使用后一份 400MB+，几十份就是几十 GB。
+    这里只碰这些**明确的备份目录名**，绝不碰 `_internal` 当前程序或 data/config。
+    """
+    freed = 0
+    removed = 0
+    groups = []
+    # 安装目录里的历史程序备份。
+    # PyInstaller onedir 下 `base` 是 <安装目录>/_internal，而 `_program_*`
+    # 备份在它的**父目录**；只扫 base 会一个都找不到。
+    roots = [base]
+    parent = os.path.dirname(os.path.abspath(base))
+    if os.path.basename(os.path.abspath(base)).lower() == "_internal":
+        roots.append(parent)
+    seen = set()
+    for root in roots:
+        try:
+            names = [n for n in os.listdir(root)
+                     if (n.startswith("_program_") or n.startswith("_internal_")
+                         or n.startswith(".internal-old-") or n.startswith(".update-"))]
+        except OSError:
+            continue
+        paths = []
+        for n in names:
+            p = os.path.join(root, n)
+            if os.path.abspath(p) in seen:
+                continue
+            seen.add(os.path.abspath(p))
+            paths.append(p)
+        if paths:
+            groups.append(paths)
+    # 更新器自己的备份目录（%LOCALAPPDATA%/HRAgentUpdates/backups）
+    try:
+        upd = os.path.join(os.environ.get("LOCALAPPDATA", ""),
+                           "HRAgentUpdates", "backups")
+        if os.path.isdir(upd):
+            groups.append([os.path.join(upd, n) for n in os.listdir(upd)
+                           if os.path.isdir(os.path.join(upd, n))])
+    except OSError:
+        pass
+    for paths in groups:
+        paths = [p for p in paths if os.path.isdir(p)]
+        paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for p in paths[max(0, keep):]:
+            def _size(root):
+                total = 0
+                for dp, _dn, fn in os.walk(root):
+                    for f in fn:
+                        try:
+                            total += os.path.getsize(os.path.join(dp, f))
+                        except OSError:
+                            pass
+                return total
+            try:
+                n_bytes = _size(p)
+                shutil.rmtree(p, ignore_errors=False)
+                freed += n_bytes
+                removed += 1
+            except OSError:
+                # 被安全软件/索引器占用：跳过，下次启动再试，不阻断。
+                continue
+    if removed:
+        log(f"[storage] 已清理 {removed} 份旧程序备份，释放 "
+            f"{freed / 1024 / 1024 / 1024:.1f} GB")
+    return {"removed": removed, "freed": freed}
 
 
 def _redirect_stdio_to_log(data_dir: str):
@@ -546,6 +618,17 @@ class TrayApp:
                 os.startfile(path)
                 return
 
+    def _open_detail_log(self, icon=None, item=None):
+        """打开 v6.6.22 的结构化日志（含任务/邮件/附件上下文和完整堆栈）。"""
+        for path in (os.path.join(self.data_dir, "hragent.log"),
+                     os.path.join(self.base, "data", "hragent.log")):
+            if os.path.exists(path):
+                os.startfile(path)
+                return
+        _message("还没有生成详细日志。\n\n"
+                 "先执行一次导入/分析，再从这里打开；文件位置：\n"
+                 + os.path.join(self.data_dir, "hragent.log"))
+
     def _quit(self, icon=None, item=None):
         print("[i] 收到退出指令，正在停止服务...")
         if self.server is not None:
@@ -562,6 +645,7 @@ class TrayApp:
             pystray.MenuItem("打开配置目录", self._open_config),
             pystray.MenuItem("设置数据目录…", self._change_data_dir),
             pystray.MenuItem("安装热更新包…", self._install_update),
+            pystray.MenuItem("查看详细日志", self._open_detail_log),
             pystray.MenuItem("查看运行日志", self._open_log),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(f"服务地址 {self.url}", lambda *a: None, enabled=False),
@@ -1433,6 +1517,19 @@ def main(argv: list[str] | None = None) -> int:
     data_dir = os.environ.get("TP_DATA_DIR") or os.path.join(user_home, "data")
     config_dir = os.environ.get("TP_CONFIG_DIR") or os.path.join(user_home, "config")
     _redirect_stdio_to_log(data_dir)
+    # v6.6.22：结构化日志独立写 data/hragent.log；webapp.log 继续保存启动器 stdout。
+    try:
+        from app.logs import setup_logging
+        setup_logging(data_dir)
+    except Exception:                                        # noqa: BLE001
+        pass
+    # 旧版本整目录备份每份 400MB+；后台清理，不拖慢启动。
+    try:
+        threading.Thread(target=_cleanup_old_program_backups,
+                         args=(base,), name="backup-cleanup",
+                         daemon=True).start()
+    except Exception:                                        # noqa: BLE001
+        pass
     if args.reset_password is not None:
         return _reset_password(data_dir, (args.reset_password or "admin").strip())
     if args.show_paths:
@@ -1550,7 +1647,7 @@ def main(argv: list[str] | None = None) -> int:
             skip_notes.append(f"{cand}({why})")
             continue
         config = uvicorn.Config(app, host="127.0.0.1", port=cand,
-                                log_level="warning")
+                                log_level="warning", log_config=None)
         server = uvicorn.Server(config)
         # uvicorn 新版只在主线程装 signal handler，子线程跑是安全的
         worker = threading.Thread(target=server.run, name="uvicorn", daemon=True)
@@ -1603,7 +1700,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[i] 固定端口全不可用（{_summary(skip_notes)}），"
               f"已由系统分配端口 {picked}")
         config = uvicorn.Config(app, host="127.0.0.1", port=picked,
-                                log_level="warning")
+                                log_level="warning", log_config=None)
         server = uvicorn.Server(config)
         worker = threading.Thread(target=server.run, name="uvicorn", daemon=True)
         worker.start()

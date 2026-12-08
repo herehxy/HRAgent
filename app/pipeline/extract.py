@@ -31,19 +31,25 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import json
 import os
 import re
 import sys
 import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 
 from .. import net
 from .. import univ as univ_mod
+from ..logs import get_logger, log_fields
 from . import normalize as nz
 from . import sanitize
+
+_LOG = get_logger("extract")
 
 EDU_RANK = {"大专": 1, "专科": 1, "本科": 2, "学士": 2, "研究生": 3, "硕士": 3, "博士": 4}
 
@@ -1351,6 +1357,15 @@ def extract_llm(text: str, jd: dict, model: str, base_url: str, api_key: str) ->
     # 院校/教育经历常在简历中后段，截断会导致模型看不到真实学校。
     # 仍保留 30000 字上限兜底，避免异常超长扫描件把请求撑爆；正常简历远小于此。
     _text = (text or "")[:30000]
+    _started = time.time()
+    _host = ""
+    try:
+        _host = urllib.parse.urlparse(str(base_url or "")).netloc
+    except Exception:                                         # noqa: BLE001
+        pass
+    _LOG.info("模型抽取开始", extra=log_fields(
+        model=model, host=_host, text_chars=len(_text),
+        jd_role=(jd or {}).get("role") or ""))
     payload = {
         "model": model,
         "temperature": 0,
@@ -1380,7 +1395,11 @@ def extract_llm(text: str, jd: dict, model: str, base_url: str, api_key: str) ->
         body = json.loads(resp.read().decode("utf-8"))
     content = body["choices"][0]["message"]["content"].strip()
     content = re.sub(r"^```(?:json)?|```$", "", content).strip()
-    return json.loads(content)
+    out = json.loads(content)
+    _LOG.info("模型抽取成功", extra=log_fields(
+        model=model, host=_host, text_chars=len(_text),
+        elapsed_ms=int((time.time() - _started) * 1000)))
+    return out
 
 
 def _assemble(text: str, fields: dict, detail: list[dict], mode: str) -> dict:
@@ -1517,9 +1536,13 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
     _contact = _find_contact(text)
 
     if use_llm and llm_conf and llm_conf.get("api_key"):
+        _t0 = time.time()
+        _model = llm_conf.get("model", "deepseek-chat")
+        _base = llm_conf.get("base_url", "https://api.deepseek.com/v1")
+        _LOG.info("抽取通道选择", extra=log_fields(
+            mode="llm", model=_model, text_chars=len(safe_text),
+            filename=filename or ""))
         try:
-            _model = llm_conf.get("model", "deepseek-chat")
-            _base = llm_conf.get("base_url", "https://api.deepseek.com/v1")
             _ck = (hashlib.sha1(safe_text.encode("utf-8")).hexdigest(),
                    str(_model), str(_base), str((jd or {}).get("role") or ""),
                    _LLM_PROMPT_VERSION)
@@ -1527,6 +1550,8 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
                 _cached = _LLM_CACHE.get(_ck)
             if _cached is not None:
                 raw = copy.deepcopy(_cached)
+                _LOG.info("模型抽取命中缓存", extra=log_fields(
+                    model=_model, elapsed_ms=int((time.time() - _t0) * 1000)))
             else:
                 raw = extract_llm(safe_text, jd, model=_model,
                                   base_url=_base, api_key=llm_conf["api_key"])
@@ -1623,10 +1648,17 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
             out["honors"] = verify_honors_against_text(clean.get("honors"), safe_text)
             _fix_name_from_filename(out, filename)
             return out
-        except (urllib.error.URLError, KeyError, ValueError, TypeError,
-                json.JSONDecodeError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException,
+                TimeoutError, ConnectionError, OSError,
+                KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
             # 静默回退是**反模式**：抽取降级了没人知道，档案里就少了字段也没人查。
             # 回退本身仍然安全（规则通道永远可用），但必须留痕（v1.13.7）。
+            # v6.6.20：模型读响应超时（socket.timeout / "The read operation timed out"）
+            # 不是 urllib.error.URLError，原来会直接冒到入库层，导致**一封简历失败拖停整批**。
+            # 模型超时同样应降级到规则抽取，把这一封处理完，不能阻塞后面的邮件。
+            _LOG.warning("模型抽取失败，回退规则通道", extra=log_fields(
+                model=_model, error=f"{type(exc).__name__}: {exc}",
+                elapsed_ms=int((time.time() - _t0) * 1000)))
             print(f"[extract] 模型抽取不可用，已回退规则通道：{type(exc).__name__}: {exc}",
                   file=sys.stderr)
 
@@ -1643,4 +1675,8 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
     out["sensitive_found"] = sensitive_found
     out["sensitive_fields_removed"] = []
     _fix_name_from_filename(out, filename)
+    _LOG.info("抽取完成", extra=log_fields(
+        mode=out.get("extract_mode"), confidence=out.get("confidence"),
+        education=out.get("education"), has_school=bool(out.get("school")),
+        has_major=bool(out.get("major")), skills=len(out.get("skills") or [])))
     return out

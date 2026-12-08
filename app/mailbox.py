@@ -36,6 +36,9 @@ from email.utils import parsedate_to_datetime
 from .paths import BASE      # 根目录唯一来源（认 TP_HOME）
 from .paths import CONFIG_DIR
 from .paths import DATA_DIR  # 数据目录（认 TP_DATA_DIR，可能不在 BASE 下）
+from .logs import get_logger, log_fields
+
+_LOG = get_logger("mailbox")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "mailbox.json")
 
 DEFAULT_CONFIG = {
@@ -556,7 +559,7 @@ def attachment_resume_score(filename: str, text: str = "") -> float:
 #: 能当“简历”解析的格式。xlsx/xls 在白名单里（成绩单/证书常是表格），
 #: 但解析器不读表格，不能因为“只有一份”就把它建成一个空候选人。
 _RESUME_PARSE_EXTS = (
-    ".pdf", ".doc", ".docx", ".rtf", ".txt", ".md",
+    ".pdf", ".doc", ".docx", ".rtf", ".txt", ".md", ".xlsx",
     ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff",
 )
 
@@ -665,7 +668,14 @@ def extract_attachments_ex(msg: email.message.Message,
             else:
                 filename = "attachment" + guess.get(ctype, "")
         try:
-            data = part.get_payload(decode=True) or b""
+            if ctype == "message/rfc822":
+                # 转发的 .eml：get_payload(decode=True) 返回 None，必须取子消息字节。
+                _sub = part.get_payload(0)
+                data = _sub.as_bytes() if _sub is not None else b""
+                if data and not str(filename).lower().endswith(".eml"):
+                    filename = str(filename) + ".eml"
+            else:
+                data = part.get_payload(decode=True) or b""
         except Exception:
             skipped.append({"filename": safe_filename(filename), "mime": ctype,
                             "size": 0, "reason": "decode_failed"})
@@ -685,8 +695,11 @@ def extract_attachments_ex(msg: email.message.Message,
             })
             continue
         if len(data) > limit:
+            # 超限也把字节带出去：解析可以不做，但原件必须先落盘，
+            # 否则邮箱被清/邮件被删后这份简历就彻底没了。
             skipped.append({"filename": safe_filename(filename), "mime": ctype,
-                            "size": len(data), "reason": "oversize"})
+                            "size": len(data), "reason": "oversize",
+                            "data": data})
             continue
         if not filename.lower().endswith(exts):
             # 不在解析白名单，但**原件仍然有价值**（作品集/证书/压缩包）。
@@ -787,6 +800,18 @@ def _extract_body(msg: email.message.Message) -> tuple[str, str]:
     return ("\n".join(texts)[:200000], "\n".join(htmls)[:200000])
 
 
+def _body_part(payload) -> tuple | None:
+    """从 FETCH 响应里取正文元组。
+
+    服务器可能先推一条未请求的 `* n FETCH (FLAGS ...)`（另一客户端改旗标），
+    payload[0] 就是 bytes 而不是 tuple；只认 payload[0] 会误判下载失败。
+    """
+    for item in payload or []:
+        if isinstance(item, tuple) and len(item) > 1:
+            return item
+    return None
+
+
 def parse_eml_bytes(raw: bytes, cfg: dict, fallback_id: str = "") -> dict:
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     message_id = (msg.get("Message-ID") or "").strip() or fallback_id
@@ -861,8 +886,14 @@ def _imap_password(imap_cfg: dict) -> str | None:
 
 
 def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
-              should_stop=None):
+              should_stop=None, progress_cb=None, extra_uids=None):
     """IMAP 只读增量拉取（**生成器版**，v1.29.4）。
+
+    `progress_cb(message, done, total)`（v6.6.19）：把“连接 / 登录 / 搜索 /
+    正在下载第 N 封”逐阶段报给调用方。大邮箱首次全量拉取时，界面不能
+    一直停在“正在连接邮箱”——**连接成功和逐封下载必须分开显示**。
+
+    `extra_uids`：游标之前、但需要重试的死信 UID，和本次新邮件一起下载。
 
     为什么拆成生成器：收取进度要"先报总数、再实时报每一封"（业务方要求），
     并且要支持"读完当前这封就停"。原 `fetch_imap` 一次性循环完才返回，
@@ -892,6 +923,17 @@ def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
 
     ctx = ssl.create_default_context()
     imap_timeout = max(5, int(ic.get("timeout") or 30))
+    def _report(msg, done=None, total=None):
+        if progress_cb:
+            try:
+                progress_cb(msg, done, total)
+            except Exception:                                # noqa: BLE001
+                pass
+    _report(f"正在连接邮箱 {ic.get('host')}:{int(ic.get('port', 993))}…")
+    _LOG.info("IMAP 开始连接", extra=log_fields(
+        host=ic.get("host"), port=int(ic.get("port", 993)),
+        ssl=bool(ic.get("ssl", True)), folder=ic.get("folder", "INBOX"),
+        cursor=cursor or "(无)"))
     if ic.get("ssl", True):
         conn = imaplib.IMAP4_SSL(ic["host"], int(ic.get("port", 993)),
                                  ssl_context=ctx, timeout=imap_timeout)
@@ -900,8 +942,23 @@ def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
                              timeout=imap_timeout)
     try:
         conn.login(ic.get("user", ""), password)
+        _LOG.info("IMAP 登录成功", extra=log_fields(user=ic.get("user")))
+        _report("邮箱登录成功，正在打开收件箱…")
         folder = ic.get("folder", "INBOX")
-        conn.select(folder, readonly=bool(ic.get("readonly", True)))
+        try:
+            _sel_typ, _sel_data = conn.select(
+                folder, readonly=bool(ic.get("readonly", True)))
+        except UnicodeEncodeError:
+            raise RuntimeError(
+                f"文件夹名「{folder}」含非 ASCII 字符，imaplib 无法直接发送；"
+                "请改用 INBOX 或邮箱端的英文别名")
+        if _sel_typ != "OK":
+            _why = (_sel_data[0].decode("utf-8", "ignore")
+                    if _sel_data and isinstance(_sel_data[0], bytes)
+                    else str(_sel_data))
+            raise RuntimeError(f"打不开文件夹「{folder}」：{_why}")
+        _LOG.info("IMAP 收件箱已打开", extra=log_fields(folder=folder))
+        _report("已打开收件箱，正在读取邮件列表…")
         # UID 只在同一个 UIDVALIDITY 命名空间内有效。邮箱被重建/迁移后
         # UID 可能从头开始；如果还拿旧游标去比，会把新邮件全部跳过。
         # 把当前值报给调用方，由它决定是否把游标清零重扫。
@@ -927,6 +984,8 @@ def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
                 if _t == "OK" else 0
         except Exception:                                    # noqa: BLE001
             mailbox_total = 0
+        _report(f"邮箱共 {mailbox_total} 封，正在查找新邮件…")
+        _LOG.info("IMAP 邮箱总数", extra=log_fields(mailbox_total=mailbox_total))
 
         start = (int(cursor) + 1) if (cursor or "").isdigit() else 1
         # 用户可能在连接/搜索阶段就点了停止：不再继续下载。
@@ -949,31 +1008,63 @@ def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
         # 带附件的邮件会被反复解析，邮件台账 processed 计数也一直涨。
         # 判据很简单：UID 小于 start 的一律不是"新邮件"。
         uids = [u for u in uids if u.isdigit() and int(u) >= start]
+        # 死信重试：这些 UID 在游标之前，正常搜索不会返回，定点追加。
+        # 必须去重后按 UID 升序，游标逻辑才继续成立。
         # 取**最旧**的一批（uids[:limit]），不能取最新的（uids[-limit:]）。
         # UID 升序返回，首次接入存量邮箱时 cursor 为空 → start=1 → 返回全部；
         # 若只保留最新 limit 封、又把游标推到最大 UID，最旧的一批简历就
         # **永久漏收**（下次 start = max+1 直接空结果）。取最旧 + 游标停在
         # 最后成功处理的那封，才保证多轮拉取不丢件。
         uids = uids if int(limit) <= 0 else uids[:int(limit)]   # v1.29.4：limit<=0 = 不限量（"一次收完"用）
+        # 死信重试排在**新邮件之后**：新邮件先入库并推进游标；死信再失败也不会
+        # 把这一批新邮件卡掉（游标只进不退，下次仍会自动重试它）。
+        if extra_uids:
+            _known = {u.decode() if isinstance(u, bytes) else str(u) for u in uids}
+            for _u in extra_uids:
+                _us = str(_u)
+                if not _us.isdigit() or _us in _known:
+                    continue
+                # 死信可能已被删除：先确认 UID 还在，避免 FETCH 空响应把整批打断。
+                try:
+                    _st, _sd = conn.uid("search", None, f"UID {_us}")
+                    if _st == "OK" and _sd and _us.encode() in (_sd[0] or b"").split():
+                        uids.append(_us.encode())
+                        _known.add(_us)
+                except Exception:                            # noqa: BLE001
+                    continue
+        _LOG.info("IMAP 待下载", extra=log_fields(
+            new_mails=len(uids), start_uid=start, limit=limit))
         yield ("total", len(uids))
-        for uid in uids:
+        _report((f"本次待下载 {len(uids)} 封邮件，开始下载…" if uids
+                 else "没有新邮件，收件箱已是最新"), 0, len(uids))
+        for _i, uid in enumerate(uids):
             if should_stop and should_stop():
                 return
             uid_str = uid.decode()
+            _LOG.debug("IMAP 下载邮件", extra=log_fields(
+                uid=uid_str, index=f"{_i + 1}/{len(uids)}"))
+            _report(f"正在下载第 {_i + 1}/{len(uids)} 封邮件…", _i, len(uids))
             typ, payload = conn.uid("fetch", uid, "(BODY.PEEK[])")
-            if typ != "OK" or not payload or not isinstance(payload[0], tuple):
+            _part = _body_part(payload)
+            if typ != "OK" or _part is None:
                 # 不能 continue：这一封没下载成功却继续往后走，调用方会把
                 # 游标推到最后成功的一封，这封就永久漏收。交给调用方停在
                 # 它之前并报错/重试。
+                _LOG.warning("IMAP 下载邮件失败", extra=log_fields(
+                    uid=uid_str, index=f"{_i + 1}/{len(uids)}", reason=typ))
                 yield ("fetch_error", {"uid": uid_str,
                                        "reason": f"FETCH 返回 {typ}"})
+                _report(f"第 {_i + 1}/{len(uids)} 封下载失败（{typ}）", _i, len(uids))
                 return
             try:
                 # 兜底 message_id 带上 UIDVALIDITY：邮箱重建后 UID 可能复用，
                 # 不带命名空间会让新邮件撞上旧记录而被去重逻辑跳过。
+                # 没有 UIDVALIDITY 时把原始字节长度也带进兜底 id：邮箱重建后
+                # UID 复用、邮件又没有 Message-ID 时，不会撞上旧记录被静默去重。
                 _fb = (f"imap:{folder}:{uidvalidity}:{uid_str}"
-                       if uidvalidity else f"imap:{folder}:{uid_str}")
-                mail = parse_eml_bytes(payload[0][1], cfg, fallback_id=_fb)
+                       if uidvalidity
+                       else f"imap:{folder}:{uid_str}:{len(_part[1])}")
+                mail = parse_eml_bytes(_part[1], cfg, fallback_id=_fb)
             except Exception as exc:                         # noqa: BLE001
                 # 单封 MIME 解析异常不能炸掉整批连接；同样停在它之前。
                 yield ("fetch_error", {"uid": uid_str,
@@ -982,6 +1073,7 @@ def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
             mail["uid"] = uid_str
             mail["mailbox"] = folder
             yield ("mail", mail)
+            _report(f"已下载 {_i + 1}/{len(uids)} 封邮件…", _i + 1, len(uids))
     finally:
         try:
             conn.logout()
@@ -1023,12 +1115,13 @@ def fetch_imap_body(cfg: dict, uid: str, folder: str | None = None) -> dict | No
         except Exception:                                    # noqa: BLE001
             pass
         typ, payload = conn.uid("fetch", str(uid), "(BODY.PEEK[])")
-        if typ != "OK" or not payload or not isinstance(payload[0], tuple):
+        _part = _body_part(payload)
+        if typ != "OK" or _part is None:
             return None
         _folder = folder or "INBOX"
         _fb = (f"imap:{_folder}:{uidvalidity}:{uid}"
                if uidvalidity else f"imap:{_folder}:{uid}")
-        mail = parse_eml_bytes(payload[0][1], cfg, fallback_id=_fb)
+        mail = parse_eml_bytes(_part[1], cfg, fallback_id=_fb)
         return {"body_text": mail.get("body_text") or "",
                 "body_html": mail.get("body_html") or "",
                 "subject": mail.get("subject") or "",
@@ -1048,7 +1141,8 @@ def fetch_imap_body(cfg: dict, uid: str, folder: str | None = None) -> dict | No
 
 def fetch_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
                should_stop=None, meta: dict | None = None,
-               max_bytes: int | None = 256 * 1024 * 1024) -> tuple[list[dict], str]:
+               max_bytes: int | None = 256 * 1024 * 1024,
+               progress_cb=None, extra_uids=None) -> tuple[list[dict], str]:
     """IMAP 只读增量拉取（一次性版）。返回（邮件列表，下载到的最大 UID）。
 
     注意第二个返回值只是"这次下载到哪"，**不是"处理完到哪"**：
@@ -1061,7 +1155,12 @@ def fetch_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
     mails: list[dict] = []
     newest = cursor or ""
     total_bytes = 0
-    for kind, item in iter_imap(cfg, cursor, limit, should_stop=should_stop):
+    _iter_kw = {"should_stop": should_stop}
+    if progress_cb:
+        _iter_kw["progress_cb"] = progress_cb
+    if extra_uids:
+        _iter_kw["extra_uids"] = extra_uids
+    for kind, item in iter_imap(cfg, cursor, limit, **_iter_kw):
         if kind == "uidvalidity":
             if meta is not None:
                 meta["uidvalidity"] = str(item)
@@ -1075,6 +1174,10 @@ def fetch_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
             # 单批内存上限：首次接入大邮箱时，200 封 × 20MB 同时驻留会 OOM。
             # 达到上限就停在这一封之前，已下载的先入库并保存游标，下次继续。
             _mb = (sum(len(a.get("data") or b"") for a in item.get("attachments") or [])
+                   # 白名单外的附件也带原始字节（attachments_skipped[].data），
+                   # 漏算它们会让 256MB 上限永不触发。
+                   + sum(len(s.get("data") or b"")
+                         for s in item.get("attachments_skipped") or [])
                    + len(str(item.get("body_text") or ""))
                    + len(str(item.get("body_html") or "")))
             if max_bytes and mails and total_bytes + _mb > max_bytes:

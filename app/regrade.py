@@ -388,6 +388,49 @@ def suggest_job_for_application(conn: sqlite3.Connection, candidate_id: int,
                      else "模型未能判断出对应岗位；可在卡片上手动「指定岗位」")}
 
 
+def _conn_db_path(conn: sqlite3.Connection) -> str:
+    """取连接对应的主库文件路径（后台分析线程要自己开连接）。
+
+    `:memory:` 库返回空串——测试里不启动后台线程（没有文件、也没必要调模型）。
+    """
+    try:
+        for r in conn.execute("PRAGMA database_list").fetchall():
+            name = r["name"] if not isinstance(r, tuple) else r[1]
+            path = r["file"] if not isinstance(r, tuple) else r[2]
+            if name == "main":
+                return str(path or "")
+    except sqlite3.Error:
+        pass
+    return ""
+
+
+def _queue_assign_analysis(conn: sqlite3.Connection, queue: list | None,
+                           application_id: int, candidate_id: int,
+                           job_id: int) -> bool:
+    """归岗后安排一次「按新岗位 JD」的模型重算（v6.6.11）。
+
+    `queue is not None`：批量调用方（bulk_assign_job / bulk_initial_pass）
+    先收集，循环结束统一排一次，避免逐人起线程；
+    否则单条归岗立即排后台（不阻断接口返回）。
+    """
+    entry = {"candidate_id": candidate_id, "application_id": application_id,
+             "job_id": job_id}
+    if queue is not None:
+        queue.append(entry)
+        return True
+    try:
+        from . import ingest as _ingest
+
+        path = _conn_db_path(conn)
+        if not path:
+            return False
+        return _ingest.spawn_assign_analysis(path, [entry]) > 0
+    except Exception as exc:                               # noqa: BLE001
+        print(f"[assign_job] 安排自动分析失败（归岗本身已完成）："
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
+
+
 def bulk_initial_pass(conn: sqlite3.Connection, candidate_ids: list[int],
                       tiers: dict, operator: str = "hr", role: str = "hr") -> dict:
     """批量：采纳建议岗位（如果有）+ 推进到「初筛通过」。
@@ -408,7 +451,8 @@ def bulk_initial_pass(conn: sqlite3.Connection, candidate_ids: list[int],
     except ValueError:
         first_idx = 1
     out = {"advanced": 0, "assigned": 0, "no_suggestion": 0,
-           "already_passed": 0, "failed": 0, "items": []}
+           "already_passed": 0, "failed": 0, "analysis_queued": 0, "items": []}
+    _analysis_q: list[dict] = []          # v6.6.11：归岗后统一排后台重算
     terminal = set(stages_mod.terminal_stages())
     seen: set[int] = set()
     for _cid in candidate_ids or []:
@@ -464,7 +508,8 @@ def bulk_initial_pass(conn: sqlite3.Connection, candidate_ids: list[int],
                     job = db.get_job(conn, int(sjid))
                     if job:
                         r = assign_job(conn, int(a["id"]), int(sjid),
-                                       job.get("jd_json") or {}, tiers, operator, role)
+                                       job.get("jd_json") or {}, tiers, operator, role,
+                                       analysis_queue=_analysis_q)
                         if r.get("error"):
                             # 建议岗位已停用/已删除等：**不阻断推进**，
                             # 当作“没有可用建议”处理，让 HR 之后手工指定。
@@ -509,11 +554,23 @@ def bulk_initial_pass(conn: sqlite3.Connection, candidate_ids: list[int],
                       f"{out['assigned']}，无可用建议 {out['no_suggestion']}，"
                       f"跳过/已过 {out['already_passed']}，失败 {out['failed']}"),
                      operator, role)
+    # v6.6.11：批量归岗的分析统一在最后排一次（逐人起线程会把模型调用打满）
+    if _analysis_q:
+        try:
+            from . import ingest as _ingest
+
+            _path = _conn_db_path(conn)
+            if _path:
+                out["analysis_queued"] = _ingest.spawn_assign_analysis(_path, _analysis_q)
+        except Exception as exc:                           # noqa: BLE001
+            print(f"[bulk_initial_pass] 安排自动分析失败（推进结果不受影响）："
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
     return out
 
 
 def assign_job(conn: sqlite3.Connection, application_id: int, job_id: int,
-               jd: dict, tiers: dict, operator: str = "hr", role: str = "hr") -> dict:
+               jd: dict, tiers: dict, operator: str = "hr", role: str = "hr",
+               analysis_queue: list | None = None) -> dict:
     """把投递归到 HR 指定的岗位（**归岗 / 改岗位通用**），并按该岗位 JD 重算系统建议。
 
     v1.13.3：**支持改岗位**（原来只允许「待指定 → 归岗」，已归岗的再归会被拒）。
@@ -521,6 +578,11 @@ def assign_job(conn: sqlite3.Connection, application_id: int, job_id: int,
     都需要改归属；只报错不给改，等于逼 HR 去绕（实测反馈）。
     改岗位时同样重算建议档位与技能清单，并写审计（记下"从哪改到哪"）。
     HR 已确认的档位（tier_final）不受影响——重算只更新「系统建议」字段。
+
+    v6.6.11：归岗/改岗位后**自动触发一次大模型分析**（按新岗位 JD 重判档位）。
+    规则通道只能判学历门槛，档位本来就要模型给；不触发分析，归岗后档位为空，
+    界面就会把早就分析过的人显示成「待分析」——用户明确指出这是错的。
+    分析在后台跑（`analysis_queue` 由批量调用方收集后统一排），不阻断归岗返回。
     """
     row = conn.execute("SELECT * FROM applications WHERE id = ?",
                        (application_id,)).fetchone()
@@ -591,9 +653,56 @@ def assign_job(conn: sqlite3.Connection, application_id: int, job_id: int,
     db.add_audit(conn, "application", str(application_id), _action,
                  (f"原岗位 {old_title}" if old_title else "岗位未指定"), after, operator, role)
     conn.commit()
+    # v6.6.11：归岗后按新岗位自动重算档位（后台、不阻断返回）。
+    # 没有 JD 或原文不可用时不必排队：模型没有尺子/材料，跑也出不了档位。
+    _queued = bool(cand is not None and jd
+                   and _queue_assign_analysis(conn, analysis_queue, application_id,
+                                              int(a["candidate_id"]), int(job_id)))
     return {"ok": True, "application_id": application_id, "job_id": job_id,
             "job_title": jrow["title"], "old_job_title": old_title,
-            "changed": True, "note": note}
+            "changed": True, "note": note, "analysis_queued": _queued}
+
+
+def unassign_job(conn: sqlite3.Connection, application_id: int,
+                 operator: str = "hr", role: str = "hr") -> dict:
+    """取消归岗：把投递归还「未归岗」，**不删档案、不改阶段、不动 HR 已定档**。
+
+    只清岗位相关的系统结论（job_id / suggested_job_id / score / tier_suggested /
+    hits / miss / risks / reasons 等），否则档案会继续显示“已归岗到 X”的旧结论。
+    简历原文、投递、附件、阶段、备注、tier_final 全部保留。
+    """
+    row = conn.execute(
+        "SELECT a.*, c.name AS candidate_name FROM applications a "
+        "LEFT JOIN candidates c ON c.id = a.candidate_id WHERE a.id = ?",
+        (application_id,)).fetchone()
+    if not row:
+        return {"error": "未找到该投递"}
+    a = dict(row)
+    old_job_id = a.get("job_id")
+    if not old_job_id:
+        return {"ok": True, "application_id": application_id,
+                "unchanged": True, "note": "该投递本来就没有归岗，未做改动"}
+    jrow = conn.execute("SELECT title FROM jobs WHERE id = ?", (old_job_id,)).fetchone()
+    old_title = (jrow["title"] if jrow else f"#{old_job_id}")
+    conn.execute(
+        """UPDATE applications
+           SET job_id = NULL, suggested_job_id = NULL, score = NULL,
+               tier_suggested = NULL, needs_review = 1,
+               reasons = NULL, risks = NULL, hits = NULL, miss = NULL,
+               preferred_hit = NULL, breakdown = NULL, updated_at = ?
+           WHERE id = ?""",
+        (db.now(), application_id))
+    conn.commit()
+    db.add_audit(conn, "application", str(application_id), "unassign_job",
+                 f"原岗位 {old_title}", "未归岗（保留档案/阶段/HR 定档）",
+                 operator, role)
+    conn.commit()
+    return {"ok": True, "application_id": application_id,
+            "candidate_id": a.get("candidate_id"),
+            "candidate_name": a.get("candidate_name") or "",
+            "old_job_title": old_title, "job_id": None,
+            "changed": True,
+            "note": f"已取消归岗（原岗位「{old_title}」）；档案、阶段和 HR 定档未改动。"}
 
 
 def refresh_skills(conn: sqlite3.Connection, operator: str = "hr", role: str = "hr",
@@ -659,7 +768,9 @@ def bulk_assign_job(conn, candidate_ids: list[int], job_id: int, tiers: dict,
     if not job.get("active"):
         return {"ok": False, "error": "该岗位已停用，不能归岗"}
     jd = job.get("jd_json") or {}
-    out = {"assigned": 0, "unchanged": 0, "skipped": 0, "failed": 0, "items": []}
+    out = {"assigned": 0, "unchanged": 0, "skipped": 0, "failed": 0,
+           "analysis_queued": 0, "items": []}
+    _analysis_q: list[dict] = []          # v6.6.11：归岗后统一排后台重算
     terminal = set(stages_mod.terminal_stages())
     seen: set[int] = set()
     for _cid in candidate_ids or []:
@@ -713,7 +824,7 @@ def bulk_assign_job(conn, candidate_ids: list[int], job_id: int, tiers: dict,
                     out["items"].append(item)
                     continue
                 r = assign_job(conn, int(a["id"]), int(job_id), jd, tiers,
-                               operator, role)
+                               operator, role, analysis_queue=_analysis_q)
                 if r.get("error"):
                     out["failed"] += 1
                     item["status"] = "failed"
@@ -736,4 +847,15 @@ def bulk_assign_job(conn, candidate_ids: list[int], job_id: int, tiers: dict,
                      f"归岗 {out['assigned']}，已在该岗位 {out['unchanged']}，"
                      f"跳过 {out['skipped']}，失败 {out['failed']}",
                      operator, role)
+    # v6.6.11：批量归岗后统一排一次自动重算（不阻断返回）
+    if _analysis_q:
+        try:
+            from . import ingest as _ingest
+
+            _path = _conn_db_path(conn)
+            if _path:
+                out["analysis_queued"] = _ingest.spawn_assign_analysis(_path, _analysis_q)
+        except Exception as exc:                           # noqa: BLE001
+            print(f"[bulk_assign_job] 安排自动分析失败（归岗结果不受影响）："
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
     return out

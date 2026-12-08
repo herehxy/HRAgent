@@ -50,6 +50,7 @@ MANAGE_ACTIONS: dict[str, dict[str, str]] = {
         "split_candidate": "split_candidate", "mark_review": "mark_review",
         "set_archive": "set_archive", "archive_batch": "archive_batch",
         "archive_by_year": "archive_by_year", "assign_job": "assign_job",
+        "unassign_job": "unassign_job",
         "suggest_job": "suggest_job",
         "bulk_initial_pass": "bulk_initial_pass",
         "bulk_assign_job": "bulk_assign_job",
@@ -68,6 +69,7 @@ MANAGE_ACTIONS: dict[str, dict[str, str]] = {
     "manage_mail": {
         "manage_mail_template": "manage_mail_template",
         "save_mail_config": "save_mail_config",
+        "save_mailbox_config": "save_mailbox_config",
     },
     "manage_plan": {
         "manage_recruit_plan": "manage_recruit_plan",
@@ -92,11 +94,11 @@ MANAGE_BY_OLD = {old: manage for manage, acts in MANAGE_ACTIONS.items()
 
 WRITE_TOOLS = {"set_stage", "set_tier", "add_tag", "merge_candidates", "add_note",
                # v1.16 补齐：这些动作以前只有界面能点，agent 调不到
-               "assign_job", "suggest_job", "mark_review",
+               "assign_job", "unassign_job", "suggest_job", "mark_review",
                "set_archive", "archive_batch", "split_candidate",
                "create_job", "update_job_jd", "regrade_job",
                # v1.25 补齐：配置类写操作（授权码等敏感项）一律走提案+审计
-               "save_mail_config", "update_interview_dict", "save_settings",
+               "save_mail_config", "save_mailbox_config", "update_interview_dict", "save_settings",
                "save_model_config", "update_candidate_fields", "reanalyze_candidate",
                "reanalyze_batch", "route_pending", "archive_by_year",
                "bulk_initial_pass", "bulk_assign_job", "set_sign_status",
@@ -108,7 +110,9 @@ WRITE_TOOLS = {"set_stage", "set_tier", "add_tag", "merge_candidates", "add_note
                "import_domain_pack",
                # v5.1.1：头像 / 岗位信息 / 对话历史 / 招聘计划 Excel
                "manage_avatar", "update_job_info", "restore_chat_history",
-               "truncate_chat", "import_recruit_plan_excel",
+               "truncate_chat", "manage_conversation", "import_recruit_plan_excel",
+               "save_embedding_config", "rebuild_search_index",
+               "manage_school_subject", "manage_dead_letter",
                # 域级 action 入口（底层旧工具仍可用）
                "manage_candidate", "manage_job", "manage_interview",
                "manage_mail", "manage_plan", "manage_system"}
@@ -127,15 +131,18 @@ READ_TOOLS = {"search_candidates", "get_candidate", "get_candidates", "pool_stat
               "explain_grade", "import_diagnostics", "daily_brief",
               "assistant_capabilities", "job_detail",
               "list_jobs",
+              "get_candidate_projects",
+              "interview_calendar",
               # v1.25：邮件模板与配置（读只回掩码，绝不回明文密钥）
               "list_mail_templates", "get_mail_template", "get_mail_config",
+              "test_mail_config", "list_dead_letters",
               # v1.25：字典 / 来源 / 回收站 / 运行记录
               "get_interview_dict", "list_source_files", "list_removed_files",
-              "list_agent_runs",
+              "list_agent_runs", "test_model", "get_embedding_config",
               # v2.0.7：学校查询（本地）与对外搜索（护栏 + 需配置）
-              "school_info", "web_search",
+              "school_info", "web_search", "get_school_subjects",
               # v4.0.16：招聘进度（只读，不含电话）
-              "recruit_overview",
+              "recruit_overview", "recruit_export",
               "recruit_progress", "recruit_gaps", "recruit_roster",
               "recruit_signed_list", "recruit_health", "recruit_years",
               # v4.3.0：生成名单下载链接（按阶段/面试日期）
@@ -339,6 +346,11 @@ TOOL_SPECS = [
           {"candidate_ids": {"type": "array", "items": {"type": "string"},
                              "description": "候选人 id 或姓名列表，最多 20 个"}},
            ["candidate_ids"]),
+    _spec("get_candidate_projects",
+          "读取某候选人的项目经历提炼结果（只读缓存）。没有缓存时返回 pending，"
+          "不要去猜项目内容；需要生成时由 HR 在档案页触发。",
+          {"candidate_id": {"type": "string", "description": "候选人 id 或姓名"}},
+          ["candidate_id"]),
     _spec("list_applications",
           "列出投递明细：一次看清某人投了哪些岗位、每次投递时间/阶段/档位。"
           "multi_only=true 只返回同一人有 2 条及以上投递的分组（回答“谁一人多投”用这个）。",
@@ -357,8 +369,10 @@ TOOL_SPECS = [
           {}, []),
     _spec("sql_query",
           "对只读业务视图执行**单条 SELECT**，用于没有现成工具覆盖的任意组合统计。"
-          "业务数据不裁剪：可查候选人全字段、投递全字段、简历原文、邮件正文；"
-          "手机/邮箱在库里是密文，明文仍需用 get_candidate。"
+          "**写 SQL 前必须先调用 sql_schema 看真实列名，不要猜。**"
+          "v_candidates 的主键是 `id`（不是 candidate_id）；岗位/阶段在 "
+          "v_applications；简历原文在 v_documents。按简历正文、技能、专业筛人时"
+          "优先用 search_candidates（keyword / skills 模式），不要用 SQL 拼。"
           "不能查 users/sessions/settings 等账号密钥表；禁止写操作、PRAGMA、ATTACH、"
           "多语句。返回 columns/rows，自动限行与超时。",
           {"sql": {"type": "string", "description": "单条 SELECT/WITH 查询"},
@@ -504,6 +518,31 @@ TOOL_SPECS = [
            "port": {"type": "integer", "description": "端口，如 465 / 587"},
            "ssl": {"type": "boolean", "description": "true=SSL(465)，false=STARTTLS(587)"},
            "password": {"type": "string", "description": "授权码/密码（可空=不改）"}}),
+    _spec("test_mail_config",
+          "测试当前发信配置（只读，不发送邮件）：连接 SMTP 并登录，返回是否可用和原因。"
+          "HR 问『发信配置能用吗』『为什么发信失败』时用。"),
+    _spec("save_mailbox_config",
+          "【需 HR 确认】保存收信配置（IMAP / EML 目录 / 不收信）。"
+          "mode=imap/eml/off；password 只在 HR 明确给出时传，存储不回显。只生成待确认提案。",
+          {"mode": {"type": "string", "description": "imap / eml / off"},
+           "imap_host": {"type": "string"}, "imap_port": {"type": "integer"},
+           "imap_ssl": {"type": "boolean"}, "imap_user": {"type": "string"},
+           "imap_folder": {"type": "string"},
+           "eml_dir": {"type": "string"},
+           "folder_dir": {"type": "string"},
+           "password": {"type": "string", "description": "授权码（可空=不改）"}},
+          []),
+    _spec("manage_dead_letter",
+          "【需 HR 确认】处理发信死信：action=retry 把死信放回待处理（下次收取重试）；"
+          "action=skip 标记跳过并把游标推过该封。需 message_id（或 uid）。只生成待确认提案。",
+          {"action": {"type": "string", "description": "retry / skip"},
+           "message_id": {"type": "string"}, "uid": {"type": "string"}},
+          ["action"]),
+    _spec("list_dead_letters",
+          "列出发信失败的死信（只读）：主题、收件时间、失败次数、错误。"
+          "用于回答『有没有发信失败』。",
+          {"limit": {"type": "integer", "description": "最多返回条数，默认 50"}},
+          []),
 
     # ------------------------------ 算 ------------------------------
     _spec("analyze_fit",
@@ -576,6 +615,16 @@ TOOL_SPECS = [
            "job": {"type": "string", "description": "岗位 id 或岗位名（模糊匹配也可以）"},
            "application_id": {"type": "integer", "description": "有多条投递时指定哪条，可空"}},
           ["candidate_id", "job"]),
+    _spec("unassign_job",
+          "【需 HR 确认】取消归岗：把投递恢复为「未归岗」。只清岗位与岗位相关建议，"
+          "**不删档案、不改阶段、不覆盖 HR 已定档**。可传 application_ids（最准确），"
+          "或 candidate_ids + 可选 job 过滤；一个人有多条投递且无法唯一确定时会拒绝并要求指明。",
+          {"application_ids": {"type": "array", "items": {"type": "integer"},
+                               "description": "要取消归岗的投递编号（推荐）"},
+           "candidate_ids": {"type": "array", "items": {"type": "string"},
+                             "description": "候选人 id 或姓名列表"},
+           "job": {"type": "string", "description": "只取消归到这个岗位的投递（可选）"}},
+          []),
     _spec("suggest_job",
           "让模型判断这条待指定投递最像哪个在招岗位（只判断、只落库建议，不归岗）。",
           {"candidate_id": {"type": "string", "description": "候选人 id 或姓名"}},
@@ -681,6 +730,12 @@ TOOL_SPECS = [
            "interview_date": {"type": "string",
                               "description": "仅 stage=待面试 时有效，YYYY-MM-DD；留空=全部待面试"},
            "scope": {"type": "string", "description": "文件名里的范围说明，可省略"}},
+          []),
+    _spec("interview_calendar",
+          "按日期范围读取面试日程（只读）：姓名、时间、单位、方式、岗位、阶段。"
+          "用于回答『今天/这周/下周有哪些面试』。默认从今天起 14 天。",
+          {"date_from": {"type": "string", "description": "开始日期 YYYY-MM-DD/今天/明天/本周一"},
+           "date_to": {"type": "string", "description": "结束日期 YYYY-MM-DD/本周日"}},
           []),
     _spec("export_interview_schedule",
           "生成面试日程 Excel（xlsx）下载链接：日期/时段/单位/姓名/岗位/学历/学校/方式/阶段/电话。"
@@ -814,6 +869,28 @@ TOOL_SPECS = [
           "⚠️ API Key 只在 HR 明确给出时才传；HR 没提就**不要动它**。",
           {"base_url": {"type": "string"}, "model": {"type": "string"},
            "api_key": {"type": "string", "description": "可空=不改动"}}),
+    _spec("test_model",
+          "测试对话模型连通性（只读，不生成内容）：返回是否可达、模型名和错误原因。"),
+    _spec("get_embedding_config",
+          "读取向量模型配置与索引覆盖情况（只读）；不返回 API Key。"),
+    _spec("save_embedding_config",
+          "【需 HR 确认】修改向量模型配置（enabled / base_url / model）。"
+          "只生成待确认提案；API Key 与对话模型共用，不在这里传。",
+          {"enabled": {"type": "boolean"}, "base_url": {"type": "string"},
+           "model": {"type": "string"}},
+          []),
+    _spec("rebuild_search_index",
+          "【需 HR 确认】重建候选人语义索引（force=true 全量重算，较慢）。"
+          "只生成待确认提案，确认后才执行。",
+          {"force": {"type": "boolean"}},
+          []),
+    _spec("recruit_export",
+          "生成招聘进度 Excel 下载链接：view=progress(官方版) / flat(平铺明细) / roster(面试总名单)。"
+          "可按届别/单位/学历筛选。只读，不含电话。",
+          {"view": {"type": "string", "description": "progress / flat / roster"},
+           "year": {"type": "string"}, "unit": {"type": "string"},
+           "education": {"type": "string"}},
+          []),
     _spec("rebuild_brief",
           "【需 HR 确认】重算「今日待办」摘要。只生成待确认提案。"
           "use_llm=true 会调用模型（较慢，但结论更贴业务）。"),
@@ -882,6 +959,19 @@ TOOL_SPECS = [
           "被问到学科评估要如实说查不到，不要编。",
           {"school": {"type": "string", "description": "学校全称或常用简称（如 西安电子科技大学 / 西电）"}},
           ["school"]),
+    _spec("get_school_subjects",
+          "读取院校学科强项缓存：权威名单规模 + 人工/模型补全的「学校×学科」条目。"
+          "回答『某校哪些学科强』先查这里，查不到再如实说没有数据。",
+          {"school": {"type": "string", "description": "可选；只筛某所学校"}},
+          []),
+    _spec("manage_school_subject",
+          "【需 HR 确认】维护院校学科强项的人工判断：action=set 新增/覆盖"
+          "（school/discipline/grade A+~C-/reason）；action=delete 删除一条（key）或全部。只生成待确认提案。",
+          {"action": {"type": "string", "description": "set / delete"},
+           "school": {"type": "string"}, "discipline": {"type": "string"},
+           "grade": {"type": "string"}, "reason": {"type": "string"},
+           "key": {"type": "string"}},
+          ["action"]),
     _spec("web_search",
           "查**库外的公开信息**（学校排名、学科实力、行业政策等），结果带来源链接。"
           "⚠️ **只允许查学校/专业/行业**：查询里**不得出现任何候选人姓名、电话、邮箱**，"
@@ -1084,6 +1174,13 @@ TOOL_SPECS = [
     _spec("list_conversations",
           "列出智能助手历史会话：会话 id、标题、更新时间、消息数。",
           {"limit": {"type": "integer", "description": "默认 50"}}),
+    _spec("manage_conversation",
+          "【需 HR 确认】管理智能助手历史会话：action=rename 改标题（conversation_id/title）；"
+          "action=delete 软删除会话（运行记录保留给成本与审计）。只生成待确认提案。",
+          {"action": {"type": "string", "description": "rename / delete"},
+           "conversation_id": {"type": "string", "description": "会话 id"},
+           "title": {"type": "string", "description": "新标题，rename 时必填"}},
+          []),
     _spec("restore_chat_history",
           "【需 HR 确认】恢复被清空的对话展示（保留期内有效）。只生成待确认提案。",
           {}),
@@ -1109,7 +1206,7 @@ TOOL_SPECS = [
           "【需 HR 确认】候选人域写操作统一入口。action 取：set_stage / set_tier / "
           "add_tag / add_note / update_candidate_fields / reanalyze_candidate / "
           "reanalyze_batch / merge_candidates / split_candidate / mark_review / "
-          "set_archive / archive_batch / archive_by_year / assign_job / suggest_job / "
+          "set_archive / archive_batch / archive_by_year / assign_job / unassign_job / suggest_job / "
           "bulk_initial_pass / bulk_assign_job / set_sign_status / route_pending / "
           "manage_avatar。payload 沿用对应旧工具参数（candidate_id/application_id/"
           "stage/tier/ids 等）；批量 action 用 candidate_ids 或 ids，**id 与姓名都接受**。"
@@ -1132,7 +1229,7 @@ TOOL_SPECS = [
           ["action"]),
     _spec("manage_mail",
           "【需 HR 确认】邮件域写操作统一入口。action 取：manage_mail_template / "
-          "save_mail_config。payload 沿用对应旧工具参数。只生成待确认提案；"
+          "save_mail_config / save_mailbox_config。payload 沿用对应旧工具参数。只生成待确认提案；"
           "发送邮件仍由 HR 在邮件编辑器确认。",
           {"action": {"type": "string", "description": "见工具说明"},
            "payload": {"type": "object", "description": "对应 action 的参数对象"}},
@@ -1300,13 +1397,15 @@ def _ok(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
-def _err(msg: str, hint: str | None = None) -> str:
+def _err(msg: str, hint: str | None = None, **extra) -> str:
     """错误响应。`hint` 是"下一步该怎么办"——与 `msg`（哪里不对）分开，
     界面与模型都能直接把它当成可执行动作，而不是让人在一段话里自己找。
     """
     out = {"error": msg}
     if hint:
         out["hint"] = hint
+    if extra:
+        out.update(extra)
     return json.dumps(out, ensure_ascii=False)
 
 
@@ -2505,6 +2604,22 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                         "errors": errors,
                         "note": "多人档案已批量读取；缺失的人放在 errors 里。"})
 
+        if name == "get_candidate_projects":
+            cid, cerr = _resolve_cid(conn, args.get("candidate_id"))
+            if cerr:
+                return _err(cerr["error"], cerr.get("hint"))
+            d = db.candidate_detail(conn, cid)
+            if not d:
+                return _err(f"未找到候选人 #{cid}")
+            if d.get("projects_checked"):
+                return _ok({"candidate_id": cid, "cached": True,
+                            **(d.get("projects") or {"projects": [],
+                                                     "direction_summary": ""})})
+            return _ok({"candidate_id": cid, "cached": False, "pending": True,
+                        "projects": [], "direction_summary": "",
+                        "note": "这份档案还没有项目经历提炼缓存；"
+                                "请在档案页触发「提炼项目经历」，不要自行编造项目。"})
+
         if name == "list_applications":
             cid = None
             key = args.get("candidate_id") if args.get("candidate_id") is not None else args.get("candidate")
@@ -2597,6 +2712,13 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             except sqlite3.OperationalError as exc:
                 if "interrupted" in str(exc).lower():
                     return _err("SQL 执行超过 5 秒，已中止；请加筛选条件或减少连接")
+                if "no such column" in str(exc).lower():
+                    return _err(
+                        f"SQL 执行失败：{exc}",
+                        hint="列名不对。先调用 sql_schema 看真实列名："
+                             "v_candidates 主键是 id；岗位/阶段在 v_applications；"
+                             "简历原文在 v_documents。按简历正文/技能筛人请直接用 "
+                             "search_candidates 的 keyword 或 skills 模式，不要拼 SQL。")
                 return _err(f"SQL 执行失败：{exc}")
             finally:
                 _ro.close()
@@ -2911,7 +3033,7 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                             + ("，当前在招" if j.get("active", 1) else "，已停用")),
             })
 
-
+        if name == "list_jobs":
             inc = bool(args.get("include_inactive"))
             rows = db.list_jobs(conn, include_inactive=True)
             # 在招 = 岗位本身启用 且 所属部门未停用（与归岗用的 routable 口径一致：
@@ -2938,6 +3060,29 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                         "note": "open_count 为当前在招岗位数（不含已停用岗位与停用部门下的岗位）"})
 
         # ---- v4.0.16：招聘进度（只读，和页面/导出同一套计算） ----
+        if name == "recruit_export":
+            view = str(args.get("view") or "progress").strip().lower()
+            if view not in ("progress", "flat", "roster"):
+                return _err("view 只能是 progress / flat / roster")
+            year, yerr = _resolve_recruit_year(conn, args.get("year"))
+            if yerr:
+                return _err(yerr["error"], yerr.get("hint"))
+            label = (db.get_recruit_year(conn, year) or {}).get("label") or "招聘进度"
+            qs = ["year_id=" + str(year), "fmt=" + ("flat" if view == "flat" else "official")]
+            if args.get("unit"):
+                qs.append("unit=" + urllib.parse.quote(str(args["unit"])))
+            if args.get("education"):
+                qs.append("edu=" + urllib.parse.quote(str(args["education"])))
+            if view == "roster":
+                url = "/api/recruit/roster/export?" + "&".join(qs)
+                note = "面试总名单 xlsx 下载链接"
+            else:
+                url = "/api/recruit/export?" + "&".join(qs)
+                note = ("平铺明细 xlsx" if view == "flat" else "官方版式 xlsx")
+            return _ok({"view": view, "year": label, "download_url": url,
+                        "markdown": f"[下载{note}]({url})",
+                        "note": "只读导出链接；请把链接原样给 HR。"})
+
         if name == "recruit_years":
             years = db.list_recruit_years(conn)
             return _ok({"count": len(years), "years": years})
@@ -3288,6 +3433,29 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                 "note": "授权码/密码**只回报是否已设置，不返回明文**（安全口径）。",
             })
 
+        if name == "test_mail_config":
+            from .. import mail_send as _ms
+            return _ok(_ms.check_smtp())
+
+        if name == "list_dead_letters":
+            limit = max(1, min(int(args.get("limit") or 50), 200))
+            items = db.list_dead_letters(conn, limit=limit)
+            return _ok({"count": len(items), "items": items[:limit],
+                        "note": "死信可在「系统配置 → 邮件与模板」里重试或跳过。"})
+
+        if name == "manage_dead_letter":
+            action = str(args.get("action") or "").strip().lower()
+            if action not in ("retry", "skip"):
+                return _err("action 只能是 retry / skip")
+            mid = str(args.get("message_id") or "").strip()
+            uid = str(args.get("uid") or "").strip()
+            if not mid and not uid:
+                return _err("需要 message_id 或 uid")
+            return _propose(conn, ctx, "manage_dead_letter",
+                            {"action": action, "message_id": mid, "uid": uid},
+                            ("重试死信" if action == "retry" else "跳过死信") +
+                            ("：" + (mid or uid)[:40]), risk="中")
+
         if name == "save_mail_config":
             from .. import mail_send as _ms
             cur = (_ms.load_cfg() if hasattr(_ms, "load_cfg") else {}) or _read_mail_cfg(ctx)
@@ -3309,7 +3477,24 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                                 f"{k}={v}" for k, v in shown.items()),
                             risk="高")
 
-        # ---------------- 面试字典 / 来源 / 回收站（v1.25） ----------------
+        if name == "save_mailbox_config":
+            mode = str(args.get("mode") or "").strip()
+            if mode and mode not in ("imap", "eml", "off"):
+                return _err("mode 只能是 imap / eml / off")
+            imap = {}
+            for k in ("imap_host", "imap_port", "imap_ssl", "imap_user", "imap_folder"):
+                if args.get(k) is not None:
+                    imap[k] = args[k]
+            payload = {"mode": mode or None, "imap": imap or None,
+                       "eml_dir": args.get("eml_dir"),
+                       "folder_dir": args.get("folder_dir"),
+                       "password": args.get("password")}
+            if not any(v not in (None, "", {}, []) for v in payload.values()):
+                return _err("没有要修改的收信配置项")
+            return _propose(conn, ctx, "save_mailbox_config", payload,
+                            "修改收信配置" + (f"（{mode}）" if mode else ""),
+                            risk="中")
+
         if name == "get_interview_dict":
             return _ok({"dict": _read_interview_dict(),
                         "note": "写邮件要填的面试地点/单位/时段/联系人都从这里取。"})
@@ -3556,6 +3741,38 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
 
         if name == "get_model_config":
             return _ok(_read_model_cfg_safe())
+
+        if name == "test_model":
+            return _ok(llm.status())
+
+        if name == "get_embedding_config":
+            c = search_mod.load_cfg()
+            st = search_mod.status(ctx.db_path, probe=False) or {}
+            return _ok({"enabled": bool(c.get("enabled", True)),
+                        "base_url": c.get("base_url") or "",
+                        "model": c.get("model") or "",
+                        "index": st,
+                        "note": "只读；API Key 不回显。"})
+
+        if name == "save_embedding_config":
+            cur = {k: v for k, v in search_mod.load_cfg().items()
+                   if k in ("enabled", "base_url", "model")}
+            patch = {}
+            pairs = []
+            for k in ("enabled", "base_url", "model"):
+                if args.get(k) is not None:
+                    patch[k] = args[k]
+                    pairs.append(f"{k}：{cur.get(k, '（空）')} → {args[k]}")
+            if not pairs:
+                return _err("没有要修改的向量配置项")
+            return _propose(conn, ctx, "save_embedding_config", {"config": patch},
+                            "修改向量配置：" + "；".join(pairs), risk="中")
+
+        if name == "rebuild_search_index":
+            return _propose(conn, ctx, "rebuild_search_index",
+                            {"force": bool(args.get("force"))},
+                            ("全量重建候选人语义索引（较慢）" if args.get("force")
+                             else "增量重建候选人语义索引"), risk="中")
 
         if name == "save_model_config":
             cur = _read_model_cfg_safe()
@@ -3856,7 +4073,10 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             if cerr:
                 return _err(cerr["error"], cerr.get("hint"))
             jobs = db.list_jobs(conn, include_inactive=False)
-            kw = (args.get("job") or "").strip()
+            # v6.6.11：模型常把岗位写成 job_id / job_title；只认 `job` 时会被判
+            # 「没有匹配『』的在招岗位」，随后模型就退回"我将提交提案"的空转。
+            kw = str(args.get("job") or args.get("job_id")
+                     or args.get("job_title") or "").strip()
             j = next((x for x in jobs if str(x["id"]) == kw), None)
             if not j:
                 cands = [x for x in jobs if kw and (kw in (x.get("title") or "")
@@ -3887,6 +4107,62 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                             {"application_id": aid, "job_id": j["id"]},
                             f"把 {(d.get('name') or '#'+str(cid))} 的投递 #{aid} "
                             f"从「{cur_job}」归到「{j.get('title')}」")
+
+        if name == "unassign_job":
+            # 先收 application_ids（最准确），再按候选人展开；多条投递无法唯一
+            # 确定时拒绝，不替 HR 挑一条。
+            app_ids: set[int] = set()
+            errors: list[dict] = []
+            for raw in (args.get("application_ids") or []):
+                try:
+                    app_ids.add(int(raw))
+                except (TypeError, ValueError):
+                    errors.append({"input": raw, "error": "投递编号必须是数字"})
+            cids, cerrs = _resolve_candidate_list(conn, args)
+            errors.extend(cerrs or [])
+            job_id = None
+            job_kw = str(args.get("job") or "").strip()
+            if job_kw:
+                job_id, jerr = _resolve_job_id(conn, job_kw)
+                if jerr:
+                    return _err(jerr, hint="岗位名以 list_jobs 的返回为准")
+            for cid in cids:
+                rows = conn.execute(
+                    "SELECT id, job_id FROM applications WHERE candidate_id = ? "
+                    "AND job_id IS NOT NULL ORDER BY id", (cid,)).fetchall()
+                if job_id is not None:
+                    rows = [r for r in rows if int(r["job_id"]) == int(job_id)]
+                if len(rows) == 1:
+                    app_ids.add(int(rows[0]["id"]))
+                elif len(rows) > 1:
+                    errors.append({"input": cid,
+                                   "error": f"该候选人有 {len(rows)} 条已归岗投递，"
+                                            "请指定 application_ids 或岗位"})
+                else:
+                    errors.append({"input": cid, "error": "没有匹配的已归岗投递"})
+            # 校验显式 application_ids 确实存在且当前已归岗
+            if app_ids:
+                q = ",".join("?" * len(app_ids))
+                found = {int(r["id"]): r for r in conn.execute(
+                    f"SELECT id, job_id FROM applications WHERE id IN ({q})",
+                    tuple(app_ids)).fetchall()}
+                for aid in list(app_ids):
+                    r = found.get(aid)
+                    if not r:
+                        errors.append({"input": aid, "error": "投递不存在"})
+                        app_ids.discard(aid)
+                    elif not r["job_id"]:
+                        errors.append({"input": aid, "error": "该投递本来就没有归岗"})
+                        app_ids.discard(aid)
+            if not app_ids:
+                return _err("没有可取消归岗的投递",
+                            hint="请提供 application_ids，或 candidate_ids + 可选 job；"
+                                 "多个投递时需指明是哪一条。",
+                            details=errors[:10])
+            return _propose(conn, ctx, "unassign_job",
+                            {"application_ids": sorted(app_ids)},
+                            f"取消归岗：{len(app_ids)} 条投递（恢复未归岗）",
+                            risk="中")
 
         if name == "suggest_job":
             cid, cerr = _resolve_cid(conn, args.get("candidate_id"))
@@ -4237,6 +4513,17 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                         "note": ("名单已生成下载链接；请把 download_url / markdown 原样给 HR。"
                                  "登录模式下如链接需要登录，请从人才库「导出名单」按钮下载。")})
 
+        if name == "interview_calendar":
+            df = _resolve_date_arg(args.get("date_from")) or date.today().isoformat()
+            dt = _resolve_date_arg(args.get("date_to")) or (
+                date.today() + timedelta(days=13)).isoformat()
+            if dt < df:
+                return _err("结束日期不能早于开始日期")
+            items = db.list_interview_events(conn, df, dt)
+            return _ok({"from": df, "to": dt, "count": len(items),
+                        "items": items[:100],
+                        "note": "只读日程；改期请用 set_interview_info 生成待确认提案。"})
+
         if name == "export_interview_schedule":
             stage = str(args.get("stage") or "待面试").strip()
             if stage not in STAGES:
@@ -4303,7 +4590,9 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                             hint='例如 {"candidate_ids": [977, 16]} 或 '
                                  '{"candidate_ids": ["白梦田"]}')
             jobs = db.list_jobs(conn, include_inactive=False)
-            kw = str(args.get("job") or "").strip()
+            # v6.6.11：同 assign_job，兼容 job_id / job_title 写法
+            kw = str(args.get("job") or args.get("job_id")
+                     or args.get("job_title") or "").strip()
             j = next((x for x in jobs if str(x["id"]) == kw), None)
             if not j:
                 cands = [x for x in jobs if kw and (kw in (x.get("title") or "")
@@ -4921,6 +5210,25 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                                          limit=int(args.get("limit") or 50))
             return _ok({"count": len(rows), "conversations": rows})
 
+        if name == "manage_conversation":
+            action = str(args.get("action") or "").strip().lower()
+            cid = str(args.get("conversation_id") or "").strip()
+            if action not in ("rename", "delete"):
+                return _err("action 只能是 rename / delete")
+            if not cid or not db.get_conversation(conn, cid, ctx.operator):
+                return _err("没有找到该会话")
+            if action == "rename":
+                title = str(args.get("title") or "").strip()
+                if not title:
+                    return _err("rename 需要 title")
+                return _propose(conn, ctx, "manage_conversation",
+                                {"action": "rename", "conversation_id": cid,
+                                 "title": title},
+                                f"会话重命名：{title[:30]}", risk="低")
+            return _propose(conn, ctx, "manage_conversation",
+                            {"action": "delete", "conversation_id": cid},
+                            "删除一条智能助手历史会话（运行记录保留）", risk="低")
+
         if name == "restore_chat_history":
             return _propose(conn, ctx, "restore_chat_history", {},
                             "恢复被清空的智能助手对话展示", risk="低")
@@ -4986,6 +5294,44 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                                    "被问到学科评估请如实说查不到。",
                 "note": ("" if band else "无排名数据只表示名单里没有这所学校，**不代表学校差**。"),
             })
+
+        if name == "get_school_subjects":
+            from .. import school_subjects as _ss
+
+            rows = _ss.list_cache()
+            school = str(args.get("school") or "").strip()
+            if school:
+                rows = [r for r in rows if school in str(r.get("school") or "")]
+            return _ok({"authoritative_count": len(_ss.authoritative()),
+                        "count": len(rows), "items": rows[:100],
+                        "note": "这是人工/模型补全缓存；权威名单明细在配置文件中。"})
+
+        if name == "manage_school_subject":
+            from .. import school_subjects as _ss
+
+            action = str(args.get("action") or "").strip().lower()
+            if action == "set":
+                school = str(args.get("school") or "").strip()
+                discipline = str(args.get("discipline") or "").strip()
+                grade = str(args.get("grade") or "").strip().upper()
+                reason = str(args.get("reason") or "").strip()
+                if not school or not discipline or not grade:
+                    return _err("set 需要 school / discipline / grade")
+                if grade not in ("A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-"):
+                    return _err("grade 只能是 A+/A/A-/B+/B/B-/C+/C/C-")
+                return _propose(conn, ctx, "manage_school_subject",
+                                {"action": "set", "school": school,
+                                 "discipline": discipline, "grade": grade,
+                                 "reason": reason},
+                                f"院校学科判断：{school} / {discipline} → {grade}",
+                                risk="低")
+            if action == "delete":
+                key = str(args.get("key") or "").strip()
+                return _propose(conn, ctx, "manage_school_subject",
+                                {"action": "delete", "key": key},
+                                ("删除一条院校学科判断" if key else "清空院校学科补全缓存"),
+                                risk="中")
+            return _err("action 只能是 set / delete")
 
         # ---- v2.0.7：对外搜索（**护栏在代码里**，见 app/websearch.py） ----
         if name == "web_search":
