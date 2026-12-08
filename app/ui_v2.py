@@ -481,7 +481,7 @@ _BRAND_ICON_CACHE: dict[tuple, str] = {}
 _BRAND_ICON_FALLBACK = (
     "data:image/svg+xml;charset=utf-8,"
     "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E"
-    "%3Crect width='96' height='96' rx='22' fill='%23005bdf'/%3E"
+    "%3Crect width='96' height='96' rx='24' fill='%231a73e8'/%3E"
     "%3Cpath d='M26 70V26h10v17h24V26h10v44H60V53H36v17z' fill='%23fff'/%3E"
     "%3C/svg%3E"
 )

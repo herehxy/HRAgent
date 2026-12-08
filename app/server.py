@@ -782,10 +782,10 @@ _BOOT_PAGE = """<!doctype html>
 <title>正在启动 · 人才库智能体</title>
 <style>
 html,body{height:100%;margin:0}body{display:flex;align-items:center;justify-content:center;
-background:#f5f6f8;color:#1d2129;font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+background:#f8f9fa;color:#202124;font:14px/1.6 "Inter","SF Pro Text",-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
 .box{text-align:center;padding:32px 40px}.spinner{width:38px;height:38px;margin:0 auto 18px;
-border:4px solid #d9e2ec;border-top-color:#1677ff;border-radius:50%;animation:spin .8s linear infinite}
-.t{font-size:17px;font-weight:600;margin-bottom:6px}.h{color:#6b7785;font-size:13px}
+border:3.5px solid #dadce0;border-top-color:#1a73e8;border-radius:50%;animation:spin .8s linear infinite}
+.t{font-size:17px;font-weight:600;margin-bottom:6px;letter-spacing:-.01em}.h{color:#5f6368;font-size:13px}
 @keyframes spin{to{transform:rotate(360deg)}}</style></head>
 <body><div class="box"><div class="spinner"></div>
 <div class="t">正在启动人才库工作台…</div>

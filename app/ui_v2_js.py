@@ -4595,12 +4595,12 @@ async function openDoc(id, inline){
   var _loading = '<!doctype html><meta charset="utf-8"><title>正在准备预览…</title>' +
     '<body style="margin:0;height:100vh;display:flex;align-items:center;' +
     'justify-content:center;font:15px/1.7 system-ui,-apple-system,\'Microsoft YaHei\',sans-serif;' +
-    'color:#18181b;background:#f8fafc">' +
+    'color:#202124;background:#f8f9fa">' +
     '<div style="text-align:center">' +
     '<div style="width:24px;height:24px;margin:0 auto 14px;border-radius:50%;' +
-    'border:2px solid #d4d4d8;border-top-color:#0071e3;animation:sp .8s linear infinite"></div>' +
+    'border:2.5px solid #dadce0;border-top-color:#1a73e8;animation:sp .8s linear infinite"></div>' +
     '<div style="font-weight:600;margin-bottom:6px">正在准备预览…</div>' +
-    '<div style="color:#8b8f98;font-size:13px">Word 文件需先转换为 PDF，首次约 5–10 秒；' +
+    '<div style="color:#5f6368;font-size:13px">Word 文件需先转换为 PDF，首次约 5–10 秒；' +
     '同一份文件之后会直接打开。</div></div>' +
     '<style>@keyframes sp{to{transform:rotate(360deg)}}</style></body>';
   if(w){
@@ -5186,13 +5186,13 @@ function netFrame(){
       dx = a.x - b.x; dy = a.y - b.y;
       d2 = dx * dx + dy * dy;
       if(d2 > LINK2) continue;
-      ctx.strokeStyle = 'rgba(51,112,255,' + ((1 - Math.sqrt(d2) / LINK) * 0.42).toFixed(3) + ')';
+      ctx.strokeStyle = 'rgba(26,115,232,' + ((1 - Math.sqrt(d2) / LINK) * 0.34).toFixed(3) + ')';
       ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
     }
   }
   ctx.stroke();
   ctx.lineWidth = 0.9;
-  ctx.strokeStyle = 'rgba(51,112,255,.62)';
+  ctx.strokeStyle = 'rgba(26,115,232,.52)';
   ctx.beginPath();
   for(i = 0; i < pts.length; i++){
     a = pts[i];
@@ -5213,7 +5213,7 @@ function netFrame(){
     a = pts[i];
     dx = a.x - NET.mx; dy = a.y - NET.my;
     var near = (dx * dx + dy * dy) < MOUSE2;
-    ctx.fillStyle = 'rgba(51,112,255,' + (near ? 0.8 : 0.5) + ')';
+    ctx.fillStyle = 'rgba(26,115,232,' + (near ? 0.78 : 0.46) + ')';
     ctx.beginPath(); ctx.arc(a.x, a.y, a.r + (near ? 0.6 : 0), 0, Math.PI * 2); ctx.fill();
   }
   if(!NET_REDUCED && NET.on) NET.raf = requestAnimationFrame(netFrame);
@@ -9162,8 +9162,8 @@ function chartNiceMax(v){
   var step = n <= 1 ? 1 : (n <= 2 ? 2 : (n <= 5 ? 5 : 10));
   return step * p;
 }
-var CHART_COLORS = ['#0071e3','#0ea5e9','#10b981','#f59e0b',
-                    '#0b6bb3','#f43f5e','#64748b','#14b8a6'];
+var CHART_COLORS = ['#1a73e8','#188038','#e37400','#8430ce',
+                    '#12b5cb','#d93025','#5f6368','#4285f4'];
 
 function parseMermaidPie(code){
   var title = '', rows = [];
