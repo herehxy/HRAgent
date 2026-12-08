@@ -3464,7 +3464,7 @@ async function setPipeOverdue(){
 function dictItemsRow(key, label, items){
   var list = items || [];
   var ph = {
-    units: '输入后按回车添加，例如：综合楼 302',
+    units: '输入后按回车添加，例如：稀贵金属所、材料研究所',
     rooms: '输入后按回车添加，例如：创新大楼 1519 会议室',
     slots: '输入后按回车添加，例如：上午 9:00-12:00',
     modes: '输入后按回车添加，例如：现场面试',
@@ -5828,7 +5828,7 @@ function varField(key, desc){
     return '<input id="mv_联系人" list="dl_联系人" data-var="联系人" ' +
       'placeholder="点选或直接输入姓名">' +
       '<datalist id="dl_联系人">' + opts + '</datalist>' +
-      '<div class="hint" style="margin-top:3px">选好后自动带出电话；字典在「系统配置 → 面试字典」维护</div>';
+      '<div class="hint" style="margin-top:3px">选好后自动带出电话；字典在「设置 → 业务字典」维护</div>';
   }
   if(key === '联系电话'){
     return '<input id="mv_联系电话" readonly placeholder="选联系人后自动带出">';
@@ -6022,7 +6022,7 @@ function renderMail(){
             ':' + esc(String(M_SMTP.port || '')) + '　' + (M_SMTP.ssl ? 'SSL' : 'STARTTLS') + '</span>' +
             '　<button class="btn" onclick="checkSmtp()">检查发信配置</button>' +
             ' <span class="hint" id="smtpMsg"></span></div>'
-          : '<div class="miss">未配置发信账号 —— 去「系统配置 → 邮箱接入」配好才能发</div>') +
+          : '<div class="miss">未配置发信账号 —— 去「设置 → 邮件与模板」配好才能发</div>') +
       '</div>' +
 
       '<div class="sec"><h3>第一步 · 选人、选模板</h3>' +

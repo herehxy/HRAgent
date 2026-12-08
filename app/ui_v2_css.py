@@ -5401,5 +5401,168 @@ input:not([type=checkbox]):not([type=radio]):focus,select:focus,textarea:focus{
 .toast.warn{background:var(--warn)}
 .toast.danger{background:var(--bad)}
 .loadbar::before{background:var(--accent)}
+
+/* ============================================================
+   28.8 全页面布局、对齐与控件一致性深度优化
+   针对 8 个主视图与设置弹窗的逐页 Review 结果集中修复：
+   - 全局原生 <select> 统一自定义 Material 3 箭头与垂直居中
+   - 统一各页面按钮圆角/高度节奏（标准控件 8px，导航/页签/搜索/标签 999px）
+   - 修复智能助手留白与孤字、人才库「更多筛选」裁切与溢出、日程网格铺满、
+     写邮件工具栏与日期框、岗位/归档空态居中与分栏线、设置字典输入框高度
+   ============================================================ */
+
+/* 1. 全局 <select> 统一高度与内边距（保持原生单箭头，避免双箭头） */
+select,
+.sel,
+.vsel,
+.stagesel,
+.cfgsec select,
+.mrow select,
+#archBar select{
+  padding:0 10px;
+  line-height:normal;
+  vertical-align:middle;
+}
+
+/* 2. 智能助手：欢迎区垂直居中、消除孤字、对齐输入框与按钮语言 */
+#chatView .chatlog:has(.chatwelcome){
+  display:flex;flex-direction:column;justify-content:center;
+}
+#chatView .chatlog:has(.chatwelcome) .chatwelcome{
+  width:100%;max-width:780px;margin:0 auto;padding:0 0 4vh;
+}
+#chatView .chatwelcome p{
+  max-width:720px;text-wrap:pretty;margin-bottom:24px;
+}
+#chatView .cw-config{margin-top:14px}
+#chatView .cw-config .btn{
+  height:30px;padding:0 14px;border-radius:var(--r-pill);
+  font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-3);
+}
+#chatView .cw-config .btn:hover{color:var(--ink);background:var(--surface-2)}
+#chatView .ci-row textarea{padding-left:6px}
+.chatconv-empty{padding:48px 16px}
+
+/* 3. 人才库顶栏统一控件高度/形状 + 层级置顶 + 「更多筛选」浮层防裁切与防溢出 */
+.top{position:relative;z-index:35}
+.top .btn,.top .sel,.top .msel > .msbtn{
+  height:36px;border-radius:var(--r-s);
+}
+.top .btn.primary{height:36px;padding:0 18px;border-radius:var(--r-s)}
+#morePanel{
+  right:0;left:auto;top:calc(100% + 6px);z-index:50;
+  width:404px;max-width:calc(100vw - 110px);
+  padding:16px 18px 14px;
+  gap:10px 12px;
+}
+#morePanel.on{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  align-items:center;
+}
+#morePanel .sel,#morePanel .msel,#morePanel .msel > .msbtn{
+  width:100%;min-width:0;max-width:none;height:36px;border-radius:var(--r-s);
+}
+#morePanel .dateRange{
+  grid-column:1 / -1;height:36px;gap:8px;
+}
+#morePanel .dateRange input{
+  flex:1;width:auto;min-width:0;height:36px;border-radius:var(--r-s);padding:0 10px;
+}
+#morePanel .clearRow{
+  grid-column:1 / -1;margin-top:4px;padding-top:10px;
+}
+.pager select{height:28px;padding:0 8px;border-radius:6px}
+
+/* 4. 日程安排：统一工具栏按钮形状 + 7 列月视图自适应填满视口高度 */
+.sched-head{padding:2px 0 16px}
+.sched-title{margin-bottom:4px}
+.sched-tools{gap:6px}
+.sched-tools .btn{
+  height:32px;padding:0 12px;border-radius:var(--r-s);
+  font-size:calc(12.5px * var(--ui-fs, 1));
+}
+.sched-tools .seg{border-radius:var(--r-s);padding:2px}
+.sched-tools .seg button{height:26px;border-radius:6px}
+.sched-month{
+  display:grid;
+  grid-template-columns:repeat(7,minmax(0,1fr));
+  grid-template-rows:auto repeat(5,minmax(120px,1fr));
+  flex:1 1 auto;min-height:0;
+}
+.sched-cell{min-height:0}
+
+/* 5. 写邮件：统一表单宽、单行现代富文本工具栏（.bar / .mtool）、拉伸右侧编辑区 */
+.mform .hint,.medit .hint{max-width:none;text-wrap:pretty}
+.mrow > div{flex:1;min-width:0}
+.mrow input[type="date"],#mv_面试时间{
+  display:block;flex:1;width:100%!important;max-width:none;min-width:0;height:36px;padding:0 10px;
+}
+.mrow input,.mrow select,.mrow > div > input,.mrow > div > select{height:36px}
+.mtool,.medit .bar,.dlg .bar{
+  display:flex!important;align-items:center;gap:2px!important;
+  flex-wrap:nowrap!important;overflow-x:auto;
+  padding:4px 6px;margin-bottom:8px!important;
+  background:var(--surface-2);border:1px solid var(--line-soft);border-radius:10px;
+  scrollbar-width:none;
+}
+.mtool::-webkit-scrollbar,.medit .bar::-webkit-scrollbar,.dlg .bar::-webkit-scrollbar{display:none}
+.mtool button,.medit .bar button,.dlg .bar button{
+  flex:none;white-space:nowrap;height:28px;min-width:28px;padding:0 8px;
+  border:1px solid transparent;border-radius:6px;
+  background:transparent;color:var(--ink-2);
+  font-size:calc(12px * var(--ui-fs, 1));font-weight:500;box-shadow:none;
+}
+.mtool button:hover,.medit .bar button:hover,.dlg .bar button:hover{
+  background:var(--surface);border-color:var(--line);color:var(--ink);
+}
+.mtool .btn-primary,.medit .bar .btn-primary,.dlg .bar .btn-primary{
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
+  box-shadow:none;font-weight:500;
+}
+.mtool .btn-primary:hover,.medit .bar .btn-primary:hover,.dlg .bar .btn-primary:hover{
+  background:var(--accent-hi);border-color:var(--line-hover);color:var(--accent-ink);
+  box-shadow:none;
+}
+.medit{display:flex;flex-direction:column;min-height:0}
+.medit .richeditor,.medit #mBody{flex:1;min-height:320px}
+
+/* 6. 招聘进度：空态居中比例更均衡 */
+.rp-empty{
+  max-width:560px;margin:16vh auto 0;padding:44px 32px;
+  border-radius:16px;border:1px dashed var(--line-2);background:var(--surface);
+}
+.rp-empty h3{margin-bottom:8px}
+.rp-empty p{margin-bottom:20px;color:var(--ink-3)}
+
+/* 7. 岗位管理与归档：清晰分栏线、空态居中、统一工具栏控件形状 */
+#jobDetail > .hint:only-child,
+#archDetail > .hint:only-child{
+  display:flex;align-items:center;justify-content:center;
+  min-height:calc(100% - 24px);padding:48px 24px;
+  font-size:calc(14px * var(--ui-fs, 1));color:var(--ink-3);
+}
+#orgView .orgleft .empty{padding:48px 16px}
+#archView #archList{border-right:1px solid var(--line);background:var(--surface)}
+#archBar{
+  gap:8px;padding:8px 20px;border-bottom:1px solid var(--line);background:var(--surface);
+}
+#archBar .btn{height:34px;border-radius:var(--r-s)}
+#archBar select{height:34px;border-radius:var(--r-s);min-width:96px}
+
+/* 8. 设置弹窗：修复业务字典输入框（input.dict-add）压扁、统一直线分隔、优化内联字段宽度 */
+.settingsbody{padding:26px 32px 32px}
+.dict-row{border-top:1px solid var(--line-soft);padding:14px 0}
+input.dict-add,.dictrow .dict-add,.cfgsec .dictrow input.dict-add{
+  flex:0 0 36px!important;
+  width:100%;height:36px!important;min-height:36px!important;padding:0 12px;
+  border:1px solid var(--line);border-radius:var(--r-s);
+  background:var(--surface);color:var(--ink);
+  font-size:calc(13px * var(--ui-fs, 1));box-sizing:border-box;
+}
+input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-shadow:var(--ring)}
+.cfgsec .btn.sm{height:30px;padding:0 12px;border-radius:var(--r-s)}
+.cfgsec .cval input[type="number"].ced{flex:0 0 110px;max-width:110px}
+.cfgsec .cval select.ced{flex:0 1 220px;max-width:260px}
 """
 

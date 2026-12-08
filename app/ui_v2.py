@@ -134,7 +134,7 @@ _PAGE = r"""<!DOCTYPE html>
        原来这里有个「关键词 / 按技能 / 语义」下拉，还有一个「具备其一/全部具备」下拉 —
        三个控件在管同一件事，业务方 2026-10-21 明确要求换成一个搜索按钮。
        关键词本身就能命中姓名/院校/专业/技能，够用。 -->
-  <button class="btn primary" onclick="doSearch()" style="height:38px;padding:0 20px">搜索</button>
+  <button class="btn primary" onclick="doSearch()">搜索</button>
   <!-- 学历/四六级用**勾选式下拉**（业务方 2026-10-21：原生 multiple 太丑，要"都是下拉框"）。
        外观与旁边的单选框一致，点开是带复选框的浮层，仍支持多选。 -->
   <div class="msel" id="msEdu">
@@ -481,7 +481,7 @@ _BRAND_ICON_CACHE: dict[tuple, str] = {}
 _BRAND_ICON_FALLBACK = (
     "data:image/svg+xml;charset=utf-8,"
     "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'%3E"
-    "%3Crect width='96' height='96' rx='24' fill='%231a73e8'/%3E"
+    "%3Crect width='96' height='96' rx='22' fill='%23005bdf'/%3E"
     "%3Cpath d='M26 70V26h10v17h24V26h10v44H60V53H36v17z' fill='%23fff'/%3E"
     "%3C/svg%3E"
 )
