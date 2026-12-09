@@ -2710,19 +2710,7 @@ function fullDetail(d){
         : '<div class="hint">还没有发送过邮件</div>') +
     '</div>' +
 
-    /* 系统分析与技能属于**证据**，不是**结论**：整页只有档位是"用力"的地方，
-       这两块压小一号（`quiet`），否则每块都在喊，等于没人喊。 */
-    '<div class="sec quiet"><h3>系统分析</h3>' +
-      (ins.summary ? '<div class="sum">' + esc(ins.summary) + '</div>'
-                   : '<div class="hint">还没有分析结论</div>') +
-      ((ins.reasons || []).length ? '<div class="ev">依据：' + esc(ins.reasons.join('；')) + '</div>' : '') +
-      ((ins.risks || []).length ? '<div class="ev">风险：' + esc(ins.risks.join('；')) + '</div>' : '') +
-      /* 隐私剔除明细挪到这里：它解释的正是"模型凭什么判"，跟着分析结论走才对得上 */
-      sensLine +
-    '</div>' +
-
-    '<div class="sec quiet"><h3>技能</h3>' +
-      skillHtml + evHtml + '</div>' +
+    /* 系统分析与技能已移除：AI 结论、依据与风险统一在右侧 AI 检查器展示，避免详情页重复堆砌。 */
 
     /* ---- 原文与抽取质量：HR 核对字段时必须能看到模型/规则读到的原始材料 ---- */
     '<div class="sec profile-wide"><h3>简历原文与抽取质量</h3>' +
