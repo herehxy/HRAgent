@@ -101,7 +101,7 @@ def _line_value(text: str, labels: tuple[str, ...], known_labels: set[str],
         for label in labels:
             m = re.match(r"^\s*" + re.escape(label) + r"\s*(?:[：:]\s*|\s+)", s)
             if m:
-                tail = re.split(r"\s{2,}|[，,；;]", s[m.end():], 1)[0].strip()
+                tail = re.split(r"\s{2,}|[，,；;]", s[m.end():], maxsplit=1)[0].strip()
                 if tail and tail not in _PHOTO_NOISE:
                     if (tail.endswith(("-", "至", "~", "—"))
                             and i + 1 < len(lines)):

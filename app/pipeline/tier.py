@@ -147,8 +147,8 @@ def _evidence_map(cand: dict) -> dict[str, str]:
 
 def resolve_requirements(jd: dict) -> tuple[list[str], list[str]]:
     """把 JD 里的必需/加分技能归一到本体名，避免"XRD"与"X射线衍射"被当成两回事。"""
-    must = jd.get("must", {})
-    pref = jd.get("preferred", {})
+    must = (jd or {}).get("must") or {}
+    pref = (jd or {}).get("preferred") or {}
     req = nz.resolve_query_terms(list(must.get("skills_required") or []))
     bonus = nz.resolve_query_terms(list(pref.get("skills") or []))
     return req, bonus
@@ -176,8 +176,8 @@ def grade(cand: dict, jd: dict, job_confirmed: bool = False) -> dict:
     """
     cand = cand or {}
     jd = jd or {}
-    must = jd.get("must", {})
-    pref = jd.get("preferred", {})
+    must = jd.get("must") or {}
+    pref = jd.get("preferred") or {}
 
     reasons: list[str] = []
     risks: list[str] = []

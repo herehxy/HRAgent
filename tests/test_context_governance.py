@@ -307,6 +307,7 @@ class AgentRunMetricsDbTest(unittest.TestCase):
                 self.assertEqual(metrics["tool_error_rate"], 33.3)
             finally:
                 conn.close()
+                db.close_pool(os.path.join(d, "metrics.db"))
 
 
 if __name__ == "__main__":

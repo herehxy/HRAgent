@@ -798,6 +798,23 @@ class _PooledConnection(sqlite3.Connection):
 _db_pool_local = threading.local()
 
 
+def close_pool(db_path: str | None = None) -> None:
+    """真正关闭当前线程连接池中的 SQLite 句柄（供测试清理或备份/替换库文件使用）。"""
+    pool = getattr(_db_pool_local, "by_key", None)
+    if not pool:
+        return
+    target = os.path.abspath(db_path) if db_path else None
+    for key in list(pool.keys()):
+        if target is not None and key[0] != target:
+            continue
+        conn = pool.pop(key, None)
+        if conn is not None:
+            try:
+                sqlite3.Connection.close(conn)
+            except Exception:                            # noqa: BLE001
+                pass
+
+
 def connect(db_path: str, *, check_same_thread: bool = True) -> sqlite3.Connection:
     """打开连接：自动建表、自动迁移 v0.1 数据、自动补列。
 

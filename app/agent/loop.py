@@ -809,7 +809,7 @@ def live_trace(session_id: str, operator: str) -> dict | None:
             "rounds": v.get("rounds"), "thinking": v.get("thinking") or "",
             "answer": v.get("answer") or "",
             "route": list(v.get("route") or []),
-            "progress": dict(v.get("progress") or {}),
+            "progress": dict(v["progress"]) if v.get("progress") else None,
             "trace": list(v.get("trace") or [])}
 
 

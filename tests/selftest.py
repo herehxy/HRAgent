@@ -68,7 +68,10 @@ from app.pipeline.extract import extract  # noqa: E402
 from app.pipeline.parse import SUPPORTED, parse_file, parse_file_ex  # noqa: E402
 from app.pipeline.tier import grade  # noqa: E402
 
-JD = json.load(open(os.path.join(BASE, "config", "jd.json"), encoding="utf-8"))
+_jd_path = os.path.join(BASE, "config", "jd.json")
+if not os.path.exists(_jd_path):
+    _jd_path = os.path.join(BASE, "config", "jd.example.json")
+JD = json.load(open(_jd_path, encoding="utf-8"))
 TIERS = json.load(open(os.path.join(BASE, "config", "tiers.json"), encoding="utf-8"))
 
 # v1.29：档位字母**从配置取**，判据里不再写死 "D"

@@ -11238,28 +11238,37 @@ function renderTraceRunning(question){
 }
 function startTracePoll(question, holder, passive){
   stopTracePoll();
-  CHAT_TRACE_TIMER = setInterval(async function(){
+  var timer = setInterval(async function(){
     if(!CHAT_CTRL && !passive) return;
     var t = await api('/api/agent/trace?session_id=' + encodeURIComponent(CHAT_CONV_ID));
+    /* 在途请求返回时若轮询已停止（本轮已结束或已切走），绝不再回写已完成的气泡 */
+    if(CHAT_TRACE_TIMER !== timer) return;
     if(t && !t.__err){
       if(!CHAT_CTRL){
         /* 页面刷新/切走后回来：SSE 已经不在了，但服务端留了半成品答案、
            思考和长任务进度，贴回当前气泡，至少能看到“做到哪一份了”。 */
-        if(t.progress && holder){
-          renderTaskProgress(holder, t.progress);
-          var _ps = holder.querySelector('.stream-status');
-          if(_ps){
-            _ps.textContent = (t.progress.tool_label || '正在处理') +
-              (t.progress.total ? (' · ' + Number(t.progress.done || 0) +
-                '/' + Number(t.progress.total)) : '') +
-              (t.progress.elapsed ? ' · ' + Number(t.progress.elapsed) + 's' : '');
+        var hasProg = t.progress && typeof t.progress === 'object' &&
+          (t.progress.tool_label || t.progress.message || t.progress.total ||
+           (t.progress.items && t.progress.items.length));
+        if(t.status === 'running' && holder){
+          if(hasProg){
+            renderTaskProgress(holder, t.progress);
+            var _ps = holder.querySelector('.stream-status');
+            if(_ps){
+              _ps.textContent = (t.progress.tool_label || '正在处理') +
+                (t.progress.total ? (' · ' + Number(t.progress.done || 0) +
+                  '/' + Number(t.progress.total)) : '') +
+                (t.progress.elapsed ? ' · ' + Number(t.progress.elapsed) + 's' : '');
+            }
+          } else {
+            renderTaskProgress(holder, null);
           }
+          if(t.answer){
+            var a = holder.querySelector('.stream-answer');
+            if(a) a.innerHTML = mdLite(t.answer);
+          }
+          if(t.thinking) renderThinkingLive(holder, t.thinking);
         }
-        if(t.answer && holder){
-          var a = holder.querySelector('.stream-answer');
-          if(a) a.innerHTML = mdLite(t.answer);
-        }
-        if(t.thinking) renderThinkingLive(holder, t.thinking);
         if(t.status && t.status !== 'running') stopTracePoll();
       } else if(t.thinking && !CHAT_STREAMING){
         renderThinkingLive(holder, t.thinking);
@@ -11267,6 +11276,7 @@ function startTracePoll(question, holder, passive){
       if(t.trace && t.trace.length) renderTraceLive(t, question);
     }
   }, 700);
+  CHAT_TRACE_TIMER = timer;
 }
 function stopTracePoll(){
   if(CHAT_TRACE_TIMER){ clearInterval(CHAT_TRACE_TIMER); CHAT_TRACE_TIMER = null; }
@@ -11942,7 +11952,7 @@ function editUserMessage(btn){
   node.querySelector('[data-edit-cancel]').addEventListener('click', cancel);
   node.querySelector('[data-edit-save]').addEventListener('click', save);
 }
-async function askAgentNonStream(q, holder, gen, resumeFlag, extraCtx){
+async function askAgentNonStream(q, holder, gen, resumeFlag, extraCtx, attachments){
   if(gen == null) gen = ++CHAT_GEN;
   if(gen !== CHAT_GEN) return;
   var convId = CHAT_CONV_ID;
@@ -11956,7 +11966,7 @@ async function askAgentNonStream(q, holder, gen, resumeFlag, extraCtx){
     headers:{'Content-Type':'application/json'},
     body: JSON.stringify({message: q, history: CHAT, session_id: convId,
                           resume: !!resumeFlag, extra_context: extraCtx || '',
-                          attachments: (opts && opts.attachments) || []}),
+                          attachments: Array.isArray(attachments) ? attachments : []}),
     signal: ctrl.signal});
   if(CHAT_CTRL === ctrl){
     CHAT_CTRL = null;
@@ -12450,7 +12460,9 @@ function _taskpClass(st){
 function renderTaskProgress(holder, p){
   if(!holder) return;
   var el = holder.querySelector('.taskprog');
-  if(!p){
+  var hasContent = p && typeof p === 'object' &&
+    (p.tool_label || p.message || p.total || (p.items && p.items.length));
+  if(!hasContent){
     if(el) el.remove();
     return;
   }
@@ -12740,7 +12752,7 @@ async function askAgent(override){
       renderTrace(null);
       return;
     }
-    await askAgentNonStream(sendQ, live, gen, resumeFlag, extraCtx);
+    await askAgentNonStream(sendQ, live, gen, resumeFlag, extraCtx, turnAttTokens);
   }
 }
 function renderDraftCards(holder, drafts){
