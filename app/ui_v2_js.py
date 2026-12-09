@@ -3721,20 +3721,27 @@ function progressModal(taskId, opts){
   if(!taskId){ resultModal({title: o.title || '处理中', body: o.body || '', kind: 'info'}); return; }
   if(__progTimer){ clearInterval(__progTimer); __progTimer = null; }
   openProgDlg(o.title || '处理中…',
-    '<div>' +
-      '<div style="font-size:calc(14px * var(--ui-fs, 1));color:var(--ink-2);margin-bottom:4px">' +
-        esc(o.desc || '正在处理，请稍候') + '</div>' +
+    '<div class="prog-box">' +
+      '<div class="prog-head">' +
+        '<span class="prog-desc">' + esc(o.desc || '正在处理，请稍候') + '</span>' +
+        '<span class="prog-pct num" id="progPct">0%</span>' +
+      '</div>' +
       '<div class="progtrack"><div class="progfill" id="progFill" style="width:0%"></div></div>' +
-      '<div class="progmeta" id="progMeta">准备中…</div>' +
+      '<div class="prog-status">' +
+        '<span class="progmeta" id="progMeta">准备中…</span>' +
+        '<span class="prog-count num" id="progCount"></span>' +
+      '</div>' +
       (o.stoppable
-        ? '<div class="bar" style="margin-top:14px;justify-content:flex-end">' +
-          '<button class="btn" id="progStopBtn" onclick="progressStop(\'' + esc(taskId) + '\')" ' +
-          'title="读完正在处理的这一份就停下；已处理的全部保留，下次从停下的地方继续">' +
-          '停止（读完当前文件后停下）</button></div>'
+        ? '<div class="prog-foot">' +
+            '<span class="hint">读完当前文件后停下，已处理内容会保留</span>' +
+            '<button type="button" class="btn danger" id="progStopBtn" onclick="progressStop(\'' + esc(taskId) + '\')">停止任务</button>' +
+          '</div>'
         : '') +
     '</div>');
   var fill = document.getElementById('progFill');
   var meta = document.getElementById('progMeta');
+  var pctEl = document.getElementById('progPct');
+  var cntEl = document.getElementById('progCount');
   var stopped = false;
   var _lostRetries = 0;
   var tick = async function(){
@@ -3768,15 +3775,14 @@ function progressModal(taskId, opts){
       return;
     }
     _lostRetries = 0;
-    var pct = r.percent || 0;
+    var pct = Math.max(0, Math.min(100, Math.round(r.percent || 0)));
     if(fill) fill.style.width = pct + '%';
-    var line = r.total ? ('已完成 ' + (r.done || 0) + ' / ' + r.total +
-                          (r.failed ? '，失败 ' + r.failed : '')) : '';
+    if(pctEl) pctEl.textContent = pct + '%';
+    var line = r.total ? ((r.done || 0) + ' / ' + r.total +
+                          (r.failed ? '（失败 ' + r.failed + '）' : '')) : '';
+    if(cntEl) cntEl.textContent = line;
     if(meta){
-      meta.textContent = (r.status === 'done')
-        ? (r.message || line)
-        : (r.message ? (line ? (line + ' · ' + r.message) : r.message)
-                     : (line || '正在统计数量…'));
+      meta.textContent = r.message || (r.status === 'done' ? '处理完成' : '正在统计数量…');
     }
     if(r.status === 'done' || r.status === 'error'){
       stopped = true;
@@ -3814,7 +3820,7 @@ async function progressStop(taskId){
     toast(r.__err || r.message || '该任务不支持停止', 'warn');
     return;
   }
-  if(sb){ sb.disabled = true; sb.textContent = '已请求停止（读完当前文件后停下）'; }
+  if(sb){ sb.disabled = true; sb.textContent = '正在停止…'; }
   toast(r.message || '已请求停止');
 }
 function setIngestBusy(on, source){
@@ -13937,7 +13943,7 @@ function openEditorDlg(){
   ensureDlgClose();
 }
 const EDITOR_TOOLBAR = (id) => `
-  <div class="bar" style="margin-bottom:6px;flex-wrap:wrap;gap:4px 6px">
+  <div class="bar editor-bar" style="margin-bottom:6px;flex-wrap:wrap;gap:4px 6px">
     <button onclick="editorCmd('bold','${id}')" title="加粗（Ctrl+B）"><b>B</b></button>
     <button onclick="editorCmd('italic','${id}')" title="斜体"><i>I</i></button>
     <button onclick="editorCmd('underline','${id}')" title="下划线"><u>U</u></button>

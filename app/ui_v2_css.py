@@ -5499,28 +5499,28 @@ select,
   display:block;flex:1;width:100%!important;max-width:none;min-width:0;height:36px;padding:0 10px;
 }
 .mrow input,.mrow select,.mrow > div > input,.mrow > div > select{height:36px}
-.mtool,.medit .bar,.dlg .bar{
+.mtool,.medit .bar,.dlg .editor-bar{
   display:flex!important;align-items:center;gap:2px!important;
   flex-wrap:nowrap!important;overflow-x:auto;
   padding:4px 6px;margin-bottom:8px!important;
   background:var(--surface-2);border:1px solid var(--line-soft);border-radius:10px;
   scrollbar-width:none;
 }
-.mtool::-webkit-scrollbar,.medit .bar::-webkit-scrollbar,.dlg .bar::-webkit-scrollbar{display:none}
-.mtool button,.medit .bar button,.dlg .bar button{
+.mtool::-webkit-scrollbar,.medit .bar::-webkit-scrollbar,.dlg .editor-bar::-webkit-scrollbar{display:none}
+.mtool button,.medit .bar button,.dlg .editor-bar button{
   flex:none;white-space:nowrap;height:28px;min-width:28px;padding:0 8px;
   border:1px solid transparent;border-radius:6px;
   background:transparent;color:var(--ink-2);
   font-size:calc(12px * var(--ui-fs, 1));font-weight:500;box-shadow:none;
 }
-.mtool button:hover,.medit .bar button:hover,.dlg .bar button:hover{
+.mtool button:hover,.medit .bar button:hover,.dlg .editor-bar button:hover{
   background:var(--surface);border-color:var(--line);color:var(--ink);
 }
-.mtool .btn-primary,.medit .bar .btn-primary,.dlg .bar .btn-primary{
+.mtool .btn-primary,.medit .bar .btn-primary,.dlg .editor-bar .btn-primary{
   background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
   box-shadow:none;font-weight:500;
 }
-.mtool .btn-primary:hover,.medit .bar .btn-primary:hover,.dlg .bar .btn-primary:hover{
+.mtool .btn-primary:hover,.medit .bar .btn-primary:hover,.dlg .editor-bar .btn-primary:hover{
   background:var(--accent-hi);border-color:var(--line-hover);color:var(--accent-ink);
   box-shadow:none;
 }
@@ -6046,5 +6046,28 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
 @media (prefers-color-scheme: dark){
   :root:not([data-theme="light"]) .cet-badge{color:#072711}
 }
+
+/* 任务进度弹窗（Google Material 3 清晰层次） */
+.prog-box{display:flex;flex-direction:column;gap:12px;margin-top:4px}
+.prog-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.prog-desc{font-size:calc(13.5px * var(--ui-fs, 1));color:var(--ink-2)}
+.prog-pct{
+  flex:none;padding:2px 9px;border-radius:var(--r-pill);
+  background:var(--accent-soft);color:var(--accent-ink);
+  font-size:calc(12.5px * var(--ui-fs, 1));font-weight:600;
+}
+.prog-box .progtrack{height:8px;margin:0;border-radius:var(--r-pill);background:var(--surface-2)}
+.prog-status{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:10px 14px;border:1px solid var(--line-soft);border-radius:10px;
+  background:var(--ground);
+}
+.prog-status .progmeta{min-width:0;color:var(--ink);font-size:calc(13px * var(--ui-fs, 1))}
+.prog-count{flex:none;font-size:calc(12.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink-2)}
+.prog-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin-top:4px;padding-top:12px;border-top:1px solid var(--line-soft);
+}
+.prog-foot .btn{flex:none;height:34px;padding:0 16px;border-radius:var(--r-s)}
 """
 
