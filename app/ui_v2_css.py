@@ -5784,5 +5784,134 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
   background:var(--surface);color:var(--ink);font-size:calc(13px * var(--ui-fs, 1));
 }
 .dict-meet-bar .btn{height:36px!important;padding:0 16px!important;flex:none}
+
+/* ============================================================
+   28.10 人才库顶栏层级 + 候选人详情页与右侧 AI 检查器深度优化
+   ============================================================ */
+
+/* --- 1. 人才库三层顶栏建立清晰视觉层级（白底检索 → 浅灰动作条 → 下划线页签） --- */
+.top{height:52px;min-height:52px;background:var(--surface);border-bottom:1px solid var(--line-soft)}
+.top2{
+  min-height:42px;padding:5px 20px;gap:6px;
+  background:var(--ground);border-bottom:1px solid var(--line-soft);
+}
+.top2 .btn-lg,.top2 .btn{height:30px;padding:0 11px;font-size:calc(12.5px * var(--ui-fs, 1))}
+.tabbar{
+  min-height:38px;padding:0 20px;
+  background:var(--surface);border-bottom:1px solid var(--line);
+}
+.tabs{gap:4px;align-items:stretch}
+.tabs button{
+  height:38px;padding:0 12px;border:0;border-bottom:2px solid transparent;border-radius:0;
+  background:transparent;color:var(--ink-3);font-size:calc(13px * var(--ui-fs, 1));font-weight:500;
+}
+.tabs button:hover{background:transparent;color:var(--ink)}
+.tabs button.on{
+  background:transparent;border-color:transparent;border-bottom-color:var(--accent);
+  color:var(--accent);font-weight:600;
+}
+
+/* 左侧名单底部分页器收紧，释放更多候选人可视高度 */
+.pager{
+  padding:8px 12px;gap:6px;
+  background:var(--ground);border-top:1px solid var(--line);
+}
+.pager .btn{height:26px;padding:0 9px;border-radius:6px}
+
+/* --- 2. 候选人详情页：Hero 卡片 + 阶段进度条 + 下划线子页签 + 教育/项目卡片 --- */
+.cockpit-on{
+  grid-template-columns:minmax(0,1fr) 296px;
+  gap:24px;
+}
+.cockpit-on > .cockpit-main > .detail-toolbar{
+  padding:10px 0;
+  background:var(--glass);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line-soft);
+}
+.dhead.profile-head{
+  margin-top:14px;padding:18px 20px;
+  background:var(--surface);border:1px solid var(--line);border-radius:14px;
+  box-shadow:var(--shadow-card);
+}
+.dhead .dhead-act{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dhead .dhead-act .btn{height:30px;padding:0 11px;font-size:calc(12.5px * var(--ui-fs, 1));border-radius:var(--r-s)}
+.dmeta .edv{
+  border-radius:var(--r-pill);background:var(--surface-2);border:1px solid var(--line-soft);
+  padding:2px 10px;font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-2);
+  max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  transition:border-color .14s var(--ease),background-color .14s var(--ease);
+}
+.dmeta .edv:hover{border-color:var(--line-hover);background:var(--surface)}
+
+.hireprog{
+  margin-top:14px;padding:12px 16px;
+  background:var(--ground);border:1px solid var(--line-soft);border-radius:12px;
+}
+.cockpit-tabs{
+  display:flex;align-items:center;gap:8px;
+  margin:16px 0 6px;padding:0;
+  border-bottom:1px solid var(--line);
+}
+.cockpit-tab{
+  height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;border-radius:0;
+  background:transparent;color:var(--ink-3);
+  font-size:calc(13.5px * var(--ui-fs, 1));font-weight:500;cursor:pointer;
+  transition:color .14s var(--ease),border-color .14s var(--ease);
+}
+.cockpit-tab:hover{color:var(--ink)}
+.cockpit-tab.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+
+.edu-list{
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  padding:6px 14px;box-shadow:var(--shadow-card);
+}
+.proj-dir{
+  border-left:3px solid var(--accent);border-radius:10px;padding:10px 14px;
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
+}
+.proj-item{
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  padding:14px 16px;box-shadow:var(--shadow-card);
+  transition:border-color .14s var(--ease),box-shadow .14s var(--ease);
+}
+.proj-item:hover{border-color:var(--line-hover);box-shadow:var(--shadow-hover)}
+
+/* --- 3. 右侧 AI 检查器：浅灰 tonal 面板 + 独立白底卡片 + 修复风险提示文字裁切 --- */
+.cockpit-on > .cockpit-side{
+  height:calc(100vh - 134px);max-height:calc(100vh - 134px);
+  margin-right:-28px;padding:16px 18px 32px;
+  background:var(--ground);border-left:1px solid var(--line);
+}
+.cockpit-askai{
+  height:38px;padding:0 14px;margin-bottom:12px;
+  border-radius:10px;background:var(--accent-soft);border:1px solid var(--accent-line);
+  color:var(--accent-ink);font-weight:600;box-shadow:var(--shadow-card);
+}
+.cockpit-askai:hover{background:var(--accent-hi);border-color:var(--line-hover)}
+.cockpit-ai,.cockpit-similar{
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  padding:14px 16px;box-shadow:var(--shadow-card);
+}
+.cockpit-similar{margin-top:12px;padding-top:14px;border-top:1px solid var(--line)}
+.cockpit-side-h{border-bottom:1px solid var(--line-soft);padding-bottom:9px}
+.cockpit-next{border-bottom:1px solid var(--line-soft);padding:9px 0}
+.cockpit-risk{
+  margin-top:12px;padding:10px 12px;
+  border:1px solid var(--warn-line);border-radius:10px;
+  background:var(--warn-soft);color:var(--warn-ink);
+  font-size:calc(12.5px * var(--ui-fs, 1));line-height:1.65;
+}
+/* 风险提示属于关键决策依据，禁止 -webkit-line-clamp 把最后一行从中间切开 */
+.cockpit-ai.has-more:not(.expanded) .cockpit-risk{
+  display:block!important;-webkit-line-clamp:unset!important;overflow:visible!important;
+}
+.cockpit-ai-actions{border-top:1px solid var(--line-soft);margin-top:12px;padding-top:10px}
+.cockpit-ai-actions .btn{border-radius:var(--r-s)}
+.sim-item{padding:8px 10px;border-radius:8px;margin-bottom:2px}
+.sim-item:hover{background:var(--ground);border-color:var(--line-soft)}
+.sim-score{
+  right:10px;top:8px;padding:1px 7px;border-radius:var(--r-pill);
+  background:var(--accent-soft);color:var(--accent-ink);font-weight:600;
+}
 """
 
