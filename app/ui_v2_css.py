@@ -6098,5 +6098,81 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
 }
 .cloud-att-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .cloud-att-acts a.btn{text-decoration:none;display:inline-flex;align-items:center}
+
+/* ============================================================
+   28.12 今日概览仪表盘与智能助手对话体验精细优化
+   ============================================================ */
+
+/* --- 1. 智能助手：用户气泡紧凑化 + 悬浮操作浮出气泡外 + 右侧上下文卡片化 --- */
+.chatconv-item{
+  border-radius:12px!important;
+  padding:9px 30px 9px 12px!important;
+  margin-bottom:3px;
+}
+#chatView .chatlog .msg.user{
+  position:relative;
+  display:block;width:fit-content;max-width:min(620px, 82%);
+  margin-left:auto;margin-right:max(0px, calc((100% - 780px) / 2));
+  margin-bottom:28px;
+  padding:10px 16px;
+  border-radius:18px 18px 6px 18px;
+  background:var(--accent-soft);color:var(--ink);
+  font-size:calc(15px * var(--ui-fs, 1));line-height:1.6;
+}
+/* 「编辑重发」浮出蓝色气泡外下方，悬停时才出现，绝不撑高气泡 */
+#chatView .msg.user .msg-actions{
+  position:absolute;right:0;top:calc(100% + 2px);
+  margin:0;padding:0;border:0;
+  opacity:0;pointer-events:none;
+  transition:opacity .14s var(--ease);
+}
+#chatView .msg.user:hover .msg-actions,
+#chatView .msg.user:focus-within .msg-actions{
+  opacity:1;pointer-events:auto;
+}
+/* 助手消息操作栏默认隐藏，悬停或最后一条时轻柔显示 */
+#chatView .msg.assistant .msg-actions{opacity:0;transition:opacity .14s var(--ease)}
+#chatView .msg.assistant:last-child .msg-actions{opacity:.6}
+#chatView .msg.assistant:hover .msg-actions,
+#chatView .msg.assistant:focus-within .msg-actions{opacity:1}
+
+/* 右侧上下文/产出/调用轨迹面板卡片化 */
+#chatView .chatside{
+  background:var(--ground);border-left:1px solid var(--line);
+  padding:14px 16px 24px;
+}
+#chatView .chatside .sec{
+  margin:0 0 12px;padding:14px 16px;
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow-card);
+}
+#chatView .chatside .sec > h3{
+  margin:0 0 10px;padding:0 0 8px;border-bottom:1px solid var(--line-soft);
+  font-size:calc(12.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink-3);
+}
+#chatView .chatfoot{padding:6px 16px 10px;color:var(--ink-4);font-size:calc(11.5px * var(--ui-fs, 1))}
+
+/* --- 2. 今日概览：提案列表轻量化 + 待办行悬停反馈 + 岗位条形图轨道 --- */
+.ov-props-list{
+  background:var(--ground);border:1px solid var(--line-soft);border-radius:10px;
+  padding:4px 12px;max-height:256px;
+}
+.ov-props .prow{border-bottom:1px solid var(--line-soft);padding:9px 0}
+.ov-props .prow:last-child{border-bottom:0}
+.ov-props .prow .btn.primary{
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
+  box-shadow:none;font-weight:600;
+}
+.ov-props .prow .btn.primary:hover{background:var(--accent-hi);color:var(--accent-ink)}
+.ov-todos .todo{
+  border-radius:10px;padding:11px 12px;margin:0;
+  border-bottom:1px solid var(--line-soft);
+  transition:background-color .14s var(--ease);
+}
+.ov-todos .todo:last-child{border-bottom:0}
+.ov-todos .todo:hover{background:var(--ground)}
+.ov-jobs .bar,.ov-jobs .jbar,.ov-jobs .job-bar{
+  background:var(--surface-2);border-radius:999px;overflow:hidden;
+}
 """
 
