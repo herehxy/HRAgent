@@ -6105,9 +6105,8 @@ function renderMail(){
 
   var smtpBadge = M_SMTP.user
     ? '<div class="mail-smtp-ok"><i class="dot"></i><span>' + esc(M_SMTP.user) + '</span>' +
-        '<button type="button" class="btn sm" onclick="checkSmtp()">测试</button>' +
-        '<button type="button" class="btn sm ghost" onclick="openSettings(\'mail\')">配置</button>' +
-        '<span class="hint" id="smtpMsg"></span></div>'
+        '<button type="button" class="btn sm" id="btnMailSmtpTest" onclick="checkSmtp()">测试</button>' +
+        '<button type="button" class="btn sm ghost" onclick="openSettings(\'mail\')">配置</button></div>'
     : '<div class="mail-smtp-warn"><span>未配置发信账号</span>' +
         '<button type="button" class="btn sm" onclick="openSettings(\'mail\')">立即配置 →</button></div>';
 
@@ -14375,13 +14374,27 @@ function tplInsertTable(){
 }
 /* ---------- 发送 ---------- */
 async function checkSmtp(){
-  var m = document.getElementById('smtpMsg');
-  if(m) m.textContent = '检查中…';
-  var r = await api('/api/mail/test-smtp', {method:'POST',
-    headers:{'Content-Type':'application/json'}, body: '{}'});
-  var ok = !!(r && r.ok && !r.__err);
-  if(m) m.textContent = ok ? ('✓ ' + (r.note || r.message || '发信配置可用'))
-                           : ('✗ ' + (r.error || r.__err || '检查失败'));
+  var btn = document.getElementById('btnMailSmtpTest');
+  if(btn){ btn.disabled = true; btn.textContent = '测试中…'; }
+  try{
+    var r = await api('/api/mail/test-smtp', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: '{}'});
+    var ok = !!(r && r.ok && !r.__err);
+    var msg = ok ? (r.note || r.message || '发信配置可用，未发送任何邮件。')
+                 : (r.error || r.__err || '发信配置不可用，请检查服务器、端口或授权码。');
+    toast(ok ? '✓ 发信配置测试通过' : '✗ 发信配置测试失败', ok ? 'ok' : 'danger');
+    await askConfirm({
+      title: ok ? '发信配置测试通过' : '发信配置测试失败',
+      body: msg,
+      okText: '知道了',
+      cancelText: '打开邮件配置',
+      danger: !ok
+    }).then(function(confirmed){
+      if(!confirmed) openSettings('mail');
+    });
+  } finally {
+    if(btn){ btn.disabled = false; btn.textContent = '测试'; }
+  }
 }
 async function sendMail(){
   if(M_SENDING){ toast('邮件正在发送，请勿重复提交', 'warn'); return; }
