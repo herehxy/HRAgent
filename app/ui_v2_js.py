@@ -2768,6 +2768,8 @@ function _cockpitTabFor(el){
   if(cls.indexOf('srcbar') >= 0 || t.indexOf('其他附件') >= 0) return 'resume';
   /* 操作记录并入「简历」页，放在该页最末（DOM 里它本来就在最后）。 */
   if(t.indexOf('操作记录') >= 0) return 'resume';
+  /* 系统分析与技能属于证据明细（含脱敏记录与原文摘录），归入「简历」页，保持「概览」聚焦核心履历。 */
+  if(t.indexOf('系统分析') >= 0 || t.trim() === '技能') return 'resume';
   if(cls.indexOf('ivsec') >= 0 || cls.indexOf('tier-sec') >= 0 ||
      t.indexOf('面试与录用') >= 0 || t.indexOf('备注') >= 0 ||
      t.indexOf('更多操作') >= 0 || t.indexOf('邮件发送记录') >= 0 ||
