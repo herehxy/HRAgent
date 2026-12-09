@@ -81,6 +81,17 @@ document.addEventListener('focusout', function(ev){
   }
 }, true);
 
+document.addEventListener('change', function(ev){
+  var el = ev.target;
+  if(el && el.id === 'edCetLv'){
+    var passed = !!String(el.value || '').trim();
+    var row = el.closest('.cetrow');
+    if(row) row.classList.toggle('cet-pass', passed);
+    var b = document.getElementById('cetPassBadge');
+    if(b) b.hidden = !passed;
+  }
+});
+
 /* 全局禁止浏览器原生自动填充候选框（如 Chrome「管理地址…」）：
    仅处理非登录页、非密码/日期/复选框类输入，且保留本身就 readonly 的字段（如联系电话）。 */
 (function(){
@@ -2569,10 +2580,11 @@ function fullDetail(d){
        它是"资质"，和荣誉/论文/专利是同一类东西；放在姓名下面那排身份信息里显得突兀）。
        标题也跟着改成实情，不再只写三项。 */
     '<div class="sec honosec profile-wide"><h3>荣誉 / 论文 / 专利 / 英语四六级 / 证书</h3>' + honorHtml +
-      '<div class="ev cetrow"><b>英语四六级</b>：' +
+      '<div class="ev cetrow' + (d.cet_level ? ' cet-pass' : '') + '"><b>英语四六级</b>：' +
         edSel('edCetLv', [['', '未识别'], ['六级', '六级'], ['四级', '四级'],
                           ['专业八级', '专业八级'], ['专业四级', '专业四级'],
                           ['考研英语', '考研英语']], d.cet_level, 92) +
+        '<span class="cet-badge" id="cetPassBadge"' + (d.cet_level ? '' : ' hidden') + '>✓ 已通过</span>' +
       '</div>' +
       certHtml +
     '</div>' +

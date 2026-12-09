@@ -6026,5 +6026,25 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
   background:transparent;color:var(--ink-3);font-size:calc(12px * var(--ui-fs, 1));
 }
 #chatView .msg-actions .mdt-btn:hover{background:var(--surface-2);color:var(--ink)}
+
+/* 四六级通过状态绿色高亮与徽标 */
+.honosec .cetrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.honosec .cetrow.cet-pass{
+  background:var(--ok-soft);border:1px solid var(--ok-line);border-radius:10px;
+}
+.honosec .cetrow.cet-pass select{
+  color:var(--ok-ink);border-color:var(--ok-line);background:var(--surface);font-weight:600;
+}
+.cet-badge{
+  display:inline-flex;align-items:center;gap:3px;
+  padding:2px 9px;margin-left:4px;border-radius:var(--r-pill);
+  background:var(--ok);color:#ffffff;
+  font-size:calc(11.5px * var(--ui-fs, 1));font-weight:600;line-height:1.4;
+}
+.cet-badge[hidden]{display:none!important}
+:root[data-theme="dark"] .cet-badge{color:#072711}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]) .cet-badge{color:#072711}
+}
 """
 
