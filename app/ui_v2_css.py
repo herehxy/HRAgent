@@ -6174,5 +6174,43 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
 .ov-jobs .bar,.ov-jobs .jbar,.ov-jobs .job-bar{
   background:var(--surface-2);border-radius:999px;overflow:hidden;
 }
+
+/* 今日概览满宽自适应仪表盘 + 顶部 4 列 KPI 条（对标 NINAgentMan 控制台总览） */
+.detail > .ov-dashboard{
+  max-width:none!important;width:100%;
+  padding-top:16px;
+}
+.ov-head{margin:0 0 14px!important;padding:0!important}
+.ov-kpis{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  box-shadow:var(--shadow-card);overflow:hidden;margin-bottom:16px;
+}
+.ov-kpi{
+  padding:16px 20px;border-left:1px solid var(--line-soft);
+  display:flex;flex-direction:column;gap:4px;
+}
+.ov-kpi:first-child{border-left:0}
+.ov-kpi-k{font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-3);font-weight:500}
+.ov-kpi-v{
+  font-size:calc(28px * var(--ui-fs, 1));font-weight:700;line-height:1.2;
+  letter-spacing:-.02em;color:var(--ink);
+}
+.ov-kpi-v.c-blue{color:var(--accent)}
+.ov-kpi-v.c-ok{color:var(--ok)}
+.ov-kpi-v.c-warn{color:var(--warn)}
+.ov-kpi-s{font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3)}
+.ov-dashboard .ovrow{
+  margin-top:0;
+  display:grid;grid-template-columns:minmax(340px,0.9fr) minmax(440px,1.35fr);
+  gap:16px;align-items:stretch;
+}
+.ov-dashboard .ov-props-list{max-height:360px}
+@media (max-width:1180px){
+  .ov-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ov-kpi:nth-child(3){border-left:0}
+  .ov-kpi:nth-child(n+3){border-top:1px solid var(--line-soft)}
+  .ov-dashboard .ovrow{grid-template-columns:1fr}
+}
 """
 

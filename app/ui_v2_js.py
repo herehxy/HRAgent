@@ -1358,8 +1358,15 @@ async function showOverview(){
   }
   var _todoCount = _prios.length + _props.length;
   window.OV_TODO_BASE = _prios.length;
+  var _totalAll = 0;
+  Object.keys(stages).forEach(function(k){ _totalAll += Number(stages[k] || 0); });
+  var _inFlow = Number(stages['初筛通过'] || 0) + Number(stages['待面试'] || 0) + Number(stages['已面试'] || 0);
+  var _offerCnt = Number(stages['已发放offer'] || 0) + Number(stages['待入职'] || 0);
+  var _tierA = Number(tiers.A || 0), _tierB = Number(tiers.B || 0);
+
   box.innerHTML =
-    '<div class="dhead"><div style="min-width:0">' +
+    '<div class="ov-dashboard">' +
+    '<div class="dhead ov-head"><div style="min-width:0">' +
       '<div class="dname">今日概览</div>' +
       '<div class="dmeta"><span>' + esc(br.date || '') + '　' +
         (br.source === 'llm' ? '模型判断版' : '规则版') +
@@ -1371,21 +1378,29 @@ async function showOverview(){
       '</div>' +
     '</div>' +
 
-    /* 第一行：投递进度（环）+ 库存 —— **并排**，一屏多看一半信息 */
+    '<div class="ov-kpis">' +
+      '<div class="ov-kpi"><div class="ov-kpi-k">在库候选人</div><div class="ov-kpi-v num">' + _totalAll + '</div><div class="ov-kpi-s">新投递 ' + Number(stages['新投递'] || 0) + ' 人</div></div>' +
+      '<div class="ov-kpi"><div class="ov-kpi-k">A 档推荐面试</div><div class="ov-kpi-v num c-ok">' + _tierA + '</div><div class="ov-kpi-s">B 档储备 ' + _tierB + ' 人</div></div>' +
+      '<div class="ov-kpi"><div class="ov-kpi-k">流程推进中</div><div class="ov-kpi-v num c-blue">' + _inFlow + '</div><div class="ov-kpi-s">Offer / 待入职 ' + _offerCnt + ' 人</div></div>' +
+      '<div class="ov-kpi"><div class="ov-kpi-k">待确认提案</div><div class="ov-kpi-v num' + (_props.length ? ' c-warn' : '') + '">' + _props.length + '</div><div class="ov-kpi-s">今日待办共 ' + _todoCount + ' 项</div></div>' +
+    '</div>' +
+
+    /* 第一行：投递进度（环）+ 今日待办 —— 满宽自适应双栏 */
     '<div class="sec ovrow">' +
       '<div class="ovcol ov-progress"><h3>投递进度</h3>' +
-        '<div class="anaring">' + stageRing(stages, {size: 190}) +
+        '<div class="anaring">' + stageRing(stages, {size: 196}) +
         '</div>' +
         '<div class="ov-jobs"><h3>岗位投递人数</h3>' +
           '<div class="ov-jobs-note">按未归档投递数统计</div>' +
           jobBars(jobsResp) + '</div></div>' +
-      '<div class="ovcol"><h3>今日待办<span id="ovTodoCount">' +
+      '<div class="ovcol ov-todo-col"><h3>今日待办<span id="ovTodoCount">' +
         (_todoCount ? '（' + _todoCount + '）' : '') + '</span></h3>' +
         (_head ? '<div class="sum">' + esc(_head) + '</div>' : '') +
         propsHtml +
         (todo ? '<div class="ov-todos">' + todo + '</div>'
               : (_props.length ? '' : '<div class="hint ov-todos">今天没有需要优先处理的事</div>')) +
       '</div>' +
+    '</div>' +
     '</div>';
   Array.prototype.forEach.call(box.querySelectorAll('.todo'), function(el){
     function go(){ openTodo(Number(el.dataset.todoI)); }
