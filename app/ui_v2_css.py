@@ -5564,5 +5564,225 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
 .cfgsec .btn.sm{height:30px;padding:0 12px;border-radius:var(--r-s)}
 .cfgsec .cval input[type="number"].ced{flex:0 0 110px;max-width:110px}
 .cfgsec .cval select.ced{flex:0 1 220px;max-width:260px}
+
+/* ============================================================
+   28.9 写邮件工作台与面试字典重构样式（Google Workspace / M3）
+   ============================================================ */
+
+/* --- 写邮件：双栏卡片化 + 2 列参数网格 + 顶部可点变量条 --- */
+#mailView.on{
+  grid-template-columns:minmax(420px,460px) minmax(520px,1fr);
+  background:var(--ground);
+}
+.mform{
+  padding:18px 20px 28px;
+  background:var(--ground);
+  border-right:1px solid var(--line);
+  overflow-y:auto;
+  display:flex;flex-direction:column;gap:12px;
+}
+.mail-head{margin-bottom:2px}
+.mail-head-top{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  margin-bottom:4px;
+}
+.mail-head .dname{font-size:calc(20px * var(--ui-fs, 1));line-height:1.3}
+.mail-smtp-ok,.mail-smtp-warn{
+  display:inline-flex;align-items:center;gap:8px;
+  padding:4px 6px 4px 10px;border-radius:var(--r-pill);
+  font-size:calc(12px * var(--ui-fs, 1));
+}
+.mail-smtp-ok{
+  background:var(--ok-soft);border:1px solid var(--ok-line);color:var(--ok-ink);
+}
+.mail-smtp-ok .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+.mail-smtp-warn{
+  background:var(--bad-soft);border:1px solid var(--bad-line);color:var(--bad-ink);
+  font-weight:500;
+}
+.mail-smtp-warn .btn.sm{
+  height:24px;padding:0 10px;border-radius:var(--r-pill);
+  background:var(--surface);border-color:var(--bad-line);color:var(--bad-ink);font-weight:600;
+}
+.mail-smtp-warn .btn.sm:hover{background:var(--bad);border-color:var(--bad);color:#ffffff}
+
+.mail-card{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  padding:14px 16px;box-shadow:var(--shadow-card);
+}
+.mail-card-h{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line-soft);
+}
+.mail-card-h b{font-size:calc(13.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink)}
+.mail-link{
+  border:0;background:transparent;padding:2px 6px;border-radius:6px;
+  color:var(--accent);font-size:calc(12px * var(--ui-fs, 1));font-weight:500;cursor:pointer;
+}
+.mail-link:hover{background:var(--accent-soft);color:var(--accent-ink)}
+.mail-to-list{margin:6px 0 10px;display:flex;flex-wrap:wrap;gap:6px}
+.mail-to-list:empty{display:none}
+.mvar-grid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;
+}
+.mvar-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.mvar-field label{
+  font-size:calc(12px * var(--ui-fs, 1));font-weight:500;color:var(--ink-3);
+}
+.mvar-field input,.mvar-field select{
+  width:100%!important;height:34px;padding:0 10px;
+  border:1px solid var(--line);border-radius:var(--r-s);
+  background:var(--surface);color:var(--ink);font-size:calc(13px * var(--ui-fs, 1));
+  box-sizing:border-box;
+}
+.mvar-field input:focus,.mvar-field select:focus{
+  border-color:var(--accent);box-shadow:var(--ring);
+}
+.mail-card-foot{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin-top:12px;padding-top:12px;border-top:1px solid var(--line-soft);
+}
+.mail-att-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+
+.medit{
+  padding:18px 24px 16px;
+  background:var(--surface);
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+}
+.medit-head{
+  display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+  margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--line-soft);
+  flex:none;
+}
+.medit-head h3{margin:0;font-size:calc(15.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink)}
+.medit .mrow{flex:none;margin-bottom:10px}
+.medit .mrow > label{width:46px;font-weight:500;color:var(--ink-2)}
+
+.mvar-bar{
+  flex:none;display:flex;align-items:flex-start;gap:8px;
+  padding:8px 10px;margin-bottom:8px;
+  background:var(--ground);border:1px solid var(--line-soft);border-radius:10px;
+}
+.mvar-bar-lbl{
+  flex:none;font-size:calc(12px * var(--ui-fs, 1));font-weight:500;color:var(--ink-3);
+  line-height:24px;white-space:nowrap;
+}
+.mvar-bar-list{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.mvar-chip{
+  height:24px;padding:0 8px;border:1px solid var(--line);border-radius:var(--r-pill);
+  background:var(--surface);color:var(--ink-2);
+  font-family:var(--font-ui);font-size:calc(11.5px * var(--ui-fs, 1));font-weight:500;
+  cursor:pointer;transition:background-color .12s var(--ease),border-color .12s var(--ease),color .12s var(--ease);
+}
+.mvar-chip:hover{
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
+}
+.medit .richeditor,.medit #mBody{
+  flex:1 1 auto;min-height:240px;overflow-y:auto;padding:14px 16px;
+}
+.medit-actions{
+  flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  margin-top:12px;padding-top:12px;border-top:1px solid var(--line-soft);
+}
+.medit-actions-l,.medit-actions-r{display:flex;align-items:center;gap:8px}
+@media (max-width:1180px){
+  #mailView.on{grid-template-columns:1fr;overflow-y:auto}
+  .mform{border-right:0;border-bottom:1px solid var(--line);overflow:visible}
+  .medit{overflow:visible}
+}
+
+/* --- 面试字典：2 列卡片网格 + 预设胶囊 + 结构化联系人表 --- */
+.dict-sec{background:transparent!important;border:0!important;padding:0!important;box-shadow:none!important}
+.dict-sec > h3{
+  display:flex;align-items:baseline;flex-wrap:wrap;
+  font-size:calc(16px * var(--ui-fs, 1));font-weight:600;
+  border-bottom:0;margin:0 0 14px;padding:0;
+}
+.dict-grid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;
+  margin-bottom:14px;
+}
+@media (max-width:860px){
+  .dict-grid{grid-template-columns:1fr}
+}
+.dict-card{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r);
+  padding:16px 18px;box-shadow:var(--shadow-card);
+  display:flex;flex-direction:column;gap:10px;
+}
+.dict-card.dict-wide{margin-bottom:14px}
+.dict-card-head{
+  display:flex;align-items:center;gap:8px;
+}
+.dict-card-head b{font-size:calc(14px * var(--ui-fs, 1));font-weight:600;color:var(--ink)}
+.dict-cnt{
+  padding:1px 8px;border-radius:var(--r-pill);
+  background:var(--surface-2);color:var(--ink-3);
+  font-size:calc(11.5px * var(--ui-fs, 1));font-weight:500;
+}
+.dict-empty{font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-4)}
+.dict-presets{
+  display:flex;align-items:center;flex-wrap:wrap;gap:6px;
+  font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3);
+}
+.dict-preset{
+  height:24px;padding:0 10px;border:1px dashed var(--accent-line);border-radius:var(--r-pill);
+  background:var(--accent-soft);color:var(--accent-ink);
+  font-size:calc(12px * var(--ui-fs, 1));font-weight:500;cursor:pointer;
+}
+.dict-preset:hover{background:var(--accent-hi);border-style:solid}
+.dict-add-bar{
+  display:flex;align-items:center;gap:8px;margin-top:auto;
+}
+.dict-add-bar input.dict-add{
+  flex:1 1 auto!important;min-width:0;height:36px!important;
+}
+.dict-add-btn{
+  flex:none;height:36px!important;padding:0 14px!important;
+  border-radius:var(--r-s)!important;
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
+  font-weight:500;
+}
+.dict-add-btn:hover{background:var(--accent-hi);color:var(--accent-ink)}
+
+.dict-contact-list{
+  display:flex;flex-direction:column;border:1px solid var(--line-soft);
+  border-radius:10px;overflow:hidden;background:var(--ground);
+}
+.dict-contact-row{
+  display:grid;grid-template-columns:120px minmax(0,1fr) 150px 32px;
+  align-items:center;gap:10px;padding:9px 12px;
+  background:var(--surface);border-bottom:1px solid var(--line-soft);
+  font-size:calc(13px * var(--ui-fs, 1));
+}
+.dict-contact-row:last-child{border-bottom:0}
+.dict-contact-row:hover{background:var(--ground)}
+.dc-name{font-weight:600;color:var(--ink)}
+.dc-dept{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dc-phone{color:var(--ink-3)}
+.dc-del{
+  width:26px;height:26px;border:0;border-radius:6px;background:transparent;
+  color:var(--ink-3);font-size:16px;line-height:1;cursor:pointer;
+}
+.dc-del:hover{background:var(--bad-soft);color:var(--bad-ink)}
+.dict-contact-form{
+  display:grid;grid-template-columns:1fr 0.8fr 1fr auto;gap:8px;align-items:center;
+}
+.dict-contact-form input{
+  height:36px;padding:0 12px;border:1px solid var(--line);border-radius:var(--r-s);
+  background:var(--surface);color:var(--ink);font-size:calc(13px * var(--ui-fs, 1));
+}
+.dict-contact-form .btn{height:36px!important;padding:0 16px!important;white-space:nowrap}
+@media (max-width:760px){
+  .dict-contact-form{grid-template-columns:1fr 1fr}
+}
+
+.dict-meet-bar{display:flex;align-items:center;gap:10px}
+.dict-meet-bar input{
+  flex:1;min-width:0;height:36px;padding:0 12px;
+  border:1px solid var(--line);border-radius:var(--r-s);
+  background:var(--surface);color:var(--ink);font-size:calc(13px * var(--ui-fs, 1));
+}
+.dict-meet-bar .btn{height:36px!important;padding:0 16px!important;flex:none}
 """
 

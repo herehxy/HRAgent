@@ -3458,31 +3458,83 @@ async function setPipeOverdue(){
   loadPipe();
 }
 
-/* ---------- 面试字典：条目可**增删**（原版有"添加/删除"） ----------
-   原来只能整体编辑那四个文本框 —— 改一个错别字要把整段重打。
-   这里给每个维度加一条"条目行"：每条一个 × 可删，下面一个输入框可加。 */
+/* ---------- 面试字典：Google Material 3 卡片式管理（支持一键添加、预设与结构化联系人） ---------- */
 function dictItemsRow(key, label, items){
   var list = items || [];
   var ph = {
-    units: '输入后按回车添加，例如：稀贵金属所、材料研究所',
-    rooms: '输入后按回车添加，例如：创新大楼 1519 会议室',
-    slots: '输入后按回车添加，例如：上午 9:00-12:00',
-    modes: '输入后按回车添加，例如：现场面试',
-    contacts: '部门 | 姓名 | 电话，输入后按回车添加'
-  }[key] || '输入后按回车添加';
-  /* 条目和输入框**分两行**：标签左对齐、输入框整行同宽，
-     不会再因为上面一行的条目多少而左右错位；上下留出呼吸空间。 */
-  return '<div class="crow dict-row"><label>' + esc(label) + '</label>' +
-    '<div class="cinput dictrow">' +
-      '<div class="dictchips">' +
-        (list.length ? list.map(function(v, i){
-          return '<span class="mchip">' + esc(v) +
-            '<b role="button" tabindex="0" aria-label="删除这条" onkeydown="keyClick(event)" ' +
-            'onclick="dictDel(\'' + key + '\',' + i + ')" title="删除这条">×</b></span>';
-        }).join('') : '<span class="cur none">未设置</span>') +
-      '</div>' +
+    units: '例如：稀贵金属所、材料研究所',
+    rooms: '例如：创新大楼 1519 会议室',
+    slots: '例如：上午 9:00-12:00',
+    modes: '例如：现场面试'
+  }[key] || '输入新条目';
+  var presets = {
+    modes: ['现场面试', '线上面试'],
+    slots: ['上午 9:00-12:00', '下午 14:00-17:30']
+  }[key] || [];
+  var presetHtml = (!list.length && presets.length)
+    ? '<div class="dict-presets"><span>快速添加：</span>' + presets.map(function(p){
+        return '<button type="button" class="dict-preset" onclick="dictAddPreset(\'' + key + '\',\'' + esc(p) + '\')">+ ' + esc(p) + '</button>';
+      }).join('') + '</div>'
+    : '';
+  return '<div class="dict-card">' +
+    '<div class="dict-card-head"><b>' + esc(label) + '</b><span class="dict-cnt">' + list.length + ' 项</span></div>' +
+    '<div class="dictchips">' +
+      (list.length ? list.map(function(v, i){
+        return '<span class="mchip">' + esc(v) +
+          '<b role="button" tabindex="0" aria-label="删除这条" onkeydown="keyClick(event)" ' +
+          'onclick="dictDel(\'' + key + '\',' + i + ')" title="删除">×</b></span>';
+      }).join('') : '<span class="dict-empty">暂无条目，在下方添加</span>') +
+    '</div>' +
+    presetHtml +
+    '<div class="dict-add-bar">' +
       '<input class="dict-add" id="dictAdd_' + key + '" placeholder="' + esc(ph) + '">' +
-    '</div></div>';
+      '<button type="button" class="btn sm dict-add-btn" onclick="dictAdd(\'' + key + '\')">+ 添加</button>' +
+    '</div>' +
+  '</div>';
+}
+function dictContactsCard(contacts){
+  var list = contacts || [];
+  var rowsHtml = list.length
+    ? '<div class="dict-contact-list">' + list.map(function(c, i){
+        return '<div class="dict-contact-row">' +
+          '<span class="dc-name">' + esc(c.name || '—') + '</span>' +
+          '<span class="dc-dept">' + esc(c.dept || '未填部门') + '</span>' +
+          '<span class="dc-phone num">' + esc(c.phone || '未填电话') + '</span>' +
+          '<button type="button" class="dc-del" aria-label="删除联系人" title="删除" onclick="dictDel(\'contacts\',' + i + ')">×</button>' +
+        '</div>';
+      }).join('') + '</div>'
+    : '<div class="dict-empty" style="margin-bottom:10px">暂无联系人，添加后在写邮件中选择姓名会自动带出电话</div>';
+  return '<div class="dict-card dict-wide">' +
+    '<div class="dict-card-head"><b>联系人</b><span class="dict-cnt">' + list.length + ' 位</span>' +
+      '<span class="hint" style="margin-left:auto">写邮件选好联系人后自动带出联系电话</span></div>' +
+    rowsHtml +
+    '<div class="dict-contact-form">' +
+      '<input id="dictCDept" placeholder="部门（如：稀贵金属所）" onkeydown="if(event.key===\'Enter\'){event.preventDefault();dictAddContact();}">' +
+      '<input id="dictCName" placeholder="姓名（必填）" onkeydown="if(event.key===\'Enter\'){event.preventDefault();dictAddContact();}">' +
+      '<input id="dictCPhone" placeholder="联系电话" onkeydown="if(event.key===\'Enter\'){event.preventDefault();dictAddContact();}">' +
+      '<button type="button" class="btn primary sm" onclick="dictAddContact()">+ 添加联系人</button>' +
+    '</div>' +
+  '</div>';
+}
+async function dictAddPreset(key, val){
+  var inp = document.getElementById('dictAdd_' + key);
+  if(inp) inp.value = val;
+  await dictAdd(key);
+}
+async function dictAddContact(){
+  var dept = ((document.getElementById('dictCDept') || {}).value || '').trim();
+  var name = ((document.getElementById('dictCName') || {}).value || '').trim();
+  var phone = ((document.getElementById('dictCPhone') || {}).value || '').trim();
+  if(!name){ toast('请先输入联系人姓名', 'warn'); return; }
+  var line = [dept, name, phone].filter(Boolean).join(' | ');
+  var ta = document.getElementById('cedv_cfgContacts');
+  if(!ta){ toast('找不到联系人存储框'); return; }
+  var lines = ta.value.split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
+  if(lines.indexOf(line) >= 0){ toast('这位联系人已经在列表里了'); return; }
+  lines.push(line);
+  ta.value = lines.join('\n');
+  await sysAct('dict');
+  initSys();
 }
 async function dictAdd(key){
   var inp = document.getElementById('dictAdd_' + key);
@@ -5589,15 +5641,15 @@ function mailVarsHtml(){
   var rows = (MAIL_VARS.runtime || []).filter(function(v){
     return !need || need[v.key];
   }).map(function(v){
-    return '<div class="mrow"><label>' + esc(v.key) + '</label>' +
-      '<div style="flex:1;min-width:0">' + varField(v.key, v.desc) + '</div></div>';
+    return '<div class="mvar-field"><label>' + esc(v.key) + '</label>' +
+      varField(v.key, v.desc) + '</div>';
   }).join('');
   if(!rows){
-    return '<div class="hint" style="margin:2px 0 8px">' +
-      (curTpl() ? '这个模板正文里没有变量，不需要填任何东西。'
-                 : '选一个模板，就只显示那个模板用得上的输入项。') + '</div>';
+    return '<div class="hint" style="margin:2px 0 4px">' +
+      (curTpl() ? '当前模板正文不含动态变量，无需额外填写。'
+                 : '选择邮件模板后，会自动筛选并展示该模板所需的参数。') + '</div>';
   }
-  return rows;
+  return '<div class="mvar-grid">' + rows + '</div>';
 }
 /* 只重画变量区（换模板时用），画完要把已带出的值重新带回来 */
 function renderMailVars(){
@@ -5827,8 +5879,7 @@ function varField(key, desc){
     }).join('');
     return '<input id="mv_联系人" list="dl_联系人" data-var="联系人" ' +
       'placeholder="点选或直接输入姓名">' +
-      '<datalist id="dl_联系人">' + opts + '</datalist>' +
-      '<div class="hint" style="margin-top:3px">选好后自动带出电话；字典在「设置 → 业务字典」维护</div>';
+      '<datalist id="dl_联系人">' + opts + '</datalist>';
   }
   if(key === '联系电话'){
     return '<input id="mv_联系电话" readonly placeholder="选联系人后自动带出">';
@@ -5999,6 +6050,47 @@ function autofillInterviewVars(d){
   Object.keys(map).forEach(function(k){ setAutoVar(k, map[k] || ''); });
 }
 
+/* ---------- 写邮件辅助操作：点击插入变量 / 清空参数 / 清空正文 ---------- */
+var __mailLastTarget = 'mBody';
+function insertMailVar(key){
+  var token = '{' + key + '}';
+  if(__mailLastTarget === 'mSubject'){
+    var sub = document.getElementById('mSubject');
+    if(sub){
+      var s = sub.selectionStart != null ? sub.selectionStart : sub.value.length;
+      var e = sub.selectionEnd != null ? sub.selectionEnd : sub.value.length;
+      sub.value = sub.value.slice(0, s) + token + sub.value.slice(e);
+      sub.focus();
+      try{ sub.setSelectionRange(s + token.length, s + token.length); }catch(err){}
+      return;
+    }
+  }
+  var ed = document.getElementById('mBody');
+  if(!ed) return;
+  ed.focus();
+  var ok = false;
+  try{ ok = document.execCommand('insertText', false, token); }catch(err){}
+  if(!ok){
+    ed.appendChild(document.createTextNode(token));
+  }
+  onEditorInput('mBody');
+}
+function clearMailVars(){
+  Array.prototype.forEach.call(document.querySelectorAll('#mVars input'), function(el){
+    el.value = '';
+  });
+  var tel = document.getElementById('mv_联系电话');
+  if(tel) tel.value = '';
+  toast('已清空面试参数');
+}
+function clearMailBody(){
+  var sub = document.getElementById('mSubject');
+  var ed = document.getElementById('mBody');
+  if(sub) sub.value = '';
+  if(ed){ ed.innerHTML = ''; onEditorInput('mBody'); }
+  toast('已清空主题与正文');
+}
+
 /* ---------- 渲染整页 ---------- */
 function renderMail(){
   var tlist = MAIL_TPL.map(function(t){
@@ -6007,72 +6099,97 @@ function renderMail(){
   }).join('');
   var rvars = mailVarsHtml();
   var chips = [].concat(MAIL_VARS.builtin || [], MAIL_VARS.runtime || []).map(function(v){
-    return '<code title="' + esc(v.desc || '') + '">{' + esc(v.key) + '}</code>';
-  }).join(' ');
+    return '<button type="button" class="mvar-chip" title="' + esc((v.desc || v.key) + '（点击插入）') +
+      '" onclick="insertMailVar(\'' + esc(v.key) + '\')">{' + esc(v.key) + '}</button>';
+  }).join('');
+
+  var smtpBadge = M_SMTP.user
+    ? '<div class="mail-smtp-ok"><i class="dot"></i><span>' + esc(M_SMTP.user) + '</span>' +
+        '<button type="button" class="btn sm" onclick="checkSmtp()">测试</button>' +
+        '<button type="button" class="btn sm ghost" onclick="openSettings(\'mail\')">配置</button>' +
+        '<span class="hint" id="smtpMsg"></span></div>'
+    : '<div class="mail-smtp-warn"><span>未配置发信账号</span>' +
+        '<button type="button" class="btn sm" onclick="openSettings(\'mail\')">立即配置 →</button></div>';
 
   document.getElementById('mailView').innerHTML =
     '<div class="mform">' +
-      '<div class="dhead" style="margin-bottom:6px"><div style="min-width:0">' +
-        '<div class="dname">写邮件</div>' +
-        '<div class="dmeta"><span>发送必须由你点确认；变量取不到值会标成【待填：xxx】，带【待填】的邮件发不出去</span></div>' +
-      '</div></div>' +
-      '<div class="sec" style="margin-top:10px"><h3>发信账号</h3>' +
-        (M_SMTP.user
-          ? '<div>' + esc(M_SMTP.user) + '　<span class="hint">' + esc(M_SMTP.host || '') +
-            ':' + esc(String(M_SMTP.port || '')) + '　' + (M_SMTP.ssl ? 'SSL' : 'STARTTLS') + '</span>' +
-            '　<button class="btn" onclick="checkSmtp()">检查发信配置</button>' +
-            ' <span class="hint" id="smtpMsg"></span></div>'
-          : '<div class="miss">未配置发信账号 —— 去「设置 → 邮件与模板」配好才能发</div>') +
+      '<div class="mail-head">' +
+        '<div class="mail-head-top">' +
+          '<div class="dname">写邮件</div>' +
+          smtpBadge +
+        '</div>' +
+        '<div class="hint">发送前需确认；未替换的变量会标为【待填：xxx】并自动拦截误发</div>' +
       '</div>' +
 
-      '<div class="sec"><h3>第一步 · 选人、选模板</h3>' +
+      '<div class="mail-card">' +
+        '<div class="mail-card-h"><b>收件人与模板</b>' +
+          '<button type="button" class="mail-link" onclick="openSettings(\'mail\')">管理模板 →</button></div>' +
         '<div class="mrow"><label>收件人</label>' +
           '<div class="ac" style="position:relative">' +
-            '<input id="mCandInput" placeholder="输入姓名，点选或回车确认" autocomplete="off" ' +
+            '<input id="mCandInput" placeholder="输入候选人姓名，点选或回车添加" autocomplete="off" ' +
               'oninput="filterCand(true)" onfocus="filterCand()" onkeydown="candKey(event)">' +
             '<div class="acList" id="mCandDrop"></div></div></div>' +
-        '<div id="mTo" style="margin:6px 0 10px"></div>' +
-        '<div class="mrow"><label>模板</label>' +
+        '<div id="mTo" class="mail-to-list"></div>' +
+        '<div class="mrow" style="margin-bottom:0"><label>模板</label>' +
           '<select id="mTpl"><option value="">（不用模板，直接手写）</option>' + tlist + '</select></div>' +
-        '<div class="mrow" style="align-items:flex-start"><label>附件</label>' +
-          '<div style="flex:1;min-width:0">' +
-            '<button class="btn" onclick="pickAttach()">上传附件</button>' +
-            ' <span class="hint" id="upAttMsg">图片 / PDF / Word / Excel / PPT / OFD 等常见格式，单份 ≤20MB、合计 ≤20MB</span>' +
-            '<input id="upAttach" type="file" hidden multiple '
-              + 'accept=".pdf,.doc,.docx,.docm,.dot,.dotx,.xls,.xlsx,.xlsm,.xlsb,.xltx,'
-              + '.ppt,.pptx,.pptm,.pps,.ppsx,.txt,.csv,.md,.rtf,'
-              + '.odt,.ods,.odp,.wps,.et,.dps,.zip,.rar,.7z,'
-              + '.ofd,.jpg,.jpeg,.jfif,.png,.webp,.bmp,.gif,.tif,.tiff,.heic,.heif,.avif" ' +
-              'onchange="uploadOutbox(this.files)">' +
-            '<div id="mOutBox" style="margin-top:6px"></div>' +
-            '<div id="mAttSum" class="hint" style="margin-top:2px"></div>' +
-          '</div></div>' +
-        '<div id="mVars">' + rvars + '</div>' +
-        '<div style="margin-top:12px"><button class="btn primary" onclick="genDraft()">生成草稿</button>' +
-          '<span class="hint" style="margin-left:8px">这一步只生成内容，不会发送</span></div>' +
       '</div>' +
 
-      '<div class="sec"><h3>可用变量</h3><div class="vhint">' + chips + '</div></div>' +
-    '</div>' +
-    '<div class="medit">' +
-      '<div class="sec"><h3>第二步 · 预览与修改</h3>' +
-        '<div class="mrow"><label>主题</label><input id="mSubject"></div>' +
-        '<div id="mMiss" style="margin:6px 0"></div>' +
-        '<div class="mrow" style="align-items:flex-start"><label style="padding-top:6px">正文</label>' +
-          '<div style="flex:1;min-width:0">' +
-            EDITOR_TOOLBAR('mBody') +
-            '<div id="mBody" class="richeditor" contenteditable="true" ' +
-              'oninput="onEditorInput(\'mBody\')" onpaste="return onEditorPaste(event)"></div>' +
-          '</div></div>' +
-        '<div class="medit-actions">' +
-          '<button class="btn primary" id="btnMailSend" onclick="sendMail()"' +
-            (M_SENDING ? ' disabled' : '') + '>' +
-            (M_SENDING ? '发送中…' : '确认发送') + '</button> ' +
-          '<button class="btn" onclick="saveAsTemplate()">把当前正文存为模板</button>' +
-          '<span class="hint">后台发送，不会卡住当前页面</span>' +
+      '<div class="mail-card">' +
+        '<div class="mail-card-h"><b>面试与模板参数</b>' +
+          '<button type="button" class="mail-link" onclick="openSettings(\'dict\')">维护字典 →</button></div>' +
+        '<div id="mVars">' + rvars + '</div>' +
+        '<div class="mail-card-foot">' +
+          '<button type="button" class="btn primary" onclick="genDraft()">生成草稿</button>' +
+          '<button type="button" class="btn" onclick="clearMailVars()">清空参数</button>' +
+          '<span class="hint">仅生成右侧草稿，不会发送</span>' +
         '</div>' +
-        '<div id="mailSentBox" style="margin-top:10px"></div>' +
       '</div>' +
+
+      '<div class="mail-card">' +
+        '<div class="mail-card-h"><b>附件</b><span class="hint">单份/合计 ≤ 20MB</span></div>' +
+        '<div class="mail-att-row">' +
+          '<button type="button" class="btn" onclick="pickAttach()">+ 上传附件</button>' +
+          '<span class="hint" id="upAttMsg">支持 PDF / Word / Excel / PPT / 图片 / OFD</span>' +
+        '</div>' +
+        '<input id="upAttach" type="file" hidden multiple ' +
+          'accept=".pdf,.doc,.docx,.docm,.dot,.dotx,.xls,.xlsx,.xlsm,.xlsb,.xltx,' +
+          '.ppt,.pptx,.pptm,.pps,.ppsx,.txt,.csv,.md,.rtf,' +
+          '.odt,.ods,.odp,.wps,.et,.dps,.zip,.rar,.7z,' +
+          '.ofd,.jpg,.jpeg,.jfif,.png,.webp,.bmp,.gif,.tif,.tiff,.heic,.heif,.avif" ' +
+          'onchange="uploadOutbox(this.files)">' +
+        '<div id="mOutBox" style="margin-top:8px"></div>' +
+        '<div id="mAttSum" class="hint" style="margin-top:2px"></div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="medit">' +
+      '<div class="medit-head">' +
+        '<h3>邮件正文与发送</h3>' +
+        '<span class="hint">支持直接编辑、插入表格与点击下方变量标签</span>' +
+      '</div>' +
+      '<div class="mrow"><label>主题</label>' +
+        '<input id="mSubject" placeholder="输入邮件主题，或选择左侧模板点击「生成草稿」…" ' +
+          'onfocus="__mailLastTarget=\'mSubject\'"></div>' +
+      '<div id="mMiss" style="margin:4px 0"></div>' +
+      '<div class="mvar-bar"><span class="mvar-bar-lbl">点击插入变量：</span>' +
+        '<div class="mvar-bar-list">' + chips + '</div></div>' +
+      EDITOR_TOOLBAR('mBody') +
+      '<div id="mBody" class="richeditor" contenteditable="true" ' +
+        'onfocus="__mailLastTarget=\'mBody\'" ' +
+        'oninput="onEditorInput(\'mBody\')" onpaste="return onEditorPaste(event)"></div>' +
+      '<div class="medit-actions">' +
+        '<div class="medit-actions-l">' +
+          '<button type="button" class="btn" onclick="saveAsTemplate()">存为模板</button>' +
+          '<button type="button" class="btn ghost" onclick="clearMailBody()">清空正文</button>' +
+        '</div>' +
+        '<div class="medit-actions-r">' +
+          '<span class="hint">后台异步发送，不阻塞操作</span>' +
+          '<button type="button" class="btn primary" id="btnMailSend" onclick="sendMail()"' +
+            (M_SENDING ? ' disabled' : '') + '>' +
+            (M_SENDING ? '发送中…' : '确认发送') + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="mailSentBox" style="margin-top:10px"></div>' +
     '</div>';
 
   document.getElementById('mTpl').addEventListener('change', function(){
@@ -8593,23 +8710,30 @@ async function initSys(target){
         '台账保留，可从这里重新拉取</span></div></div>' +
     '</div>' +
 
-    '<div class="sec cfgsec" data-g="dict"><h3>面试字典' + '<span class="cfgacts">' + '<button class="btn sm" data-cfg-g="edit">修改</button>' + '<button class="btn primary sm" data-cfg-g="save" style="display:none">保存</button>' + '<button class="btn sm" data-cfg-g="cancel" style="display:none">取消</button>' + '</span></h3>' +
-      dictItemsRow('units', '面试单位', dc.units) +
-      '<div class="dict-bulk">' + cfgEdit('cfgUnits', '面试单位', dictLines(dc.units), '一行一个', 'textarea') + '</div>' +
-      dictItemsRow('rooms', '会议室', dc.rooms) +
-      '<div class="dict-bulk">' + cfgEdit('cfgRooms', '会议室', dictLines(dc.rooms), '一行一个', 'textarea') + '</div>' +
-      dictItemsRow('slots', '面试时段', dc.slots) +
-      '<div class="dict-bulk">' + cfgEdit('cfgSlots', '面试时段', dictLines(dc.slots), '一行一个', 'textarea') + '</div>' +
-      dictItemsRow('modes', '面试方式', dc.modes) +
-      '<div class="dict-bulk">' + cfgEdit('cfgModes', '面试方式', dictLines(dc.modes), '一行一个', 'textarea') + '</div>' +
-      /* 与保存解析口径一致：部门 | 姓名 | 电话（用「·」会被当成一个部门名） */
-      dictItemsRow('contacts', '联系人', (dc.contacts || []).map(function(c){
-        return [c.dept, c.name, c.phone].filter(Boolean).join(' | '); })) +
-      '<div class="dict-bulk">' + cfgEdit('cfgContacts', '联系人', contactLines, '部门 | 姓名 | 电话，一行一个', 'textarea') + '</div>' +
-      /* 原来的「会议平台」输入框已删：后端字典保存只认 `meeting_no`
-         （`server.py:732-733`），`meeting_platform` 不在白名单里，
-         提交后**静默丢弃** —— 一个填了永远没反应的框，不如没有。 */
-      cfgEdit('cfgMeetNo', '会议号', dc.meeting_no, '线上面试的会议号或入会链接', 'text') +
+    '<div class="sec cfgsec dict-sec" data-g="dict"><h3>面试字典' +
+      '<span class="hint" style="font-weight:400;margin-left:10px">增删条目立即生效，写邮件与安排面试时可直接点选</span></h3>' +
+      '<div class="dict-grid">' +
+        dictItemsRow('units', '面试单位', dc.units) +
+        dictItemsRow('rooms', '会议室', dc.rooms) +
+        dictItemsRow('slots', '面试时段', dc.slots) +
+        dictItemsRow('modes', '面试方式', dc.modes) +
+      '</div>' +
+      dictContactsCard(dc.contacts) +
+      '<div class="dict-card dict-wide">' +
+        '<div class="dict-card-head"><b>默认会议号 / 入会链接</b>' +
+          '<span class="hint" style="margin-left:auto">线上面试时自动带入</span></div>' +
+        '<div class="dict-meet-bar">' +
+          '<input id="cedv_cfgMeetNo" value="' + esc(dc.meeting_no || '') + '" placeholder="例如：腾讯会议 123-456-789 或入会链接">' +
+          '<button type="button" class="btn primary sm" onclick="sysAct(\'dict\')">保存会议号</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="dict-bulk">' +
+        cfgEdit('cfgUnits', '面试单位', dictLines(dc.units), '一行一个', 'textarea') +
+        cfgEdit('cfgRooms', '会议室', dictLines(dc.rooms), '一行一个', 'textarea') +
+        cfgEdit('cfgSlots', '面试时段', dictLines(dc.slots), '一行一个', 'textarea') +
+        cfgEdit('cfgModes', '面试方式', dictLines(dc.modes), '一行一个', 'textarea') +
+        cfgEdit('cfgContacts', '联系人', contactLines, '部门 | 姓名 | 电话，一行一个', 'textarea') +
+      '</div>' +
     '</div>' +
 
     '<div class="sec"><h3 class="ha">模板管理' +
