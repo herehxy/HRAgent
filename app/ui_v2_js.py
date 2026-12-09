@@ -67,6 +67,69 @@ document.addEventListener('focusin', function(ev){
     el.removeAttribute('readonly');
   }
 }, true);
+document.addEventListener('pointerdown', function(ev){
+  var el = ev.target;
+  if(el && el.removeAttribute && el.hasAttribute('readonly') &&
+     el.getAttribute('data-af-unlock') === '1'){
+    el.removeAttribute('readonly');
+  }
+}, true);
+document.addEventListener('focusout', function(ev){
+  var el = ev.target;
+  if(el && el.setAttribute && el.getAttribute('data-af-unlock') === '1'){
+    el.setAttribute('readonly', '');
+  }
+}, true);
+
+/* 全局禁止浏览器原生自动填充候选框（如 Chrome「管理地址…」）：
+   仅处理非登录页、非密码/日期/复选框类输入，且保留本身就 readonly 的字段（如联系电话）。 */
+(function(){
+  var SKIP_TYPES = {hidden:1, checkbox:1, radio:1, file:1, button:1, submit:1, reset:1, date:1, number:1, range:1, color:1};
+  var SKIP_IDS = {loginUser:1, loginPass:1};
+  function guardOne(el){
+    if(!el || el.nodeType !== 1) return;
+    var tag = el.tagName;
+    if(tag === 'FORM'){
+      el.setAttribute('autocomplete', 'off');
+      return;
+    }
+    if(tag !== 'INPUT' && tag !== 'TEXTAREA') return;
+    if(el.id && SKIP_IDS[el.id]) return;
+    if(tag === 'INPUT'){
+      var tp = (el.getAttribute('type') || 'text').toLowerCase();
+      if(SKIP_TYPES[tp]) return;
+    }
+    if(el.getAttribute('data-af-guarded') === '1') return;
+    el.setAttribute('data-af-guarded', '1');
+    el.setAttribute('autocomplete', 'new-password');
+    el.setAttribute('data-lpignore', 'true');
+    el.setAttribute('data-1p-ignore', 'true');
+    el.setAttribute('data-form-type', 'other');
+    if(tag === 'INPUT' && !el.hasAttribute('readonly') && !el.disabled && !el.hasAttribute('list')){
+      el.setAttribute('data-af-unlock', '1');
+      if(document.activeElement !== el) el.setAttribute('readonly', '');
+    }
+  }
+  function guardTree(root){
+    if(!root || root.nodeType !== 1) return;
+    guardOne(root);
+    if(root.querySelectorAll){
+      Array.prototype.forEach.call(root.querySelectorAll('form,input,textarea'), guardOne);
+    }
+  }
+  function startGuard(){
+    guardTree(document.body);
+    if(window.MutationObserver && document.body){
+      new MutationObserver(function(muts){
+        muts.forEach(function(m){
+          Array.prototype.forEach.call(m.addedNodes || [], guardTree);
+        });
+      }).observe(document.body, {childList:true, subtree:true});
+    }
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startGuard);
+  else startGuard();
+})();
 
 /* ---------- 登录态（2026-10-20 补齐） ----------
    v2 之前**只声明了"不支持"**：页面里没有 AUTH_ENABLED、没有 TOKEN，

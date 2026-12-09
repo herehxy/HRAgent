@@ -5913,5 +5913,118 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
   right:10px;top:8px;padding:1px 7px;border-radius:var(--r-pill);
   background:var(--accent-soft);color:var(--accent-ink);font-weight:600;
 }
+
+/* ============================================================
+   28.11 智能助手回复消息排版升级（对标 Google Gemini / NINAgentMan）
+   - 居中 780px 最佳阅读列宽，与底部输入框完全对齐
+   - 去除标题左侧杂乱装饰竖线，建立干净清晰的字重与间距层级
+   - 优化表格、代码块、引用块、思考过程与底部操作栏
+   ============================================================ */
+#chatView .chatlog{
+  padding:24px max(24px, calc((100% - 780px) / 2)) 16px;
+}
+#chatView .chatlog > *,
+#chatView .msg,
+#chatView .msg.assistant{
+  width:100%;max-width:780px;margin-left:auto;margin-right:auto;
+}
+#chatView .chatinput{
+  padding:10px max(24px, calc((100% - 780px) / 2)) 18px;
+}
+#chatView .ciwrap{max-width:780px;margin:0 auto}
+
+#chatView .chatlog .msg.user{
+  width:fit-content;max-width:min(620px, 82%);
+  margin-left:auto;margin-right:0;margin-bottom:20px;
+  padding:11px 16px;border-radius:18px 18px 6px 18px;
+  background:var(--accent-soft);color:var(--ink);
+  font-size:calc(15px * var(--ui-fs, 1));line-height:1.65;
+}
+#chatView .msg.assistant{
+  margin-bottom:28px;padding:0;
+  color:var(--ink);font-size:calc(15.5px * var(--ui-fs, 1));line-height:1.78;
+}
+#chatView .msg.assistant p{
+  margin:0 0 12px;font-size:calc(15.5px * var(--ui-fs, 1));line-height:1.78;color:var(--ink);
+}
+#chatView .msg.assistant p:last-child{margin-bottom:0}
+#chatView .msg.assistant strong{font-weight:600;color:var(--ink)}
+
+/* 去除标题左侧蓝竖线，采用干净的 Google 编辑排版层级 */
+#chatView .msg h1,#chatView .msg h2,#chatView .msg h3,#chatView .msg h4,#chatView .msg .md-sec{
+  padding-left:0!important;font-weight:600;color:var(--ink);letter-spacing:-.015em;
+}
+#chatView .msg h3::before,#chatView .msg h4::before,#chatView .msg .md-sec::before{
+  display:none!important;
+}
+#chatView .msg h2{
+  font-size:calc(18px * var(--ui-fs, 1));line-height:1.4;
+  margin:24px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line-soft);
+}
+#chatView .msg h3{
+  font-size:calc(16.5px * var(--ui-fs, 1));line-height:1.45;margin:20px 0 8px;
+}
+#chatView .msg h4,#chatView .msg .md-sec{
+  font-size:calc(15.5px * var(--ui-fs, 1));line-height:1.5;margin:16px 0 6px;
+}
+
+#chatView .msg ul,#chatView .msg ol{
+  margin:6px 0 14px;padding-left:22px;line-height:1.78;
+}
+#chatView .msg li{
+  margin:5px 0;font-size:calc(15.5px * var(--ui-fs, 1));line-height:1.78;
+}
+#chatView .msg li::marker{color:var(--ink-3);font-weight:500}
+
+#chatView .msg blockquote{
+  margin:14px 0;padding:10px 14px;
+  border-left:3px solid var(--line-2);border-radius:0 10px 10px 0;
+  background:var(--ground);color:var(--ink-2);
+  font-size:calc(14.5px * var(--ui-fs, 1));line-height:1.7;
+}
+#chatView .msg code{
+  font-family:"JetBrains Mono","Cascadia Code","SFMono-Regular",Consolas,monospace;
+  background:var(--surface-2);border:0;border-radius:5px;
+  padding:2px 6px;font-size:.88em;color:var(--ink);
+}
+#chatView .msg pre{
+  margin:14px 0;padding:14px 16px;
+  background:var(--ground);border:1px solid var(--line);border-radius:12px;
+  font-family:"JetBrains Mono","Cascadia Code","SFMono-Regular",Consolas,monospace;
+  font-size:calc(13px * var(--ui-fs, 1));line-height:1.65;overflow:auto;
+}
+#chatView .msg pre code{background:transparent;padding:0;font-size:inherit}
+
+#chatView .msg .mdtable-wrap{
+  margin:14px 0;border:1px solid var(--line);border-radius:12px;
+  background:var(--surface);box-shadow:var(--shadow-card);overflow:auto;
+}
+#chatView .msg .mdtable{font-size:calc(13.5px * var(--ui-fs, 1))}
+#chatView .msg .mdtable th{
+  background:var(--ground);color:var(--ink-2);font-weight:600;
+  padding:9px 12px;border-bottom:1px solid var(--line);
+}
+#chatView .msg .mdtable td{
+  padding:9px 12px;border-bottom:1px solid var(--line-soft);color:var(--ink);
+}
+#chatView .msg .mdtable tbody tr:nth-child(even){background:transparent}
+#chatView .msg .mdtable tbody tr:hover{background:var(--ground)}
+
+#chatView .thinkbox,#chatView .tracebox{
+  margin:8px 0 12px;border:1px solid var(--line-soft);border-radius:10px;
+  background:var(--ground);padding:4px 10px;
+}
+#chatView .thinkbox > summary,#chatView .tracebox > summary{
+  padding:5px 2px;font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-3);font-weight:500;
+}
+#chatView .msg .msg-actions{
+  margin-top:8px;padding-top:0;border-top:0;gap:4px;opacity:.55;
+}
+#chatView .msg:hover .msg-actions,#chatView .msg:focus-within .msg-actions{opacity:1}
+#chatView .msg-actions .mdt-btn{
+  height:26px;padding:0 10px;border:0;border-radius:var(--r-pill);
+  background:transparent;color:var(--ink-3);font-size:calc(12px * var(--ui-fs, 1));
+}
+#chatView .msg-actions .mdt-btn:hover{background:var(--surface-2);color:var(--ink)}
 """
 
