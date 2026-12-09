@@ -2022,6 +2022,33 @@ function stageProgressHtml(d){
     '<div class="hp-steps">' + steps + '</div></div>';
 }
 
+function detectCloudAttachments(rawText){
+  var txt = String(rawText || '').replace(/&nbsp;/gi, ' ');
+  if(!txt) return null;
+  var hasHint = /(超大附件|云附件|云盘附件|文件中转站|进入下载页面|wx\.mail\.qq\.com\/ftn\/|mail\.qq\.com\/cgi-bin\/ftn|fs\.163\.com|mail\.163\.com\/large-attachment|pan\.baidu\.com|alipan\.com|aliyundrive\.com|weiyun\.com)/i.test(txt);
+  if(!hasHint) return null;
+  var urlRe = /https?:\/\/[^\s"'<>）)\u3000\uFF0C\u3002]+/gi;
+  var allUrls = txt.match(urlRe) || [];
+  var urls = [];
+  allUrls.forEach(function(u){
+    var clean = u.replace(/[.,;!?，。；！？]+$/, '');
+    if(/(ftn|download|attach|cloud|pan\.baidu|alipan|aliyundrive|weiyun|163\.com|qq\.com)/i.test(clean) && urls.indexOf(clean) < 0){
+      urls.push(clean);
+    }
+  });
+  if(!urls.length && allUrls.length) urls.push(allUrls[0].replace(/[.,;!?，。；！？]+$/, ''));
+  /* 尝试从原文提取文件名 + 大小（如：段西明简历及证明材料 (2).rar (95.4MB, 2027年1月7日 21:49)） */
+  var files = [];
+  var fileRe = /([^\r\n：:]{1,80}\.(?:rar|zip|7z|pdf|docx?|pptx?|xlsx?|tar\.gz)(?:\s*\([^)\r\n]{2,60}\))?)/gi;
+  var m;
+  while((m = fileRe.exec(txt)) !== null){
+    var f = m[1].trim();
+    if(f && files.indexOf(f) < 0) files.push(f);
+    if(files.length >= 3) break;
+  }
+  return {urls: urls, files: files};
+}
+
 function fullDetail(d){
   var stage = d.stage || '';
   /* 复核状态（2026-11-02 修）：后端把它存在 `applications.status` 里，值为「已确认」，
@@ -2420,6 +2447,26 @@ function fullDetail(d){
     (groups.length > _subShown.length
       ? '<span class="srcmeta srccount">更早的 ' +
         (groups.length - _subShown.length) + ' 份简历未展开</span>' : '');
+  var cloudAtt = detectCloudAttachments(d.raw_text);
+  var cloudAttHtml = cloudAtt
+    ? '<div class="cloud-att-box">' +
+        '<div class="cloud-att-head">' +
+          '<span class="cloud-att-tag">☁ 超大附件 / 外链未自动抓取</span>' +
+          '<span class="hint">邮件附件体积过大或以云盘链接发送，需手动打开下载后补充上传</span>' +
+        '</div>' +
+        (cloudAtt.files.length
+          ? '<div class="cloud-att-files">' + cloudAtt.files.map(function(f){
+              return '<span class="cloud-att-file">' + esc(f) + '</span>';
+            }).join('') + '</div>'
+          : '') +
+        (cloudAtt.urls.length
+          ? '<div class="cloud-att-acts">' + cloudAtt.urls.map(function(u, idx){
+              return '<a class="btn sm primary" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' +
+                (cloudAtt.urls.length > 1 ? ('打开下载页面 ' + (idx + 1) + ' ↗') : '打开下载页面 ↗') + '</a>';
+            }).join('') + '</div>'
+          : '') +
+      '</div>'
+    : '';
   var srcRow = '<div class="srcbar">' +
     '<span class="srck">投递来源' +
       (subCount ? '<span class="subcount' + (sameCount ? ' dup' : '') + '">投递 ' +
@@ -2442,7 +2489,8 @@ function fullDetail(d){
             : '') +
           srcFileRows +
         '</span>'
-      : '<span class="srcfiles"><span class="srcfile"><span class="srcmeta">无简历原件</span></span></span>') +
+      : (cloudAtt ? '' : '<span class="srcfiles"><span class="srcfile"><span class="srcmeta">无简历原件</span></span></span>')) +
+    cloudAttHtml +
   '</div>';
 
   /* 档案操作条独立于个人信息：横跨右侧详情栏，滚动时固定在右上角。
@@ -2556,6 +2604,10 @@ function fullDetail(d){
       if(d.offer_sent_at){
         tags += '<span class="chipl offerchip" title="录用函日期">录用函 ' +
           esc(String(d.offer_sent_at).slice(5, 10).replace('-', '/')) + '</span>';
+      }
+      if(cloudAtt){
+        tags += '<button type="button" class="chipl cloud-att-pill" title="检测到邮件含超大附件/外链，点击前往「简历」页下载" ' +
+          'onclick="var t=document.querySelector(\'.cockpit-tab[data-cockpit-tab=resume]\');if(t)t.click();">☁ 含超大附件（未自动抓取）</button>';
       }
       if(parseFailed){
         tags += '<span class="chipl flagbad" title="简历原文未能解析，需打开原件人工核对">' +

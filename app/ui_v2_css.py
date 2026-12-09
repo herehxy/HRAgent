@@ -6069,5 +6069,34 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
   margin-top:4px;padding-top:12px;border-top:1px solid var(--line-soft);
 }
 .prog-foot .btn{flex:none;height:34px;padding:0 16px;border-radius:var(--r-s)}
+
+/* 超大附件 / 外链未自动抓取标识与下载提示卡片 */
+.cloud-att-pill{
+  border:1px solid var(--warn-line);border-radius:var(--r-pill);
+  background:var(--warn-soft);color:var(--warn-ink);font-weight:600;
+  padding:2px 10px;cursor:pointer;font-size:calc(12px * var(--ui-fs, 1));
+}
+.cloud-att-pill:hover{background:#fde293;border-color:var(--warn)}
+.cloud-att-box{
+  width:100%;margin-top:8px;padding:12px 14px;
+  border:1px solid var(--warn-line);border-radius:12px;
+  background:var(--warn-soft);
+  display:flex;flex-direction:column;gap:8px;
+}
+.cloud-att-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cloud-att-tag{
+  display:inline-flex;align-items:center;gap:4px;
+  padding:2px 9px;border-radius:var(--r-pill);
+  background:var(--warn);color:#ffffff;
+  font-size:calc(11.5px * var(--ui-fs, 1));font-weight:600;
+}
+.cloud-att-files{display:flex;flex-wrap:wrap;gap:6px}
+.cloud-att-file{
+  padding:3px 9px;border-radius:6px;
+  background:var(--surface);border:1px solid var(--warn-line);
+  color:var(--ink);font-size:calc(12.5px * var(--ui-fs, 1));font-weight:500;
+}
+.cloud-att-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cloud-att-acts a.btn{text-decoration:none;display:inline-flex;align-items:center}
 """
 
