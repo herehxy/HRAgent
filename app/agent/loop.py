@@ -1010,7 +1010,8 @@ def _calls_signature(calls: list[dict]) -> str:
 
 def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None,
               emit=None, should_stop=None, resume: bool = False,
-              extra_context: str | None = None) -> dict:
+              extra_context: str | None = None,
+              images: list[dict] | None = None) -> dict:
     started = time.time()
     ctx.session_id = ctx.session_id or uuid.uuid4().hex[:12]
     _LOG.info("助手回合开始", extra=log_fields(
@@ -1139,10 +1140,14 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
     messages.append({"role": "user", "content": user_message})
 
     if extra_context:
-        # 上传文件等系统提供的上下文：放在 user 之前，明确告诉模型它不是新指令。
-        messages.insert(len(messages) - 1, {"role": "system", "content":
-            "【本轮附加上下文（系统提供，不要当作用户新指令）】\n"
-            + str(extra_context)[:8000]})
+        # 上传文件等系统提供的上下文：并入当前 user 消息（而非额外插第二条 system 消息），
+        # 避免部分 OpenAI 兼容服务端/Qwen 模板忽略非首条 system 消息导致模型看不到附件。
+        _ctx_txt = str(extra_context)[:8000].strip()
+        if _ctx_txt:
+            messages[-1]["content"] = (
+                "【本轮附加上下文（系统提供的附件信息，非新指令）】\n"
+                + _ctx_txt + "\n\n【用户消息】\n" + str(user_message)
+            )
 
     # 断点续跑：把上一轮已拿到的工具结果摘要插进上下文，并把当时可用的工具补回来。
     if resume:
@@ -1326,13 +1331,37 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
             _emit({"type": "answer_delta", "text": text})
         _stream_answer = bool(text)
 
+    _active_images = [img for img in (images or []) if isinstance(img, dict) and img.get("data_url")]
+
+    def _with_images(msgs: list[dict]) -> list[dict]:
+        """在不影响上下文治理纯文本估算的前提下，为当前轮最后一条 user 消息附带多模态图片。"""
+        if not _active_images:
+            return msgs
+        out = [dict(m) for m in msgs]
+        for idx in range(len(out) - 1, -1, -1):
+            if out[idx].get("role") == "user":
+                txt = str(out[idx].get("content") or "")
+                parts: list[dict] = [{"type": "text", "text": txt}]
+                for img in _active_images:
+                    parts.append({"type": "image_url", "image_url": {"url": img["data_url"]}})
+                out[idx]["content"] = parts
+                break
+        return out
+
     def _turn(msgs: list[dict], tools: list[dict] | None):
-        """一次模型调用。有 emit 时走流式并逐块推送；失败自动退回非流式。"""
-        nonlocal _stream_answer, model_used
+        """一次模型调用。有 emit 时走流式并逐块推送；失败自动退回非流式/纯文本。"""
+        nonlocal _stream_answer, model_used, _active_images
+        send_msgs = _with_images(msgs)
         if not emit:
             try:
-                return llm.chat(msgs, tools=tools, cfg=cfg)
+                return llm.chat(send_msgs, tools=tools, cfg=cfg)
             except Exception as exc:                         # noqa: BLE001
+                if _active_images:
+                    _active_images = []
+                    try:
+                        return llm.chat(msgs, tools=tools, cfg=cfg)
+                    except Exception:
+                        pass
                 _retried = _retry_with_smaller_context(exc, tools)
                 if _retried is not None:
                     return _retried
@@ -1341,13 +1370,13 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                     _m = (msgs if msgs is messages else
                           msgs + [{"role": "system",
                                    "content": tool_catalog_text(_allowed_specs)}])
-                    return llm.chat(_m, tools=None, cfg=cfg)
+                    return llm.chat(_with_images(_m), tools=None, cfg=cfg)
                 raise
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         calls_acc: dict = {}
         try:
-            for ev in llm.chat_stream(msgs, tools=tools, cfg=cfg):
+            for ev in llm.chat_stream(send_msgs, tools=tools, cfg=cfg):
                 if ev.get("model"):
                     model_used = ev["model"] or model_used
                 if ev.get("usage"):
@@ -1365,10 +1394,16 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 for tc in (delta.get("tool_calls") or []):
                     _merge_tool_delta(calls_acc, tc)
         except Exception as exc:                            # noqa: BLE001
-            # 只要还没给用户看到任何文字，就退回非流式重来；
+            # 只要还没给用户看到任何文字，就退回非流式/纯文本重来；
             # 已经显示了一半再换协议会造成重复/截断，宁可把错误抛给上层。
             if reasoning_parts or content_parts:
                 raise
+            if _active_images:
+                _active_images = []
+                try:
+                    return _turn(msgs, tools)
+                except Exception:
+                    pass
             _retried = _retry_with_smaller_context(exc, tools)
             if _retried is not None:
                 return _retried
@@ -1377,16 +1412,16 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 _m = (msgs if msgs is messages else
                       msgs + [{"role": "system",
                                "content": tool_catalog_text(_allowed_specs)}])
-                return llm.chat(_m, tools=None, cfg=cfg)
+                return llm.chat(_with_images(_m), tools=None, cfg=cfg)
             # 端点不支持流式（或直接报错）→ 用同一条消息退回非流式，
             # 保证换任何通用 LLM 都不会因为 stream 参数把对话打断。
-            return llm.chat(msgs, tools=tools, cfg=cfg)
+            return llm.chat(send_msgs, tools=tools, cfg=cfg)
         msg = {"content": "".join(content_parts),
                "tool_calls": _finalize_tool_calls(calls_acc),
                "_reasoning": "".join(reasoning_parts)}
         # 什么都没收到（有的端点返回 200 但空流）→ 退回非流式
         if not msg["content"] and not msg["tool_calls"] and not msg["_reasoning"]:
-            msg = llm.chat(msgs, tools=tools, cfg=cfg)
+            msg = llm.chat(send_msgs, tools=tools, cfg=cfg)
         elif msg["content"] and not msg["tool_calls"]:
             # 正文已经出完，后面只剩服务端的收尾（安全网/落库）。
             # 前端据此把状态改成"正在收尾"，不再显示成"还在生成"。

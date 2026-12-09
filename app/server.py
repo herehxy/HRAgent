@@ -6257,11 +6257,67 @@ class ChatReq(BaseModel):
     history: list[dict] | None = None
     #: 断点续跑：上一轮因预算停止时，服务端保留了工具结果摘要
     resume: bool = False
-    #: 本轮附加上下文（例如用户刚上传的文件），只作为 system 注入，不改用户原话
+    #: 本轮附加上下文（例如用户刚上传的文件），并入本轮 user 消息上下文
     extra_context: str | None = None
+    #: 本轮聊天临时附件 token 列表（用于把图片直接以多模态 image_url 传给模型）
+    attachments: list[str] | None = None
     # v4.0.17：一条会话的稳定 id。前端“新对话”生成，后续每轮都带同一个值；
     # 不传时仍按旧行为每次生成随机 id（兼容脚本/旧客户端）。
     session_id: str | None = None
+
+
+_CHAT_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
+
+
+def _load_chat_images(tokens: list[str] | None) -> list[dict]:
+    """把聊天临时附件中的图片转成 data URL，供多模态 LLM 直接看图。"""
+    if not tokens:
+        return []
+    import base64
+    import io
+    out: list[dict] = []
+    seen: set[str] = set()
+    for raw_tok in tokens:
+        tok = str(raw_tok or "").strip()
+        if not tok or tok in seen:
+            continue
+        seen.add(tok)
+        folder = _chat_upload_dir(tok)
+        if not folder or not os.path.isdir(folder):
+            continue
+        try:
+            names = [n for n in os.listdir(folder) if not n.startswith(".")]
+        except OSError:
+            continue
+        for name in names:
+            if not name.lower().endswith(_CHAT_IMAGE_EXTS):
+                continue
+            fpath = os.path.join(folder, name)
+            try:
+                from PIL import Image
+                with Image.open(fpath) as im:
+                    im = im.convert("RGB")
+                    if max(im.size) > 1600:
+                        im.thumbnail((1600, 1600), Image.LANCZOS)
+                    buf = io.BytesIO()
+                    im.save(buf, format="JPEG", quality=85, optimize=True)
+                    raw = buf.getvalue()
+                    mime = "image/jpeg"
+            except Exception:
+                try:
+                    with open(fpath, "rb") as fh:
+                        raw = fh.read()
+                    if len(raw) > 2 * 1024 * 1024:
+                        continue
+                    ext = os.path.splitext(name)[1].lower().lstrip(".")
+                    mime = f"image/{'jpeg' if ext == 'jpg' else (ext or 'png')}"
+                except OSError:
+                    continue
+            b64 = base64.b64encode(raw).decode("ascii")
+            out.append({"name": name, "data_url": f"data:{mime};base64,{b64}"})
+            if len(out) >= 4:
+                return out
+    return out
 
 
 class FocusReq(BaseModel):
@@ -6308,7 +6364,8 @@ def api_agent_chat(req: ChatReq, x_tp_token: str | None = Header(default=None, a
         _begin_agent_run(ctx, req.message)
         try:
             out = run_agent(req.message, ctx, req.history, resume=bool(req.resume),
-                            extra_context=req.extra_context)
+                            extra_context=req.extra_context,
+                            images=_load_chat_images(req.attachments))
         except Exception as exc:                          # noqa: BLE001
             _abort_agent_run(ctx.run_id, f"{type(exc).__name__}: {exc}")
             raise
@@ -6407,7 +6464,8 @@ def api_agent_chat_stream(req: ChatReq,
             try:
                 out = run_agent(req.message, ctx, req.history, emit=_emit,
                                 should_stop=cancel.is_set, resume=bool(req.resume),
-                                extra_context=req.extra_context)
+                                extra_context=req.extra_context,
+                                images=_load_chat_images(req.attachments))
                 out["session"] = {"role": s["role"], "mode": s.get("mode")}
                 _LOG.info("助手运行结束", extra=_log_fields(
                     answer_chars=len(str((out or {}).get("answer") or "")),

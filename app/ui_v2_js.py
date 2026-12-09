@@ -11955,7 +11955,8 @@ async function askAgentNonStream(q, holder, gen, resumeFlag, extraCtx){
   var r = await api('/api/agent/chat', {method:'POST',
     headers:{'Content-Type':'application/json'},
     body: JSON.stringify({message: q, history: CHAT, session_id: convId,
-                          resume: !!resumeFlag, extra_context: extraCtx || ''}),
+                          resume: !!resumeFlag, extra_context: extraCtx || '',
+                          attachments: (opts && opts.attachments) || []}),
     signal: ctrl.signal});
   if(CHAT_CTRL === ctrl){
     CHAT_CTRL = null;
@@ -12176,11 +12177,16 @@ function _pendingUploadContext(){
       state = '已由 HR 批准入库' + (x.summary ? ('：' + x.summary) : '');
     }else{
       anyPending = true;
-      state = x.status === 'done'
-        ? ('已解析，未入库' + (x.summary ? ('：' + x.summary) : ''))
-        : (x.status === 'error'
-            ? ('解析失败，未入库' + (x.summary ? ('：' + x.summary) : '') + '，不要臆测内容')
-            : '仍在解析中，未入库，不要臆测内容');
+      if(x.kind === 'image' && x.token){
+        state = '图片附件，已直接随本轮消息发送原图给模型，未入库' +
+          (x.status === 'done' && x.summary ? ('；OCR 辅助：' + x.summary) : '');
+      }else{
+        state = x.status === 'done'
+          ? ('已解析，未入库' + (x.summary ? ('：' + x.summary) : ''))
+          : (x.status === 'error'
+              ? ('解析失败，未入库' + (x.summary ? ('：' + x.summary) : '') + '，不要臆测内容')
+              : '仍在解析中，未入库，不要臆测内容');
+      }
     }
     lines.push('- ' + x.name + '（' + state + '）');
     if(x.status === 'done' && x.text){
@@ -12501,6 +12507,7 @@ async function askAgent(override){
   }
   var extraCtx = _pendingUploadContext();
   var turnAtts = _uploadSnapshot();
+  var turnAttTokens = turnAtts.map(function(a){ return a.token || ''; }).filter(Boolean);
   /* 只上传了文件、没写文字时，点发送也应该把附件发出去。 */
   if(!sendQ && turnAtts.length){ sendQ = '请查看我上传的文件'; q = sendQ; }
   if(!sendQ) return;
@@ -12667,7 +12674,8 @@ async function askAgent(override){
     var resp = await fetch('/api/agent/chat/stream', {method:'POST',
       headers: hdr(),
       body: JSON.stringify({message: sendQ, history: CHAT, session_id: convId,
-                            resume: resumeFlag, extra_context: extraCtx}),
+                            resume: resumeFlag, extra_context: extraCtx,
+                            attachments: turnAttTokens}),
       signal: CHAT_CTRL.signal});
     if(resp.status === 401 && AUTH_ENABLED){
       setToken(''); ME = null;
