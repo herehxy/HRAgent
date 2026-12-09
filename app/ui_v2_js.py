@@ -3876,20 +3876,31 @@ async function progressStop(taskId){
   toast(r.message || '已请求停止');
 }
 function setIngestBusy(on, source){
-  ['btnIngestMail', 'btnIngestDir'].forEach(function(id){
+  var mailBtn = document.getElementById('btnIngestMail');
+  if(mailBtn){
+    if(on){
+      mailBtn.dataset.old = mailBtn.dataset.old || mailBtn.textContent;
+      /* 邮箱收取按钮不禁用：弹窗被误关后，点此可重新打开进度窗或停止任务。 */
+      mailBtn.disabled = false;
+      mailBtn.classList.add('busy');
+      mailBtn.textContent = '收取中…（点此看进度）';
+    }else if(mailBtn.dataset.old){
+      mailBtn.disabled = false;
+      mailBtn.classList.remove('busy');
+      mailBtn.textContent = mailBtn.dataset.old;
+    }
+  }
+  /* 其余导入入口保持原名称不变，在任务运行期间禁用，避免并发排队与进度弹窗互相覆盖。 */
+  ['btnIngestDir', 'btnUpload'].forEach(function(id){
     var b = document.getElementById(id);
     if(!b) return;
     if(on){
-      b.dataset.old = b.dataset.old || b.textContent;
-      /* **不禁用** —— 任务在跑的时候点它要能重新打开进度窗
-         （原版口径：弹窗被误关后，这是唯一能回到"停止"按钮的路）。 */
+      if(b.dataset.oldTitle === undefined) b.dataset.oldTitle = b.title || '';
+      b.disabled = true;
+      b.title = '当前有导入任务正在运行，完成后可用';
+    }else{
       b.disabled = false;
-      b.classList.add('busy');
-      b.textContent = '收取中…（点此看进度）';
-    }else if(b.dataset.old){
-      b.disabled = false;
-      b.classList.remove('busy');
-      b.textContent = b.dataset.old;
+      if(b.dataset.oldTitle !== undefined) b.title = b.dataset.oldTitle;
     }
   });
 }
@@ -4170,7 +4181,26 @@ async function waitUploadTask(tid, meta, name){
   }
   return {status:'error', message:'解析等待超时（任务仍在后台继续）'};
 }
+var __uploading = false;
+function setUploadBtnsDisabled(on){
+  ['btnIngestMail', 'btnIngestDir', 'btnUpload'].forEach(function(id){
+    var b = document.getElementById(id);
+    if(!b) return;
+    if(on){
+      if(b.dataset.oldTitle === undefined) b.dataset.oldTitle = b.title || '';
+      b.disabled = true;
+      b.title = '当前有上传导入任务正在运行，完成后可用';
+    }else{
+      b.disabled = false;
+      if(b.dataset.oldTitle !== undefined) b.title = b.dataset.oldTitle;
+    }
+  });
+}
 async function doUpload(files, label){
+  if(__ingesting || __uploading){
+    toast('当前已有导入任务正在运行，请等待完成后再操作', 'warn');
+    return;
+  }
   var arr = Array.prototype.filter.call(files || [], function(f){
     return !/^[.~]/.test(String(f.name || '')) &&
       /[.](jpe?g|png|bmp|webp|tiff?|pdf|docx?|txt)$/i.test(f.name);
@@ -4180,25 +4210,40 @@ async function doUpload(files, label){
       body:'没有可上传的文件（支持图片 / PDF / Word / txt）'});
     return;
   }
+  __uploading = true;
+  setUploadBtnsDisabled(true);
+  try{
   /* 给出可数的进度：多份文件的裸字节上传常常十几秒，只弹一个 toast 之后界面就没反馈了*/
   setModalTitle(label || '上传简历文件');
   document.getElementById('edDlgBody').innerHTML =
-    '<div>' +
-      '<div style="font-size:calc(14px * var(--ui-fs, 1));color:var(--ink-2);margin-bottom:4px">正在上传 ' +
-        arr.length + ' 份文件</div>' +
+    '<div class="prog-box">' +
+      '<div class="prog-head">' +
+        '<span class="prog-desc">正在上传并解析 ' + arr.length + ' 份文件</span>' +
+        '<span class="prog-pct num" id="upPct">0%</span>' +
+      '</div>' +
       '<div class="progtrack"><div class="progfill" id="upFill" style="width:0%"></div></div>' +
-      '<div class="progmeta" id="upMeta">准备中…</div>' +
-    '</div>' +
-    '<div class="bar" style="margin-top:18px;justify-content:flex-end">' +
-      '<button class="btn" onclick="closeModal()">关掉（后台继续传）</button></div>';
+      '<div class="prog-status">' +
+        '<span class="progmeta" id="upMeta">准备中…</span>' +
+        '<span class="prog-count num" id="upCount">0 / ' + arr.length + '</span>' +
+      '</div>' +
+      '<div class="prog-foot">' +
+        '<span class="hint">关闭弹窗不会中断已发起的上传解析</span>' +
+        '<button type="button" class="btn" onclick="closeModal()">后台运行</button>' +
+      '</div>' +
+    '</div>';
   openEditorDlg();
   var fill = document.getElementById('upFill');
   var meta = document.getElementById('upMeta');
+  var pctEl = document.getElementById('upPct');
+  var cntEl = document.getElementById('upCount');
   var ok = 0, fail = 0, failedNames = [];
   for(var i = 0; i < arr.length; i++){
     var f = arr[i];
-    if(meta) meta.textContent = '第 ' + (i + 1) + ' / ' + arr.length + ' 份：' + f.name;
-    if(fill) fill.style.width = Math.round(i / arr.length * 100) + '%';
+    var pctNow = Math.round(i / arr.length * 100);
+    if(meta) meta.textContent = f.name;
+    if(cntEl) cntEl.textContent = (i + 1) + ' / ' + arr.length;
+    if(pctEl) pctEl.textContent = pctNow + '%';
+    if(fill) fill.style.width = pctNow + '%';
     try{
       /* 裸字节上传，文件名走 query。
          ⚠️ **不能用 multipart**（2026-10-20 修复：原来发 FormData，后端直接 422，
@@ -4232,6 +4277,7 @@ async function doUpload(files, label){
     }catch(e){ fail++; failedNames.push(f.name + '：网络错误'); }
   }
   if(fill) fill.style.width = '100%';
+  if(pctEl) pctEl.textContent = '100%';
   resultModal({
     title: label ? '导入完成' : '上传完成',
     kind: fail ? (ok ? 'warn' : 'danger') : 'ok',
@@ -4248,6 +4294,10 @@ async function doUpload(files, label){
   var finp = document.getElementById('upFolder');
   if(finp) finp.value = '';
   await load();
+  }finally{
+    __uploading = false;
+    setUploadBtnsDisabled(false);
+  }
 }
 function saveBlob(blob, name){
   var a = document.createElement('a');
