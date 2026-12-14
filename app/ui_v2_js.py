@@ -10532,7 +10532,7 @@ async function initChat(){
             '<svg viewBox="0 0 24 24" aria-hidden="true">' +
               '<path d="M12 20h9"></path>' +
               '<path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"></path>' +
-            '</svg><span>新对话</span></button>' +
+            '</svg></button>' +
         '</div>' +
         '<div class="chatmobhead">' +
           '<button class="btn sm" id="chatConvBtn" onclick="toggleChatConv()" ' +
