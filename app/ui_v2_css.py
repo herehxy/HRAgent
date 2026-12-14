@@ -6227,12 +6227,8 @@ html,body{background:var(--surface);color:var(--ink)}
 .side{
   background:var(--nav);border-right:1px solid var(--nav-line);
 }
-.side .sbrand{
-  height:36px;min-height:36px;line-height:1;
-}
 .side > button{
-  height:36px;min-height:36px;line-height:1;
-  color:var(--ink-3);border-radius:10px;
+  color:var(--ink-3);
 }
 .side > button:hover{background:var(--nav-hover);color:var(--ink)}
 .side > button.on{
