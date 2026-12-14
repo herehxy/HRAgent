@@ -6450,7 +6450,15 @@ html,body{background:var(--surface);color:var(--ink)}
     flex-direction:row!important;justify-content:flex-start!important;align-items:center!important;
     gap:10px!important;font-size:calc(13.5px * var(--ui-fs, 1))!important;line-height:1!important;
   }
-  .side > button[data-view] .ico{width:17px!important;height:17px!important;flex:0 0 17px}
+  .side > button[data-view] .ico{width:17px!important;height:17px!important;flex:0 0 17px;opacity:.92!important}
+  .side > button[data-view="chat"] .ico{color:#2563eb!important}
+  .side > button[data-view="pool"] .ico{color:#0284c7!important}
+  .side > button[data-view="schedule"] .ico{color:#16a34a!important}
+  .side > button[data-view="mail"] .ico{color:#ea580c!important}
+  .side > button[data-view="recruit"] .ico{color:#7c3aed!important}
+  .side > button[data-view="org"] .ico{color:#4f46e5!important}
+  .side > button[data-view="archive"] .ico{color:#64748b!important}
+  .side > button[data-view]:hover .ico,.side > button[data-view].on .ico{opacity:1!important}
   .side > button[data-view] span{display:inline!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .side .side-conv{
     flex:1 1 0;min-height:0;display:flex;flex-direction:column;
@@ -6473,6 +6481,12 @@ html,body{background:var(--surface);color:var(--ink)}
   .side .side-conv .chatconv-head-act:hover,
   .side .side-conv .chatconv-head-act.on{
     background:var(--nav-hover)!important;color:var(--ink)!important;
+  }
+  .side .side-conv #chatNew{
+    background:rgba(37,99,235,.10)!important;color:#2563eb!important;
+  }
+  .side .side-conv #chatNew:hover{
+    background:rgba(37,99,235,.18)!important;color:#1d4ed8!important;
   }
   .side .side-conv .chatconv-list{
     flex:1 1 0;min-height:0;overflow-y:auto;padding:0;
@@ -6605,6 +6619,23 @@ html,body{background:var(--surface);color:var(--ink)}
 }
 #chatView .chatwrap:has(.chatwelcome) .chatstatus{
   margin-bottom:auto!important;padding-bottom:8vh!important;text-align:center;
+}
+
+/* 29.8 顶部「智能助手」新建会话按钮 */
+#chatView .chathead{
+  display:flex;align-items:center;gap:10px;
+}
+.chathead-new{
+  display:inline-flex;align-items:center;gap:5px;
+  height:28px;padding:0 10px;border:0;border-radius:8px;
+  background:rgba(37,99,235,.08);color:#2563eb;
+  font-size:12.5px;font-weight:500;cursor:pointer;
+  transition:background-color .14s var(--ease),color .14s var(--ease);
+}
+.chathead-new:hover{background:rgba(37,99,235,.16);color:#1d4ed8}
+.chathead-new svg{
+  width:14px;height:14px;stroke:currentColor;fill:none;
+  stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;
 }
 """
 

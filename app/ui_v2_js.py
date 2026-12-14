@@ -10526,7 +10526,14 @@ async function initChat(){
     box.innerHTML =
       '<div class="chatconvmask" id="chatConvMask" onclick="closeChatConv()"></div>' +
       '<div class="chatwrap">' +
-        '<div class="chathead"><b>智能助手</b></div>' +
+        '<div class="chathead"><b>智能助手</b>' +
+          '<button type="button" class="chathead-new" id="chatHeadNew" ' +
+            'title="新建对话" aria-label="新建对话">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+              '<path d="M12 20h9"></path>' +
+              '<path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"></path>' +
+            '</svg><span>新对话</span></button>' +
+        '</div>' +
         '<div class="chatmobhead">' +
           '<button class="btn sm" id="chatConvBtn" onclick="toggleChatConv()" ' +
             'aria-controls="chatConvBox" aria-expanded="false">对话</button>' +
@@ -10611,6 +10618,10 @@ async function initChat(){
       var f = document.getElementById('chatFile');
       if(f) f.click();
     });
+    var _hn = document.getElementById('chatHeadNew');
+    if(_hn){
+      _hn.addEventListener('click', function(){ closeChatConv(); newChat(); });
+    }
     _bindUnifiedSidebar();
     var _cf = document.getElementById('chatFile');
     if(_cf){
