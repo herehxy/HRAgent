@@ -9435,7 +9435,10 @@ var CHAT_CONV_ID = '', CHAT_CONVS = [], CHAT_BOOTED = false;
 var CHAT_CAND_CTX = {};
 /* 会话列表折叠：超过 10 条只显示最近 10 条，其余收进「更早的会话」。
    CONV_FOLD_USER 记录用户是否手动点过，避免刷新/轮询又把列表自动展开。 */
-var CONV_FOLD_LIMIT = 10;
+var CONV_FOLD_LIMIT = 6;
+var CONV_SEARCH_Q = '';
+var CONV_MENU_EL = null;
+var CONV_MENU_ITEM = null;
 var CONV_FOLD_OPEN = false;
 var CONV_FOLD_USER = false;
 /* ---------- Mermaid 图表 → 内联 SVG ----------
@@ -10203,6 +10206,12 @@ function bindSchedule(box){
   });
 }
 
+function safeHref(url){
+  var u = String(url || '').trim();
+  if(!u || /[\s"'<>`]/.test(u)) return '';
+  if(/^(https?:\/\/|mailto:|\/|#|\.{1,2}\/)/i.test(u)) return u;
+  return '';
+}
 function mdLite(src){
   /* Markdown 渲染（2026-10-20 补齐）。原来这个函数只做标题/粗体/斜体/行内代码/单一列表，
      **模型做"全员对比"时输出的管道表格整块以原始 `|` 文本怼在页面上**
@@ -10250,10 +10259,11 @@ function mdLite(src){
     if(/结论|建议|下一步|重点|总览|摘要/.test(t)) return '<strong class="md-key">' + t + '</strong>';
     return m;
   });
-  /* 链接：放开到任意协议与相对路径（模型很爱写站内锚点）；javascript: 由白名单挡掉 */
+  /* 链接：经 safeHref() 协议白名单校验，拦截 javascript:/data:/vbscript: */
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(m, txt, url){
-    if(!/^(https?:\/\/|mailto:|\/|#|\.)/i.test(url)) return m;
-    return '<a href="' + url + '" target="_blank" rel="noopener">' + txt + '</a>';
+    var safe = safeHref(url);
+    if(!safe) return m;
+    return '<a href="' + safe + '" target="_blank" rel="noopener noreferrer">' + txt + '</a>';
   });
   /* ---- 逐行组装：表格 / 列表 / 段落 ---- */
   var lines = s.split(/\n/);
@@ -10515,10 +10525,20 @@ async function initChat(){
   if(!document.getElementById('chatLog')){
     box.innerHTML =
       '<div class="chatconv" id="chatConvBox" role="navigation" aria-label="历史对话">' +
-        '<div class="chatconv-head"><h3>对话</h3>' +
-          '<button class="btn sm" id="chatNew">新对话</button>' +
+        '<div class="chatconv-head"><h3>近期对话</h3>' +
+          '<button type="button" class="chatconv-head-act" id="chatConvSearchBtn" ' +
+            'title="搜索会话" aria-label="搜索会话" aria-expanded="false">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle>' +
+              '<path d="m20 20-3.5-3.5"></path></svg></button>' +
+          '<button type="button" class="chatconv-head-act" id="chatNew" ' +
+            'title="新对话" aria-label="新对话">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>' +
           '<button class="btn sm chatconv-close" onclick="closeChatConv()" ' +
             'aria-label="关闭对话列表">×</button></div>' +
+        '<div class="chatconv-search-wrap" id="chatConvSearchWrap" hidden>' +
+          '<input type="search" class="chatconv-search" id="chatConvSearch" ' +
+            'placeholder="搜索会话标题…" autocomplete="off" aria-label="搜索会话标题">' +
+        '</div>' +
         '<div class="chatconv-list" id="chatConvList"></div>' +
         '<div class="chatconv-foldbar" id="chatConvFold" hidden></div>' +
       '</div>' +
@@ -10532,6 +10552,10 @@ async function initChat(){
         '</div>' +
         '<div class="chatlog" id="chatLog"></div>' +
         '<div class="chatinput">' +
+          '<button type="button" class="chat-scroll-btn" id="chatScrollBottom" ' +
+            'aria-label="回到底部" title="回到底部">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"></path>' +
+              '<path d="m6 13 6 6 6-6"></path></svg></button>' +
           '<input type="file" id="chatFile" style="display:none" multiple ' +
             'accept=".pdf,.doc,.docx,.txt,.md,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff">' +
           '<div class="ciwrap">' +
@@ -10543,10 +10567,10 @@ async function initChat(){
                 'title="上传简历，或直接在输入框粘贴图片/文件">+</button>' +
               '<textarea id="chatIn" rows="3" aria-label="给智能助手发消息" ' +
                 'placeholder="输入指令或问题，Enter 发送"></textarea>' +
-              '<button class="btn primary" id="chatSend" aria-label="发送" title="发送">' +
+              '<button class="btn primary is-empty" id="chatSend" disabled aria-label="发送" title="发送">' +
                 '<svg class="ci-ico ci-enter" viewBox="0 0 24 24" aria-hidden="true">' +
-                  '<path d="M19 6v6a3 3 0 0 1-3 3H6"></path>' +
-                  '<path d="m10 11-4 4 4 4"></path></svg>' +
+                  '<path d="M12 19V5"></path>' +
+                  '<path d="m6 11 6-6 6 6"></path></svg>' +
                 '<svg class="ci-ico ci-stop" viewBox="0 0 24 24" aria-hidden="true">' +
                   '<rect x="7.5" y="7.5" width="9" height="9" rx="2"></rect></svg>' +
               '</button>' +
@@ -10584,12 +10608,44 @@ async function initChat(){
     inp.addEventListener('keydown', function(ev){
       if(ev.key === 'Enter' && !ev.shiftKey){ ev.preventDefault(); askAgent(); }
     });
-    inp.addEventListener('input', function(){ chatGrow(inp); });
-    setTimeout(function(){ chatGrow(inp); }, 0);
+    inp.addEventListener('input', function(){ chatGrow(inp); syncChatSendState(); });
+    setTimeout(function(){ chatGrow(inp); syncChatSendState(); }, 0);
     document.getElementById('chatSend').addEventListener('click', function(){
       if(CHAT_CTRL) stopRunningChat();
       else askAgent();
     });
+    var _scrollBtn = document.getElementById('chatScrollBottom');
+    var _chatLogEl = document.getElementById('chatLog');
+    if(_chatLogEl){
+      _chatLogEl.addEventListener('scroll', syncChatScrollBtn, {passive: true});
+    }
+    if(_scrollBtn){
+      _scrollBtn.addEventListener('click', function(){
+        var l = document.getElementById('chatLog');
+        if(l) l.scrollTo({top: l.scrollHeight, behavior: 'smooth'});
+      });
+    }
+    var _convListEl = document.getElementById('chatConvList');
+    if(_convListEl){
+      _convListEl.addEventListener('scroll', closeConvMenu, {passive: true});
+    }
+    var _sBtn = document.getElementById('chatConvSearchBtn');
+    var _sWrap = document.getElementById('chatConvSearchWrap');
+    var _sInp = document.getElementById('chatConvSearch');
+    if(_sBtn && _sWrap && _sInp){
+      _sBtn.addEventListener('click', function(){
+        var open = _sWrap.hidden;
+        _sWrap.hidden = !open;
+        _sBtn.classList.toggle('on', open);
+        _sBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if(open){ _sInp.focus(); }
+        else { _sInp.value = ''; CONV_SEARCH_Q = ''; renderConvList(); }
+      });
+      _sInp.addEventListener('input', function(){
+        CONV_SEARCH_Q = String(_sInp.value || '').trim().toLowerCase();
+        renderConvList();
+      });
+    }
     document.getElementById('chatAttach').addEventListener('click', function(){
       var f = document.getElementById('chatFile');
       if(f) f.click();
@@ -10721,17 +10777,71 @@ function ensureConvInList(cid, q){
   CHAT_CONVS = list;
   renderConvList();
 }
+function closeConvMenu(){
+  if(CONV_MENU_EL){ CONV_MENU_EL.remove(); CONV_MENU_EL = null; }
+  if(CONV_MENU_ITEM){ CONV_MENU_ITEM.classList.remove('menu-open'); CONV_MENU_ITEM = null; }
+}
+function openConvMenu(ev, cid){
+  if(ev){ ev.stopPropagation(); ev.preventDefault(); }
+  var btn = ev && ev.currentTarget;
+  var item = btn && btn.closest ? btn.closest('.chatconv-item') : null;
+  if(CONV_MENU_EL && CONV_MENU_ITEM === item){ closeConvMenu(); return; }
+  closeConvMenu();
+  if(!btn) return;
+  var rect = btn.getBoundingClientRect();
+  var menu = document.createElement('div');
+  menu.className = 'cc-float-menu';
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML =
+    '<button type="button" role="menuitem" data-act="rename">重命名</button>' +
+    '<button type="button" role="menuitem" class="danger" data-act="delete">删除会话</button>';
+  menu.addEventListener('click', function(e){
+    e.stopPropagation();
+    var actBtn = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
+    if(!actBtn) return;
+    var act = actBtn.getAttribute('data-act');
+    closeConvMenu();
+    if(act === 'rename') renameConversation(cid);
+    else if(act === 'delete') deleteConversation(cid);
+  });
+  document.body.appendChild(menu);
+  var mw = menu.offsetWidth || 136, mh = menu.offsetHeight || 76;
+  var left = Math.min(Math.max(8, rect.right - mw), window.innerWidth - mw - 8);
+  var top = rect.bottom + 4;
+  if(top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 4);
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+  CONV_MENU_EL = menu;
+  CONV_MENU_ITEM = item;
+  if(item) item.classList.add('menu-open');
+}
+if(!window.__convMenuBound){
+  window.__convMenuBound = true;
+  document.addEventListener('click', function(){ closeConvMenu(); });
+  window.addEventListener('resize', function(){ closeConvMenu(); });
+}
 function renderConvList(){
+  closeConvMenu();
   var box = document.getElementById('chatConvList');
   if(!box) return;
   /* restoreView 在脚本前部就会进入 initChat → newChat，而 CHAT_CONVS 的 var
      赋值在脚本后部；此处必须容错，否则首屏直接抛 undefined.length，左侧会话列表不再加载。 */
   var convs = CHAT_CONVS || [];
+  var q = CONV_SEARCH_Q || '';
+  if(q){
+    convs = convs.filter(function(c){
+      return String(c.title || '新对话').toLowerCase().indexOf(q) >= 0;
+    });
+  }
   if(!convs.length){
-    box.innerHTML = '<div class="chatconv-empty">还没有对话<br>点「新对话」开始</div>';
+    box.innerHTML = q
+      ? '<div class="chatconv-empty">没有匹配的会话</div>'
+      : '<div class="chatconv-empty">还没有对话</div>';
+    var fbox0 = document.getElementById('chatConvFold');
+    if(fbox0){ fbox0.hidden = true; fbox0.innerHTML = ''; }
     return;
   }
-  var folded = convs.length > CONV_FOLD_LIMIT && !CONV_FOLD_OPEN;
+  var folded = !q && convs.length > CONV_FOLD_LIMIT && !CONV_FOLD_OPEN;
   var shown = folded ? convs.slice(0, CONV_FOLD_LIMIT) : convs;
   var html = shown.map(function(c){
     var active = (c.id === CHAT_CONV_ID) ? ' on' : '';
@@ -10739,27 +10849,26 @@ function renderConvList(){
     var live = !!(CHAT_CTRL && RUN_CONV_ID === c.id);
     var meta = live
       ? '<span class="cc-live">生成中…</span>'
-      : ((c.message_count || 0) + ' 轮 · ' + esc(String(c.updated_at || '').slice(5, 16)));
+      : esc(String(c.updated_at || '').slice(5, 10));
     return '<div class="chatconv-item' + active + '">' +
       '<button type="button" class="cc-open" aria-current="' +
         (active ? 'true' : 'false') + '" ' +
+        'title="' + esc(title) + '" ' +
         'onclick="closeChatConv();openConversation(\'' + esc(c.id) + '\')">' +
         '<span class="cc-title">' + esc(title) + '</span>' +
         '<span class="cc-meta">' + meta + '</span>' +
       '</button>' +
-      '<button class="cc-ren" title="重命名" aria-label="重命名会话" ' +
-        'onclick="renameConversation(\'' + esc(c.id) + '\')">✎</button>' +
-      '<button class="cc-del" title="删除会话" aria-label="删除会话" ' +
-        'onclick="deleteConversation(\'' + esc(c.id) + '\')">×</button></div>';
+      '<button type="button" class="cc-more" title="更多操作" aria-label="更多操作" ' +
+        'onclick="openConvMenu(event,\'' + esc(c.id) + '\')">⋯</button></div>';
   }).join('');
-  if(convs.length > CONV_FOLD_LIMIT){
+  if(!q && convs.length > CONV_FOLD_LIMIT){
     var more = convs.length - CONV_FOLD_LIMIT;
     var fbox = document.getElementById('chatConvFold');
     if(fbox){
       fbox.hidden = false;
       fbox.innerHTML = '<button type="button" class="chatconv-fold" aria-expanded="' +
         (folded ? 'false' : 'true') + '" onclick="toggleConvFold()">' +
-        (folded ? ('更早的会话（' + more + '）') : '收起更早的会话') +
+        (folded ? ('展开其余 ' + more + ' 个会话') : '收起') +
         '<span aria-hidden="true">' + (folded ? '▾' : '▴') + '</span></button>';
     }
   }else{
@@ -10810,13 +10919,14 @@ function renderWelcome(){
   var asks = chatAsksLoad();
   log.innerHTML = '<div class="chatwelcome" id="chatWelcome">' +
     '<h2>今天想先处理哪件事？</h2>' +
-    '<p>查人、推进流程、汇总招聘进度都可以直接说。写操作会先停在「待确认提案」，你确认后才生效。</p>' +
     '<div class="cw-asks">' + asks.map(function(q){
       return '<button class="cw-card" data-q="' + esc(q) + '">' +
         '<span class="cw-q">' + esc(q) + '</span></button>';
     }).join('') + '</div>' +
     '<div class="cw-config"><button class="btn sm" onclick="chatAsksConfig()">' +
       '配置这些问题</button></div></div>';
+  syncChatScrollBtn();
+  syncChatSendState();
   Array.prototype.forEach.call(log.querySelectorAll('.cw-card'), function(b){
     b.addEventListener('click', function(){
       var inp = document.getElementById('chatIn');
@@ -11363,7 +11473,7 @@ function newChat(){
   renderConvList();
   chatBusy(!!CHAT_CTRL);
   var inp = document.getElementById('chatIn');
-  if(inp){ inp.value = ''; inp.placeholder = '输入指令或问题，Enter 发送'; inp.focus(); chatGrow(inp); }
+  if(inp){ inp.value = ''; inp.placeholder = '输入指令或问题，Enter 发送'; inp.focus(); chatGrow(inp); syncChatSendState(); }
   _renderAskCtxUI();
   if(wasBusy) toast('上一轮回答仍在后台生成', 'info');
 }
@@ -11541,6 +11651,7 @@ function renderChatMessages(hmsgs){
   });
   renderOutputs(null);
   syncChatSidebar();
+  setTimeout(syncChatScrollBtn, 0);
   return lastAsst;
 }
 
@@ -11732,6 +11843,32 @@ var RUN_HOLDER = null;   /* 当前这一轮答案挂在哪个 DOM 节点（切�
 var RUN_STATE = null;    /* {liveThink, liveAns, statusBase}，供重新挂载时还原 */
 /* SSE 正在逐字推送时，右侧轨迹轮询不要再改写同一条消息里的思考块 */
 var CHAT_STREAMING = false;
+function syncChatSendState(){
+  var send = document.getElementById('chatSend');
+  var inp = document.getElementById('chatIn');
+  if(!send) return;
+  if(CHAT_CTRL){
+    send.disabled = false;
+    send.classList.remove('is-empty');
+    return;
+  }
+  var hasText = !!(inp && String(inp.value || '').trim().length > 0);
+  var hasAtts = !!(CHAT_PENDING_UPLOADS && CHAT_PENDING_UPLOADS.length > 0);
+  var canSend = (hasText || hasAtts) && !CHAT_UPLOADING;
+  send.disabled = !canSend;
+  send.classList.toggle('is-empty', !canSend);
+}
+function syncChatScrollBtn(){
+  var btn = document.getElementById('chatScrollBottom');
+  var log = document.getElementById('chatLog');
+  if(!btn || !log) return;
+  if(log.querySelector('#chatWelcome') || !log.children.length){
+    btn.classList.remove('show');
+    return;
+  }
+  var dist = log.scrollHeight - log.scrollTop - log.clientHeight;
+  btn.classList.toggle('show', dist > 80);
+}
 function chatBusy(on){
   var send = document.getElementById('chatSend');
   var ta = document.getElementById('chatIn');
@@ -11741,8 +11878,9 @@ function chatBusy(on){
     send.setAttribute('aria-label', on ? (other ? '停止另一条会话的回答' : '停止生成') : '发送');
     send.setAttribute('title', on ? (other ? '停止另一条会话的回答' : '停止生成') : '发送');
   }
-  /* 按钮是固定 40px 圆钮，忙碌态宽度不变，输入框留白也保持不变。 */
+  /* 按钮是固定 34px 圆钮，忙碌态宽度不变，输入框留白也保持不变。 */
   if(ta) ta.style.paddingRight = '';
+  syncChatSendState();
 }
 function stopRunningChat(){
   if(!CHAT_CTRL) return;
@@ -11785,6 +11923,7 @@ function chatAutoScroll(){
   if(log.scrollHeight - log.scrollTop - log.clientHeight < 180){
     log.scrollTop = log.scrollHeight;
   }
+  syncChatScrollBtn();
 }
 /* 一轮回答的最终渲染：思考默认折叠、答案 Markdown、工具链折叠、卡片。 */
 function renderAgentResult(holder, r, q){
@@ -12043,6 +12182,7 @@ function _uploadDisplayName(file){
 function _uploadTraySync(){
   var tray = document.getElementById('chatPending');
   if(tray) tray.hidden = !CHAT_PENDING_UPLOADS.length;
+  syncChatSendState();
 }
 function _removePendingUpload(att){
   var i = CHAT_PENDING_UPLOADS.indexOf(att);
@@ -12062,6 +12202,7 @@ function _clearPendingUploads(){
   CHAT_PENDING_UPLOADS = [];
   var tray = document.getElementById('chatPending');
   if(tray){ tray.innerHTML = ''; tray.hidden = true; }
+  syncChatSendState();
 }
 /* 图片缩略图压到 128px 存本地：既能在消息气泡里显示，刷新后也还在。
    只存预览，不存原文件。 */
@@ -12354,6 +12495,7 @@ async function uploadChatFile(file){
   var att = document.getElementById('chatAttach');
   if(att) att.style.pointerEvents = 'none';
   CHAT_UPLOADING = true;
+  syncChatSendState();
   var t0 = Date.now();
   _uploadSet(card, '正在上传… 0s', 3, 'running');
   var timer = setInterval(function(){
@@ -12370,6 +12512,7 @@ async function uploadChatFile(file){
     });
   }catch(e){
     CHAT_UPLOADING = false;
+    syncChatSendState();
     if(timer){ clearInterval(timer); timer = null; }
     if(att) att.style.pointerEvents = '';
     card._done = true;
@@ -12382,6 +12525,7 @@ async function uploadChatFile(file){
   try{ j = await resp.json(); }catch(e){ j = {}; }
   if(!resp.ok || !j.ok){
     CHAT_UPLOADING = false;
+    syncChatSendState();
     if(timer){ clearInterval(timer); timer = null; }
     if(att) att.style.pointerEvents = '';
     card._done = true;
@@ -12391,6 +12535,7 @@ async function uploadChatFile(file){
     return;
   }
   CHAT_UPLOADING = false;
+  syncChatSendState();
   if(timer){ clearInterval(timer); timer = null; }
   if(att) att.style.pointerEvents = '';
   /* 服务端只暂存并解析；token 是「入库」按钮的凭据，先记在附件上。 */
@@ -12541,7 +12686,7 @@ async function askAgent(override){
   }
   if(extraCtx && extraCtx.length > 7800) extraCtx = extraCtx.slice(0, 7800);
   ensureConvInList(convId, q);
-  if(!override){ inp.value = ''; chatGrow(inp); }
+  if(!override){ inp.value = ''; chatGrow(inp); syncChatSendState(); }
   if(turnAtts.length) _chatAttsSave(convId, sendQ, turnAtts);
   pushMsg('user', q, turnAtts);
   /* 附件已进入本条消息气泡，输入框上方的待发送预览可以收了。 */
@@ -15017,6 +15162,7 @@ document.addEventListener('click', function(ev){
 })();
 document.addEventListener('keydown', function(ev){
   if(ev.key === 'Escape'){
+    if(CONV_MENU_EL){ closeConvMenu(); return; }
     var panel = document.getElementById('top2MorePanel');
     if(panel && panel.classList.contains('on')) toggleTop2More();
     if(document.body.classList.contains('chatconv-open')) closeChatConv();

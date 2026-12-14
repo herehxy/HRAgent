@@ -2,9 +2,9 @@
 
 _CSS = r"""
 :root{
-  /* Google Material 3 / Workspace design tokens (aligned with NINAgentMan).
-     清透中性画布、浅蓝灰侧栏、Google Blue (#1a73e8) 主强调与柔和圆角层次。
-     最终由文末「28. Google Material 3 / Workspace」层统一收口。 */
+  /* DUDUskills 极净工作台体系（agent-platform-ui）设计 Token：
+     极净白底 (#ffffff) + 浅灰侧栏 (#f9f9fa) + 极细分割线 (#f0f0f2)，
+     曜石黑 (#18181b) 主结构 + 品牌蓝 (#93c5fd -> #60a5fa -> #2563eb) 克制强调。 */
   color-scheme:light;
   /* 字号缩放系数：只影响字体大小，不缩放布局（2026-11-23） */
   --ui-fs:1;
@@ -14,48 +14,48 @@ _CSS = r"""
     "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
   --ease:cubic-bezier(.2,.8,.2,1);
   --ease-out:cubic-bezier(.16,1,.3,1);
-  --ring:0 0 0 3px rgba(26,115,232,.14);
-  --ground:#f8f9fa;
+  --ring:0 0 0 3px rgba(37,99,235,.14);
+  --ground:#ffffff;
   --surface:#ffffff;
-  --surface-2:#f1f3f4;
-  --nav:#f0f4f9;
-  --nav-2:#e9eef6;
-  --nav-hover:#e3eaf3;
-  --nav-active:#d3e3fd;
-  --nav-active-ink:#174ea6;
-  --nav-line:#e1e5ea;
-  --ink:#202124;
-  --ink-2:#444746;
-  --ink-3:#5f6368;
-  --ink-4:#80868b;
-  --line:#dadce0;
-  --line-2:#bdc1c6;
-  --line-soft:#e8eaed;
-  --line-hover:#8ab4f8;
-  --accent:#1a73e8;
-  --accent-hover:#1557b0;
-  --accent-ink:#174ea6;
-  --accent-soft:#e8f0fe;
-  --accent-line:#aecbfa;
-  --accent-hi:#d2e3fc;
+  --surface-2:#f4f4f5;
+  --nav:#f9f9fa;
+  --nav-2:#f4f4f5;
+  --nav-hover:#f0f0f2;
+  --nav-active:#e4e4e7;
+  --nav-active-ink:#18181b;
+  --nav-line:#f0f0f2;
+  --ink:#18181b;
+  --ink-2:#3f3f46;
+  --ink-3:#52525b;
+  --ink-4:#71717a;
+  --line:#e4e4e7;
+  --line-2:#d4d4d8;
+  --line-soft:#f0f0f2;
+  --line-hover:#93c5fd;
+  --accent:#2563eb;
+  --accent-hover:#1d4ed8;
+  --accent-ink:#1d4ed8;
+  --accent-soft:rgba(37,99,235,.08);
+  --accent-line:rgba(37,99,235,.22);
+  --accent-hi:rgba(37,99,235,.14);
   /* 导航 / 列表“选中”统一用这一套（聊天页也不跟着内容变色） */
-  --sel:#e8f0fe; --sel-ink:#174ea6; --sel-line:#aecbfa;
-  --row-alt:#fafbfc; --row-unit:#f1f3f4;
+  --sel:rgba(37,99,235,.08); --sel-ink:#1d4ed8; --sel-line:rgba(37,99,235,.22);
+  --row-alt:#fafafa; --row-unit:#f4f4f5;
   /* 智能助手页与主界面共用主色。 */
-  --warm:#1a73e8; --warm-soft:#e8f0fe; --warm-line:#aecbfa;
-  --plum:#8430ce; --plum-soft:#f3e8fd;
-  --ok:#188038;   --ok-ink:#137333;   --ok-soft:#e6f4ea;   --ok-line:#ceead6;   --ok-hi:#d7f0de;
-  --warn:#e37400; --warn-ink:#b06000; --warn-soft:#fef7e0; --warn-line:#fde293;
-  --bad:#d93025;  --bad-ink:#c5221f;  --bad-soft:#fce8e6;  --bad-line:#fad2cf;
-  --tier-b:#1a73e8; --tier-b-soft:#e8f0fe;
+  --warm:#2563eb; --warm-soft:rgba(37,99,235,.08); --warm-line:rgba(37,99,235,.22);
+  --plum:#7c3aed; --plum-soft:#f5f3ff;
+  --ok:#16a34a;   --ok-ink:#15803d;   --ok-soft:#f0fdf4;   --ok-line:#bbf7d0;   --ok-hi:#dcfce7;
+  --warn:#d97706; --warn-ink:#b45309; --warn-soft:#fffbeb; --warn-line:#fde68a;
+  --bad:#dc2626;  --bad-ink:#b91c1c;  --bad-soft:#fef2f2;  --bad-line:#fecaca;
+  --tier-b:#2563eb; --tier-b-soft:rgba(37,99,235,.08);
   --r:12px; --r-s:8px; --r-pill:999px;
   --shadow:0 1px 2px rgba(9,9,11,.04),0 8px 24px rgba(9,9,11,.08);
   --shadow-card:0 1px 2px rgba(9,9,11,.03);
   --shadow-hover:0 2px 8px rgba(9,9,11,.06);
-  --fill-hover:rgba(32,33,36,.045);
-  --fill-active:rgba(32,33,36,.08);
-  --glass:rgba(255,255,255,.90);
-  --scroll-thumb:rgba(95,99,104,.24);
+  --fill-hover:rgba(24,24,27,.04);
+  --fill-active:rgba(24,24,27,.08);
+  --glass:rgba(255,255,255,.92);
+  --scroll-thumb:rgba(113,113,122,.24);
 }
 /* Manual dark theme (set on <html> by the account menu) — Google Material 3 Dark */
 :root[data-theme="dark"]{
@@ -6212,5 +6212,204 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
   .ov-kpi:nth-child(n+3){border-top:1px solid var(--line-soft)}
   .ov-dashboard .ovrow{grid-template-columns:1fr}
 }
+
+/* ==========================================================================
+   29. DUDUskills 极净工作台体系统一层（agent-platform-ui）
+   极净白底 (#ffffff) + 浅灰侧栏 (#f9f9fa) + 极细分割线 (#f0f0f2)
+   曜石黑 (#18181b) 主结构 + 品牌天蓝 (#93c5fd -> #60a5fa -> #2563eb) 克制强调
+   ========================================================================== */
+
+/* 29.1 全站无衬线品牌字体统一 & 极净白底 */
+html,body{background:var(--surface);color:var(--ink)}
+.sbrand,.sbrand b,.loginbrand,.chathead b,.chatwelcome h2,h1,h2,h3{
+  font-family:var(--font-ui);letter-spacing:-.02em;
+}
+.side{
+  background:var(--nav);border-right:1px solid var(--nav-line);
+}
+.side .sbrand{
+  height:36px;min-height:36px;line-height:1;
+}
+.side > button{
+  height:36px;min-height:36px;line-height:1;
+  color:var(--ink-3);border-radius:10px;
+}
+.side > button:hover{background:var(--nav-hover);color:var(--ink)}
+.side > button.on{
+  background:var(--nav-active);color:var(--nav-active-ink);font-weight:600;
+}
+.side > button.on .ico{color:var(--ink)}
+.top,.tabbar{background:var(--surface);border-bottom-color:var(--line-soft)}
+.top2{background:#fafafa;border-bottom-color:var(--line-soft)}
+:root[data-theme="dark"] .top2{background:var(--nav)}
+
+/* 29.2 智能助手左侧会话栏：像素锁定、默认折叠前6条、顶部小图标与三点菜单 */
+#chatView .chatconv{
+  background:var(--nav);border-right:1px solid var(--nav-line);
+  padding:12px 10px;
+}
+#chatView .chatconv-head{
+  height:32px;min-height:32px;padding:0 4px 0 8px;margin-bottom:6px;
+  border-bottom:0;display:flex;align-items:center;gap:4px;
+}
+#chatView .chatconv-head h3{
+  margin:0;flex:1;font-size:calc(12.5px * var(--ui-fs, 1));font-weight:600;
+  color:var(--ink-3);line-height:1;
+}
+.chatconv-head-act{
+  width:22px;height:22px;padding:0;border:0;border-radius:6px;
+  background:transparent;color:var(--ink-3);cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+  transition:background-color .14s var(--ease),color .14s var(--ease);
+}
+.chatconv-head-act:hover,.chatconv-head-act.on{
+  background:var(--nav-hover);color:var(--ink);
+}
+.chatconv-head-act svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.chatconv-search-wrap{padding:0 2px 8px}
+.chatconv-search-wrap[hidden]{display:none!important}
+.chatconv-search{
+  width:100%;height:30px;padding:0 10px;border:1px solid var(--line);
+  border-radius:8px;background:var(--surface);color:var(--ink);
+  font-size:calc(12.5px * var(--ui-fs, 1));outline:none;
+}
+.chatconv-search:focus{border-color:var(--accent);box-shadow:var(--ring)}
+
+#chatView .chatconv-list{padding:0}
+#chatView .chatconv-item{
+  position:relative;height:34px;line-height:34px;padding:0;margin-bottom:2px;
+  border-radius:8px;display:flex;align-items:center;
+  transition:background-color .12s var(--ease);
+}
+#chatView .chatconv-item:hover{background:var(--nav-hover)}
+#chatView .chatconv-item.on{
+  background:var(--nav-active);color:var(--nav-active-ink);box-shadow:none;
+}
+#chatView .chatconv-item .cc-open{
+  flex:1;min-width:0;height:34px;line-height:34px;padding:0 30px 0 10px;
+  display:flex;align-items:center;gap:6px;text-align:left;
+  background:transparent;border:0;color:inherit;cursor:pointer;
+}
+#chatView .chatconv-item .cc-title{
+  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:calc(13px * var(--ui-fs, 1));font-weight:450;color:var(--ink);
+  line-height:34px;
+}
+#chatView .chatconv-item.on .cc-title{color:var(--ink);font-weight:600}
+#chatView .chatconv-item .cc-meta{
+  flex:0 0 auto;font-size:calc(11px * var(--ui-fs, 1));color:var(--ink-4);
+  line-height:1;transition:opacity .12s var(--ease);
+}
+#chatView .chatconv-item:hover .cc-meta,
+#chatView .chatconv-item:focus-within .cc-meta,
+#chatView .chatconv-item.menu-open .cc-meta{opacity:0}
+#chatView .chatconv-item .cc-more{
+  position:absolute;right:4px;top:50%;transform:translateY(-50%);
+  width:24px;height:24px;border:0;border-radius:6px;padding:0;
+  background:transparent;color:var(--ink-3);cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+  opacity:0;pointer-events:none;font-size:15px;line-height:1;
+  transition:opacity .12s var(--ease),background-color .12s var(--ease),color .12s var(--ease);
+}
+#chatView .chatconv-item:hover .cc-more,
+#chatView .chatconv-item:focus-within .cc-more,
+#chatView .chatconv-item.menu-open .cc-more{opacity:1;pointer-events:auto}
+#chatView .chatconv-item .cc-more:hover{background:rgba(24,24,27,.08);color:var(--ink)}
+#chatView .chatconv-foldbar{padding:4px 0 0;border-top:0}
+#chatView .chatconv-fold{
+  width:100%;height:28px;line-height:28px;padding:0 10px;border:0;border-radius:8px;
+  background:transparent;color:var(--ink-4);font-size:calc(12px * var(--ui-fs, 1));
+  display:flex;align-items:center;justify-content:space-between;cursor:pointer;
+}
+#chatView .chatconv-fold:hover{background:var(--nav-hover);color:var(--ink)}
+
+/* 三点菜单（挂载在 document.body，position:fixed 防 overflow 裁切） */
+.cc-float-menu{
+  position:fixed;z-index:9999;min-width:136px;padding:4px;
+  background:var(--surface);border:1px solid var(--line);border-radius:10px;
+  box-shadow:0 4px 16px rgba(9,9,11,.10),0 1px 3px rgba(9,9,11,.05);
+  display:flex;flex-direction:column;gap:2px;
+}
+.cc-float-menu button{
+  width:100%;height:32px;padding:0 10px;border:0;border-radius:7px;
+  background:transparent;color:var(--ink);font-size:13px;text-align:left;
+  display:flex;align-items:center;gap:8px;cursor:pointer;
+}
+.cc-float-menu button:hover{background:var(--nav-hover)}
+.cc-float-menu button.danger{color:var(--bad)}
+.cc-float-menu button.danger:hover{background:var(--bad-soft)}
+
+/* 29.3 智能助手主区与右侧栏极净白底 + 细分割线 */
+#chatView .chatwrap{background:var(--surface)}
+#chatView .chathead{border-bottom:1px solid var(--line-soft);background:var(--surface)}
+#chatView .chatside{
+  background:var(--nav);border-left:1px solid var(--nav-line);
+}
+#chatView .chatside .sec{
+  background:var(--surface);border:1px solid var(--line-soft);border-radius:12px;
+  box-shadow:none;
+}
+#chatView .msg.user .mb{
+  background:#f4f4f5;color:var(--ink);border:1px solid var(--line-soft);
+}
+:root[data-theme="dark"] #chatView .msg.user .mb{
+  background:var(--surface-2);color:var(--ink);border-color:var(--line);
+}
+
+/* 29.4 全平台统一发送按钮（34x34 圆形：天蓝 #93c5fd -> #60a5fa -> #3b82f6，空态置灰 disabled） */
+#chatView .chatinput{
+  position:relative;
+}
+#chatView .ciwrap{
+  background:var(--surface);border:1px solid var(--line);border-radius:20px;
+  box-shadow:0 1px 3px rgba(9,9,11,.04);
+  transition:border-color .15s var(--ease),box-shadow .15s var(--ease);
+}
+#chatView .ciwrap:focus-within{
+  border-color:#93c5fd;box-shadow:0 0 0 3px rgba(37,99,235,.08);
+}
+#chatSend{
+  width:34px!important;height:34px!important;min-width:34px!important;
+  padding:0!important;border-radius:50%!important;border:0!important;
+  background:#93c5fd!important;color:#09090b!important;
+  box-shadow:none!important;
+  display:inline-flex;align-items:center;justify-content:center;
+  transition:background-color .14s var(--ease),color .14s var(--ease),transform .1s var(--ease);
+}
+#chatSend svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+#chatSend:hover:not(:disabled):not(.busy){background:#60a5fa!important;color:#09090b!important}
+#chatSend:active:not(:disabled):not(.busy){background:#3b82f6!important;color:#ffffff!important;transform:scale(.96)}
+#chatSend:disabled,#chatSend.is-empty{
+  background:#e4e4e7!important;color:#a1a1aa!important;
+  cursor:not-allowed!important;opacity:1!important;transform:none!important;
+}
+:root[data-theme="dark"] #chatSend:disabled,
+:root[data-theme="dark"] #chatSend.is-empty{
+  background:#27272a!important;color:#52525b!important;
+}
+#chatSend.busy{
+  background:#18181b!important;color:#ffffff!important;cursor:pointer!important;
+}
+#chatSend.busy svg.ci-stop rect{fill:currentColor;stroke:none}
+:root[data-theme="dark"] #chatSend.busy{background:#f4f4f5!important;color:#09090b!important}
+
+/* 29.5 对话一键回到底部按钮（36x36 圆形，锚定在输入框正上方 12px 居中） */
+.chat-scroll-btn{
+  position:absolute;left:50%;bottom:calc(100% + 12px);z-index:20;
+  width:36px;height:36px;padding:0;border-radius:50%;
+  border:1px solid var(--line);background:var(--surface);color:var(--ink-2);
+  box-shadow:0 2px 10px rgba(9,9,11,.08);
+  display:inline-flex;align-items:center;justify-content:center;
+  cursor:pointer;opacity:0;pointer-events:none;
+  transform:translateX(-50%) translateY(6px);
+  transition:opacity .18s var(--ease),transform .18s var(--ease),background-color .14s var(--ease),color .14s var(--ease);
+}
+.chat-scroll-btn.show{
+  opacity:1;pointer-events:auto;transform:translateX(-50%) translateY(0);
+}
+.chat-scroll-btn:hover{
+  background:var(--nav-hover);color:var(--ink);border-color:var(--line-2);
+}
+.chat-scroll-btn svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
 """
 
