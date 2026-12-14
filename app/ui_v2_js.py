@@ -914,9 +914,15 @@ function signStatusChip(x){
 }
 /* 投递的岗位 —— HR 筛人时最关心的第二个信息，紧跟学校 */
 function jobChip(x){
-  if(x.job_title) return '<span class="jchip">' + esc(x.job_title) + '</span>';
-  if(x.suggested_job_title) return '<span class="jchip sug">建议 ' + esc(x.suggested_job_title) + '</span>';
-  return '<span class="jchip none">未归岗</span>';
+  if(x.job_title){
+    return '<span class="jchip job" title="岗位：' + esc(x.job_title) + '">' +
+      esc(x.job_title) + '</span>';
+  }
+  if(x.suggested_job_title){
+    return '<span class="jchip sug" title="建议岗位：' + esc(x.suggested_job_title) +
+      '（尚未采纳）">建议 ' + esc(x.suggested_job_title) + '</span>';
+  }
+  return '<span class="jchip none" title="还没有归岗，点开档案指定岗位">未归岗</span>';
 }
 function rowHtml(x){
   var t = x.tier_effective || '';
@@ -955,8 +961,10 @@ function rowHtml(x){
     '<div class="rowmain" style="min-width:0">' +
       '<div class="rowtop">' +
         '<span class="nm">' + nm + '</span>' +
-        /* 岗位紧跟学校，放在同一行；阶段/结论仍留第二行。 */
-        '<span class="rowmeta">' + esc(sub) + jobChip(x) + '</span>' +
+        /* 岗位独立成固定标签，紧跟在姓名后面；学校放后面可截断。
+           以前岗位塞在“学历·学校”尾部，学校一长就把岗位挤出可视区。 */
+        jobChip(x) +
+        '<span class="rowmeta">' + esc(sub) + '</span>' +
       '</div>' +
       '<div class="sub rtags">' + stageChip(x.stage) + qual +
         signStatusChip(x) + outcomeChip(x.outcome, x.stage) +

@@ -6465,5 +6465,24 @@ html,body{background:var(--surface);color:var(--ink)}
   width:19px;height:19px;stroke:currentColor;fill:none;
   stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;
 }
+
+/* 30. 人才库列表：岗位必须第一眼可见，未归岗必须有颜色 */
+.rowtop .nm{flex:0 1 auto;max-width:44%}
+.rowtop > .jchip{
+  flex:none;max-width:38%;margin:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;vertical-align:1px;
+}
+.rowtop .rowmeta{flex:1 1 auto;min-width:0;margin-left:0}
+.jchip.job{
+  color:var(--accent-ink);background:var(--accent-soft);
+  border:1px solid var(--accent-line);
+}
+.jchip.sug{
+  color:var(--warn);background:var(--warn-soft);border:1px solid var(--warn-line);
+}
+.jchip.none{
+  color:var(--warn);background:var(--warn-soft);
+  border:1px solid var(--warn-line);font-weight:600;
+}
 """
 
