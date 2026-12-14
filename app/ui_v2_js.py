@@ -945,13 +945,16 @@ function rowHtml(x){
   if(x.parse_failed){
     qual += '<span class="flagbad" title="简历原文未能解析，需要打开原件人工核对">简历读不出</span>';
   }else if((x.missing_fields || []).length){
-    qual += '<span class="flagwarn" title="没抽到：' + esc((x.missing_fields || []).join('、')) +
-      '">缺 ' + esc((x.missing_fields || []).join('、')) + '</span>';
+    qual += '<span class="flagwarn" title="没抽到：' +
+      esc((x.missing_fields || []).join('、')) + '">缺 ' +
+      (x.missing_fields || []).length + ' 项</span>';
   }
-  if(x.status_display){
-    qual += '<span class="flagneutral" title="' + esc(x.status_hint || '') + '">' +
-      esc(x.status_display) + '</span>';
-  }
+  /* 常规阶段/状态标签不再放进列表（信息在档案里）；
+     只保留“毁约/拒签”这种必须第一眼看到的异常。 */
+  var signRisk = '';
+  var _ss = String(x.sign_status || '').trim();
+  if(!_ss && x.signed_at) _ss = '已签约';
+  if(_ss === '拒签' || _ss === '毁约') signRisk = signStatusChip(x);
   return '<div class="row' + (CUR === x.id ? ' on' : '') + '" data-id="' + x.id + '"' +
     ' role="button" tabindex="0" aria-label="打开 ' + nm + ' 的档案">' +
     '<div class="rowbar"></div>' +
@@ -961,13 +964,12 @@ function rowHtml(x){
     '<div class="rowmain" style="min-width:0">' +
       '<div class="rowtop">' +
         '<span class="nm">' + nm + '</span>' +
-        /* 岗位独立成固定标签，紧跟在姓名后面；学校放后面可截断。
-           以前岗位塞在“学历·学校”尾部，学校一长就把岗位挤出可视区。 */
+        /* 岗位独立在姓名后，学校独占下一行；两边不再互相挤压。 */
         jobChip(x) +
-        '<span class="rowmeta">' + esc(sub) + '</span>' +
       '</div>' +
-      '<div class="sub rtags">' + stageChip(x.stage) + qual +
-        signStatusChip(x) + outcomeChip(x.outcome, x.stage) +
+      '<div class="sub rowsub">' +
+        '<span class="school">' + esc(sub) + '</span>' +
+        signRisk + qual +
         (x.search_score != null
           ? '<span class="jchip sug">匹配 ' +
             (Math.round(x.search_score * 100) / 100) + '</span>'

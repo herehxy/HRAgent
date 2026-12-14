@@ -6484,5 +6484,74 @@ html,body{background:var(--surface);color:var(--ink)}
   color:var(--warn);background:var(--warn-soft);
   border:1px solid var(--warn-line);font-weight:600;
 }
+
+/* 32. 人才库卡片：姓名+岗位一行，学校独占下一行 */
+.rowtop .nm{flex:0 1 auto;max-width:52%}
+.rowtop > .jchip{
+  flex:0 1 auto;max-width:44%;margin:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;vertical-align:1px;
+}
+.row .rowsub{
+  display:flex;align-items:center;gap:6px;margin-top:3px;
+  min-width:0;overflow:hidden;white-space:nowrap;
+}
+.row .rowsub .school{
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.row .rowsub > .ochip,
+.row .rowsub > .flagbad,
+.row .rowsub > .flagwarn,
+.row .rowsub > .jchip{flex:none;margin:0}
+.row .rowsub .rtag-text{
+  flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
+}
+/* 卡片略高一点，两行内容不贴边 */
+.row .rowtop{gap:7px}
+
+/* 31. 智能助手「近期对话」：按 Claude Code 的列表密度重做 */
+#chatView .chatconv{padding:14px 12px}
+#chatView .chatconv-head{
+  height:36px;min-height:36px;padding:0 4px 0 8px;margin-bottom:8px;
+}
+#chatView .chatconv-head h3{
+  font-size:calc(14px * var(--ui-fs, 1));font-weight:600;color:var(--ink-2);
+  letter-spacing:0;
+}
+.chatconv-head-act{width:26px;height:26px;border-radius:7px}
+.chatconv-head-act svg{width:15px;height:15px}
+.chatconv-search{height:34px;font-size:calc(13px * var(--ui-fs, 1))}
+
+#chatView .chatconv-list{padding:0}
+#chatView .chatconv-item{
+  height:auto;min-height:48px;line-height:normal;margin-bottom:3px;
+  border-radius:9px;display:flex;align-items:stretch;
+}
+#chatView .chatconv-item .cc-open{
+  flex:1;min-width:0;height:auto;min-height:48px;line-height:normal;
+  padding:7px 34px 7px 11px;display:flex;flex-direction:column;
+  align-items:flex-start;justify-content:center;gap:3px;text-align:left;
+}
+#chatView .chatconv-item .cc-title{
+  width:100%;flex:none;font-size:calc(14px * var(--ui-fs, 1));
+  font-weight:500;line-height:1.35;color:var(--ink);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+#chatView .chatconv-item.on .cc-title{font-weight:600;color:var(--ink)}
+#chatView .chatconv-item .cc-meta{
+  flex:none;font-size:calc(11.5px * var(--ui-fs, 1));line-height:1.2;
+  color:var(--ink-4);opacity:1;
+}
+#chatView .chatconv-item.on .cc-meta{color:var(--accent-ink);opacity:.85}
+#chatView .chatconv-item:hover .cc-meta,
+#chatView .chatconv-item:focus-within .cc-meta,
+#chatView .chatconv-item.menu-open .cc-meta{opacity:1}
+#chatView .chatconv-item .cc-more{
+  right:5px;width:26px;height:26px;border-radius:7px;font-size:17px;
+}
+#chatView .chatconv-empty{
+  padding:32px 12px;font-size:calc(13px * var(--ui-fs, 1));line-height:1.8;
+}
+.chatconv-fold{height:32px;line-height:32px;font-size:calc(12.5px * var(--ui-fs, 1))}
 """
 
