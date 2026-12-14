@@ -912,11 +912,12 @@ function signStatusChip(x){
   return '<span class="ochip ' + (good ? 'g' : 'r') + '" title="签约情况：' +
     esc(ss) + '">' + esc(ss) + '</span>';
 }
-/* 投递的岗位 —— HR 筛人时最关心的第二个信息，紧跟学校 */
+/* 投递的岗位 —— HR 筛人时最关心的第二个信息，单独占第 2 行 */
 function jobChip(x){
   if(x.job_title) return '<span class="jchip">' + esc(x.job_title) + '</span>';
-  if(x.suggested_job_title) return '<span class="jchip sug">建议 ' + esc(x.suggested_job_title) + '</span>';
-  return '<span class="jchip none">未归岗</span>';
+  var tip = x.status_hint ? (' title="' + esc(x.status_hint) + '"') : '';
+  if(x.suggested_job_title) return '<span class="jchip sug"' + tip + '>建议 ' + esc(x.suggested_job_title) + '</span>';
+  return '<span class="jchip none"' + tip + '>未归岗</span>';
 }
 function rowHtml(x){
   var t = x.tier_effective || '';
@@ -937,7 +938,8 @@ function rowHtml(x){
     qual += '<span class="flagwarn" title="缺失字段：' + esc(mf.join('、')) + '">' +
       esc(mfText) + '</span>';
   }
-  if(x.status_display){
+  /* 第 2 行 jobChip 已明确展示「未归岗 / 建议岗位」，此处不再重复渲染「待归岗」。 */
+  if(x.status_display && !(x.status_display === '待归岗' && !x.job_title)){
     qual += '<span class="flagneutral" title="' + esc(x.status_hint || '') + '">' +
       esc(x.status_display) + '</span>';
   }
