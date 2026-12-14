@@ -912,29 +912,23 @@ function signStatusChip(x){
   return '<span class="ochip ' + (good ? 'g' : 'r') + '" title="签约情况：' +
     esc(ss) + '">' + esc(ss) + '</span>';
 }
-/* 投递的岗位 —— HR 筛人时最关心的第二个信息，紧跟学校 */
+/* 投递的岗位 —— HR 筛人时最关心的第二个信息，单独占第 2 行 */
 function jobChip(x){
   if(x.job_title){
     return '<span class="jchip job" title="岗位：' + esc(x.job_title) + '">' +
       esc(x.job_title) + '</span>';
   }
+  var tip = x.status_hint ? (' title="' + esc(x.status_hint) + '"') : '';
   if(x.suggested_job_title){
-    return '<span class="jchip sug" title="建议岗位：' + esc(x.suggested_job_title) +
-      '（尚未采纳）">建议 ' + esc(x.suggested_job_title) + '</span>';
+    return '<span class="jchip sug"' + (tip || (' title="建议岗位：' + esc(x.suggested_job_title) + '（尚未采纳）"')) +
+      '>建议 ' + esc(x.suggested_job_title) + '</span>';
   }
-  return '<span class="jchip none" title="还没有归岗，点开档案指定岗位">未归岗</span>';
+  return '<span class="jchip none"' + (tip || ' title="还没有归岗，点开档案指定岗位"') + '>未归岗</span>';
 }
 function rowHtml(x){
   var t = x.tier_effective || '';
   var nm = esc(x.name || '未识别');
-  /* 头像**懒加载**（v3.0.1，性能）：一页 25 行，如果每行都在 HTML 里直接写
-     `<img src=...>`，浏览器会立刻并发 25 个 `/api/candidates/<id>/avatar`。
-     实测 1440px 窗口、25 行里 16 人有照片 → 16 个请求排成一队共 **1471ms**，
-     而服务是单进程线程池，这些请求把 `/api/candidates` 和点击详情全堵在后面
-     —— 这就是"切换候选人很慢"的直接原因。
-     改成 `data-src` + IntersectionObserver：只有**真正滚进视口**的行才发请求，
-     而且按行依次发，不抢带宽。`loading="lazy"` 不够：它对 fetch 优先级无效，
-     在同一个 viewport 里的 25 张图仍然会一起发。 */
+  /* 头像懒加载（v3.0.1）：只有真正滚进视口的行才按序发请求，不抢带宽。 */
   var av = x.avatar_path === '-' ? ''
     : '<img alt="" data-avatar="' + x.id + '"' +
       ' data-avatar-url="' + esc(x.avatar_url || '') + '"' +
@@ -943,18 +937,29 @@ function rowHtml(x){
   var sub = [x.edu_level, x.school].filter(Boolean).join(' · ') || '学历未识别';
   var qual = '';
   if(x.parse_failed){
-    qual += '<span class="flagbad" title="简历原文未能解析，需要打开原件人工核对">简历读不出</span>';
+    qual += '<span class="flagbad" title="简历原文未能解析，需要打开原件人工核对">读不出</span>';
   }else if((x.missing_fields || []).length){
-    qual += '<span class="flagwarn" title="没抽到：' +
-      esc((x.missing_fields || []).join('、')) + '">缺 ' +
-      (x.missing_fields || []).length + ' 项</span>';
+    var mf = x.missing_fields || [];
+    var mfText = mf.length === 1 ? ('缺 ' + mf[0]) : ('缺 ' + mf.length + ' 项');
+    qual += '<span class="flagwarn" title="缺失字段：' + esc(mf.join('、')) + '">' +
+      esc(mfText) + '</span>';
   }
-  /* 常规阶段/状态标签不再放进列表（信息在档案里）；
-     只保留“毁约/拒签”这种必须第一眼看到的异常。 */
-  var signRisk = '';
-  var _ss = String(x.sign_status || '').trim();
-  if(!_ss && x.signed_at) _ss = '已签约';
-  if(_ss === '拒签' || _ss === '毁约') signRisk = signStatusChip(x);
+  /* 第 2 行 jobChip 已明确展示「未归岗 / 建议岗位」，此处不再重复渲染「待归岗」。 */
+  if(x.status_display && !(x.status_display === '待归岗' && !x.job_title)){
+    qual += '<span class="flagneutral" title="' + esc(x.status_hint || '') + '">' +
+      esc(x.status_display) + '</span>';
+  }
+  var matchBit = '';
+  if(x.search_score != null){
+    matchBit += '<span class="jchip sug">匹配 ' +
+      (Math.round(x.search_score * 100) / 100) + '</span>';
+  }
+  if(x.search_hits && x.search_hits.length){
+    matchBit += '<span class="rtag-text" title="' +
+      esc(x.search_hits.join('、')) + '">' +
+      x.search_hits.slice(0, 3).map(function(k){ return esc(k); }).join('、') +
+      '</span>';
+  }
   return '<div class="row' + (CUR === x.id ? ' on' : '') + '" data-id="' + x.id + '"' +
     ' role="button" tabindex="0" aria-label="打开 ' + nm + ' 的档案">' +
     '<div class="rowbar"></div>' +
@@ -964,22 +969,11 @@ function rowHtml(x){
     '<div class="rowmain" style="min-width:0">' +
       '<div class="rowtop">' +
         '<span class="nm">' + nm + '</span>' +
-        /* 岗位独立在姓名后，学校独占下一行；两边不再互相挤压。 */
-        jobChip(x) +
+        '<span class="rowmeta" title="' + esc(sub) + '">' + esc(sub) + '</span>' +
       '</div>' +
-      '<div class="sub rowsub">' +
-        '<span class="school">' + esc(sub) + '</span>' +
-        /* 当前流程节点必须一眼可见；“待复核”等状态仍留给档案详情。 */
-        stageChip(x.stage) + signRisk + qual +
-        (x.search_score != null
-          ? '<span class="jchip sug">匹配 ' +
-            (Math.round(x.search_score * 100) / 100) + '</span>'
-          : '') +
-        (x.search_hits && x.search_hits.length
-          ? '<span class="rtag-text">' +
-            x.search_hits.slice(0, 5).map(function(k){ return esc(k); }).join('、') +
-            '</span>'
-          : '') +
+      '<div class="rowjob">' + jobChip(x) + matchBit + '</div>' +
+      '<div class="sub rtags">' + stageChip(x.stage) +
+        signStatusChip(x) + outcomeChip(x.outcome, x.stage) + qual +
       '</div>' +
     '</div>' +
     '<div class="tier ' + esc(t) + '">' + esc(t || '–') + '</div>' +
@@ -10555,13 +10549,20 @@ async function initChat(){
       '</div>' +
       '<div class="chatconvmask" id="chatConvMask" onclick="closeChatConv()"></div>' +
       '<div class="chatwrap">' +
-        '<div class="chathead"><b>智能助手</b>' +
-          '<button type="button" class="chathead-new" id="chatHeadNew" ' +
-            'title="新建对话" aria-label="新建对话">' +
+        '<div class="chathead">' +
+          '<div class="chathead-l"><b>智能助手</b>' +
+            '<button type="button" class="chathead-new" id="chatHeadNew" ' +
+              'title="新建对话" aria-label="新建对话">' +
+              '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                '<path d="M20.5 12a8.5 8.5 0 0 1-12.2 7.6L3.5 20.5l.9-4.8A8.5 8.5 0 1 1 20.5 12Z"></path>' +
+                '<path d="M12 8.5v7M8.5 12h7"></path>' +
+              '</svg></button></div>' +
+          '<button type="button" class="chathead-side" id="chatSideToggle" ' +
+            'onclick="toggleChatSide()" aria-expanded="false" title="展开/收起右侧运行信息">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-              '<path d="M20.5 12a8.5 8.5 0 0 1-12.2 7.6L3.5 20.5l.9-4.8A8.5 8.5 0 1 1 20.5 12Z"></path>' +
-              '<path d="M12 8.5v7M8.5 12h7"></path>' +
-            '</svg></button>' +
+              '<rect x="3.5" y="4.5" width="17" height="15" rx="2"></rect>' +
+              '<path d="M14.5 4.5v15"></path></svg>' +
+            '<span>运行信息</span></button>' +
         '</div>' +
         '<div class="chatmobhead">' +
           '<button class="btn sm" id="chatConvBtn" onclick="toggleChatConv()" ' +
@@ -10584,7 +10585,7 @@ async function initChat(){
                 'aria-label="添加文件" aria-controls="chatFile" ' +
                 'title="上传简历，或直接在输入框粘贴图片/文件">+</button>' +
               '<textarea id="chatIn" rows="3" aria-label="给智能助手发消息" ' +
-                'placeholder="输入指令或问题，Enter 发送"></textarea>' +
+                'placeholder="向智能助手提问，支持粘贴图片或拖拽上传文档"></textarea>' +
               '<button class="btn primary is-empty" id="chatSend" disabled aria-label="发送" title="发送">' +
                 '<svg class="ci-ico ci-enter" viewBox="0 0 24 24" aria-hidden="true">' +
                   '<path d="M12 19V5"></path>' +
@@ -10602,12 +10603,12 @@ async function initChat(){
           '<h3 class="askhead">运行指标' +
           '<span class="hint" id="metricState">近 7 天</span></h3>' +
           '<div id="chatMetrics" class="metricpanel">' +
-            '<div class="hint">读取中…</div></div></div>' +
+            '<div class="hint">—</div></div></div>' +
         '<div class="sec chat-side-context" id="chatContextSec">' +
           '<h3 class="askhead">上下文' +
           '<span class="hint" id="ctxState"></span></h3>' +
           '<div id="chatContext" class="ctxpanel">' +
-            '<div class="hint">提问后显示</div></div></div>' +
+            '<div class="hint">—</div></div></div>' +
         /* 从档案「问 AI」带入的候选人资料：在「本次产出」上方，供对话中随时对照。 */
         '<div class="sec chat-side-cand" id="chatCandSec" hidden>' +
           '<h3 class="askhead">本次输入</h3>' +
@@ -10616,10 +10617,10 @@ async function initChat(){
           '<h3 class="askhead">本次产出' +
           '<span class="hint" id="outState">—</span></h3>' +
           '<div id="chatOutputs" class="outpanel">' +
-            '<div class="hint">回答后显示下载 / 草稿 / 提案</div></div></div>' +
+            '<div class="hint">暂无产出</div></div></div>' +
         '<div class="sec chat-side-trace" id="chatTraceSec">' +
           '<h3 class="askhead">调用轨迹' +
-          '<span class="hint" id="traceState">等待提问</span></h3>' +
+          '<span class="hint" id="traceState">—</span></h3>' +
           '<div id="chatTrace" class="tracepanel"></div></div>' +
       '</div>';
     var inp = document.getElementById('chatIn');
@@ -10939,14 +10940,25 @@ function renderWelcome(){
   var log = document.getElementById('chatLog');
   if(!log) return;
   var asks = chatAsksLoad();
+  var heroText = '有什么可以帮你？';
+  var heroSpans = Array.prototype.map.call(heroText, function(ch, idx){
+    return '<span class="kimi-ch" style="transition-delay:' + (idx * 38) + 'ms">' +
+      esc(ch) + '</span>';
+  }).join('');
   log.innerHTML = '<div class="chatwelcome" id="chatWelcome">' +
-    '<h2>今天想先处理哪件事？</h2>' +
+    '<h2 class="cw-hero" aria-label="' + esc(heroText) + '">' + heroSpans + '</h2>' +
     '<div class="cw-asks">' + asks.map(function(q){
       return '<button class="cw-card" data-q="' + esc(q) + '">' +
         '<span class="cw-q">' + esc(q) + '</span></button>';
     }).join('') + '</div>' +
-    '<div class="cw-config"><button class="btn sm" onclick="chatAsksConfig()">' +
-      '配置这些问题</button></div></div>';
+    '<div class="cw-config"><button type="button" class="cw-cfg-link" onclick="chatAsksConfig()">' +
+      '配置快捷提问</button></div></div>';
+  requestAnimationFrame(function(){
+    requestAnimationFrame(function(){
+      var hs = log.querySelectorAll('.cw-hero .kimi-ch');
+      Array.prototype.forEach.call(hs, function(s){ s.classList.add('in'); });
+    });
+  });
   syncChatScrollBtn();
   syncChatSendState();
   Array.prototype.forEach.call(log.querySelectorAll('.cw-card'), function(b){
@@ -11465,16 +11477,28 @@ async function loadChatStats(modeHint){
                     encodeURIComponent(CHAT_CONV_ID));
   if(r && !r.__err) renderChatStatus(r, modeHint);
 }
-function toggleChatSide(){
+function _syncChatSideBtn(){
   var cv = document.getElementById('chatView');
   var btn = document.getElementById('chatSideToggle');
+  if(!cv || !btn) return;
+  var hidden = cv.classList.contains('side-off') ||
+    (cv.classList.contains('welcome-mode') && !cv.classList.contains('side-force-on'));
+  btn.classList.toggle('is-open', !hidden);
+  btn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  var sp = btn.querySelector('span');
+  if(sp) sp.textContent = hidden ? '运行信息' : '收起运行信息';
+}
+function toggleChatSide(){
+  var cv = document.getElementById('chatView');
   if(!cv) return;
-  var off = cv.classList.toggle('side-off');
-  if(btn){
-    btn.textContent = off ? '运行信息' : '收起运行信息';
-    btn.setAttribute('aria-expanded', off ? 'false' : 'true');
+  if(cv.classList.contains('welcome-mode')){
+    var open = cv.classList.toggle('side-force-on');
+    if(open) cv.classList.remove('side-off');
+  }else{
+    var off = cv.classList.toggle('side-off');
+    try{ localStorage.setItem('tp_chat_side', off ? 'off' : 'on'); }catch(e){}
   }
-  try{ localStorage.setItem('tp_chat_side', off ? 'off' : 'on'); }catch(e){}
+  _syncChatSideBtn();
 }
 function newChat(){
   var wasBusy = leaveRunningChat();
@@ -11495,7 +11519,7 @@ function newChat(){
   renderConvList();
   chatBusy(!!CHAT_CTRL);
   var inp = document.getElementById('chatIn');
-  if(inp){ inp.value = ''; inp.placeholder = '输入指令或问题，Enter 发送'; inp.focus(); chatGrow(inp); syncChatSendState(); }
+  if(inp){ inp.value = ''; inp.placeholder = '向智能助手提问，支持粘贴图片或拖拽上传文档'; inp.focus(); chatGrow(inp); syncChatSendState(); }
   _renderAskCtxUI();
   if(wasBusy) toast('上一轮回答仍在后台生成', 'info');
 }
@@ -11569,7 +11593,7 @@ function _renderAskCtxChip(){
   if(!ctx || ctx.sent){
     if(old) old.remove();
     if(inp && !CHAT_PENDING_UPLOADS.length){
-      inp.placeholder = '输入指令或问题，Enter 发送';
+      inp.placeholder = '向智能助手提问，支持粘贴图片或拖拽上传文档';
     }
     return;
   }
@@ -11790,14 +11814,20 @@ function chatGrow(inp){
 /* 首页（还没有对话）只显示运行指标；进入对话后隐藏指标，
    显示上下文 / 本次产出 / 调用轨迹。 */
 function syncChatSidebar(){
+  var cv = document.getElementById('chatView');
   var log = document.getElementById('chatLog');
   var has = !!(log && log.querySelector('.msg'));
+  if(cv){
+    cv.classList.toggle('welcome-mode', !has);
+    if(has) cv.classList.remove('side-force-on');
+  }
   var metrics = document.getElementById('chatMetricsSec');
   if(metrics) metrics.style.display = has ? 'none' : '';
   ['chatContextSec', 'chatOutputsSec', 'chatTraceSec'].forEach(function(id){
     var el = document.getElementById(id);
     if(el) el.style.display = has ? '' : 'none';
   });
+  _syncChatSideBtn();
 }
 /* 记入模型上下文：如果历史里已经有本条提问（v6.0.5 起提问先落库，
    切换会话后历史会带着进行中的 user 消息），不要重复 push。 */

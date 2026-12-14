@@ -6466,55 +6466,7 @@ html,body{background:var(--surface);color:var(--ink)}
   stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;
 }
 
-/* 30. 人才库列表：岗位必须第一眼可见，未归岗必须有颜色 */
-.rowtop .nm{flex:0 1 auto;max-width:44%}
-.rowtop > .jchip{
-  flex:none;max-width:38%;margin:0;overflow:hidden;text-overflow:ellipsis;
-  white-space:nowrap;vertical-align:1px;
-}
-.rowtop .rowmeta{flex:1 1 auto;min-width:0;margin-left:0}
-.jchip.job{
-  color:var(--accent-ink);background:var(--accent-soft);
-  border:1px solid var(--accent-line);
-}
-.jchip.sug{
-  color:var(--warn);background:var(--warn-soft);border:1px solid var(--warn-line);
-}
-.jchip.none{
-  color:var(--warn);background:var(--warn-soft);
-  border:1px solid var(--warn-line);font-weight:600;
-}
-
-/* 32. 人才库卡片：姓名+岗位一行，学校独占下一行 */
-.rowtop .nm{flex:0 1 auto;max-width:52%}
-.rowtop > .jchip{
-  flex:0 1 auto;max-width:44%;margin:0;overflow:hidden;text-overflow:ellipsis;
-  white-space:nowrap;vertical-align:1px;
-}
-.row .rowsub{
-  display:flex;align-items:center;gap:6px;margin-top:3px;
-  min-width:0;overflow:hidden;white-space:nowrap;
-}
-.row .rowsub .school{
-  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
-  white-space:nowrap;
-}
-.row .rowsub > .ochip,
-.row .rowsub > .stg,
-.row .rowsub > .flagbad,
-.row .rowsub > .flagwarn,
-.row .rowsub > .jchip{flex:none;margin:0}
-.row .rowsub > .stg{
-  font-size:calc(11.5px * var(--ui-fs, 1));line-height:1.2;
-  padding:2px 6px;border-radius:4px;
-}
-.row .rowsub .rtag-text{
-  flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
-}
-/* 卡片略高一点，两行内容不贴边 */
-.row .rowtop{gap:7px}
-
-/* 31. 智能助手「近期对话」：按 Claude Code 的列表密度重做 */
+/* 29.9 智能助手「近期对话」：按 Claude Code 的列表密度重做 */
 #chatView .chatconv{padding:14px 12px}
 #chatView .chatconv-head{
   height:36px;min-height:36px;padding:0 4px 0 8px;margin-bottom:8px;
@@ -6558,5 +6510,286 @@ html,body{background:var(--surface);color:var(--ink)}
   padding:32px 12px;font-size:calc(13px * var(--ui-fs, 1));line-height:1.8;
 }
 .chatconv-fold{height:32px;line-height:32px;font-size:calc(12.5px * var(--ui-fs, 1))}
+
+/* ==========================================================================
+   30. 人才库顶栏拆分 + 人选侧栏三层降噪 + 智能助手 NINAgentMan 12-11 升级
+   ========================================================================== */
+
+/* 30.1 人才库顶部栏：左筛选视图组 + 右组合式搜索胶囊（语义左右拆分） */
+.top{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  height:56px;min-height:56px;padding:0 20px;
+}
+.top-left{
+  display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;flex-wrap:nowrap;
+}
+.top-left .count{
+  margin-left:4px;padding:0 10px;height:28px;border-radius:999px;
+  background:var(--surface-2);color:var(--ink-3);
+  display:inline-flex;align-items:center;gap:3px;
+  font-size:calc(12.5px * var(--ui-fs, 1));white-space:nowrap;
+}
+.top-left .count .num{color:var(--ink);font-weight:600}
+.top-right{
+  display:flex;align-items:center;flex:0 0 auto;margin-left:auto;
+}
+.search-group{
+  display:flex;align-items:center;gap:6px;
+  width:clamp(260px, 24vw, 350px);height:36px;padding:0 4px 0 12px;
+  border:1px solid var(--line);border-radius:999px;
+  background:var(--surface-2);
+  transition:background-color .15s var(--ease),border-color .15s var(--ease),box-shadow .15s var(--ease);
+}
+.search-group:hover{background:var(--surface);border-color:var(--line-2)}
+.search-group:focus-within{
+  background:var(--surface);border-color:var(--accent);
+  box-shadow:0 0 0 3px rgba(37,99,235,.10);
+}
+.search-group .search-ico{
+  width:15px;height:15px;flex:none;color:var(--ink-3);
+  fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;
+}
+.search-group .search{
+  flex:1 1 auto;width:auto!important;min-width:0;height:100%!important;
+  padding:0 4px!important;border:0!important;border-radius:0!important;
+  background:transparent!important;box-shadow:none!important;
+  font-size:calc(13px * var(--ui-fs, 1));color:var(--ink);
+}
+.search-group .search:focus{outline:none;box-shadow:none!important}
+.search-group .search-go{
+  flex:none;height:28px;padding:0 13px;border:0;border-radius:999px;
+  background:var(--ink);color:#ffffff;
+  font-size:calc(12.5px * var(--ui-fs, 1));font-weight:500;cursor:pointer;
+  transition:background-color .14s var(--ease),opacity .14s var(--ease);
+}
+.search-group .search-go:hover{background:#27272a}
+:root[data-theme="dark"] .search-group .search-go{background:#f4f4f5;color:#09090b}
+:root[data-theme="dark"] .search-group .search-go:hover{background:#e4e4e7}
+
+/* 30.2 动作栏 (.top2)：单主色克制（仅收取邮箱简历为品牌蓝）+ 左右拆分 */
+.top2 .pool-actions-idle{display:flex;align-items:center;gap:8px;width:100%}
+.top2 .top2-spacer{flex:1 1 auto;min-width:8px}
+.top2 #btnIngestDir,.top2 #btnUpload{
+  background:var(--surface);border:1px solid var(--line);color:var(--ink);
+  font-weight:500;box-shadow:none;
+}
+.top2 #btnIngestDir:hover,.top2 #btnUpload:hover{
+  background:var(--surface-2);border-color:var(--line-2);color:var(--ink);
+}
+.top2 .allbox{
+  display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;
+  border-radius:var(--r-s);color:var(--ink-2);font-size:calc(12.5px * var(--ui-fs, 1));
+  white-space:nowrap;cursor:pointer;
+}
+.top2 .allbox:hover{background:var(--surface-2);color:var(--ink)}
+
+@media (max-width:1180px){
+  .top{height:auto;min-height:54px;padding:8px 16px;flex-wrap:wrap;gap:8px}
+  .top-left{flex-wrap:wrap}
+  .top-right{width:100%;margin-left:0}
+  .search-group{width:100%}
+}
+
+/* 30.3 人选侧边栏：适度微扩 (390px) + 三层清晰信息层级 + 标签降噪 */
+.wrap{grid-template-columns:clamp(376px, 27vw, 412px) minmax(0, 1fr)}
+@media (max-width:1280px){
+  .wrap{grid-template-columns:360px minmax(0, 1fr)}
+}
+@media (max-width:1100px){
+  .wrap{grid-template-columns:1fr}
+}
+.list{padding:8px 8px 12px}
+.row{
+  grid-template-columns:3px 16px 34px minmax(0, 1fr) auto;
+  gap:10px;padding:11px 12px 11px 2px;
+  border-radius:10px;border-bottom:1px solid var(--line-soft);
+  align-items:flex-start;
+  transition:background-color .13s var(--ease);
+}
+.row .rowbar{min-height:54px;border-radius:999px;margin-top:2px}
+.row .chk{margin-top:9px}
+.row .av{
+  width:34px;height:34px;border-radius:8px;margin-top:2px;
+  font-size:calc(12px * var(--ui-fs, 1));font-weight:600;
+}
+.row .tier{margin-top:2px}
+.rowmain{display:flex;flex-direction:column;gap:4px;min-width:0}
+
+/* 第 1 行：姓名 + 学历·院校（不再与岗位互相挤压） */
+.rowtop{display:flex;align-items:baseline;gap:8px;min-width:0;line-height:1.35}
+.rowtop .nm{
+  flex:none;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:calc(14px * var(--ui-fs, 1));font-weight:600;color:var(--ink);
+}
+.rowmeta{
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3);
+}
+
+/* 第 2 行：岗位归属 + 可选检索匹配分 */
+.rowjob{
+  display:flex;align-items:center;gap:6px;min-width:0;line-height:1.3;
+}
+.rowjob .jchip{
+  display:inline-flex;align-items:center;max-width:100%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  padding:2px 8px;border-radius:6px;
+  font-size:calc(11.5px * var(--ui-fs, 1));font-weight:500;
+  background:var(--surface-2);color:var(--ink-2);border:1px solid var(--line-soft);
+}
+.rowjob .jchip.sug{
+  background:rgba(37,99,235,.07);color:#1d4ed8;border-color:rgba(37,99,235,.16);
+}
+.rowjob .jchip.none{
+  background:transparent;color:var(--ink-3);border:1px dashed var(--line);
+}
+.rowjob .rtag-text{
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-3);
+}
+
+/* 第 3 行：状态与警示标签（允许换行但紧凑克制，不生硬截断） */
+.row .rtags{
+  display:flex;align-items:center;flex-wrap:wrap;gap:5px;
+  margin-top:1px;white-space:normal;overflow:visible;min-width:0;
+}
+.row .rtags .stg,.row .rtags .ochip,
+.row .rtags .flagbad,.row .rtags .flagwarn,.row .rtags .flagneutral{
+  display:inline-flex;align-items:center;height:20px;line-height:1;
+  padding:0 7px;margin:0;border-radius:5px;
+  font-size:calc(11px * var(--ui-fs, 1));font-weight:500;
+}
+.row .rtags .flagwarn{
+  background:rgba(217,119,6,.09);color:#b45309;border:1px solid rgba(217,119,6,.18);
+}
+.row .rtags .flagbad{
+  background:rgba(220,38,38,.08);color:#b91c1c;border:1px solid rgba(220,38,38,.18);
+}
+.row .rtags .flagneutral{
+  background:var(--surface-2);color:var(--ink-3);border:1px solid var(--line-soft);
+}
+:root[data-theme="dark"] .rowjob .jchip.sug{background:rgba(96,165,250,.14);color:#93c5fd;border-color:rgba(96,165,250,.24)}
+:root[data-theme="dark"] .row .rtags .flagwarn{background:rgba(245,158,11,.14);color:#fbbf24;border-color:rgba(245,158,11,.25)}
+:root[data-theme="dark"] .row .rtags .flagbad{background:rgba(239,68,68,.15);color:#f87171;border-color:rgba(239,68,68,.26)}
+
+/* 30.4 智能助手页：对齐 NINAgentMan 12-11 策略（欢迎态居中隐右栏 + 丝滑入场 + 顶栏开关） */
+:root{
+  --font-ui:-apple-system,BlinkMacSystemFont,"Inter","PingFang SC","Hiragino Sans GB","Segoe UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+}
+#chatView.on.welcome-mode:not(.side-force-on){
+  grid-template-columns:240px minmax(0, 1fr)!important;
+}
+#chatView.on.welcome-mode:not(.side-force-on) .chatside{
+  display:none!important;
+}
+#chatView.on.side-force-on{
+  grid-template-columns:240px minmax(0, 1fr) 300px!important;
+}
+#chatView.on.side-force-on .chatside{
+  display:block!important;
+}
+@media (max-width:1280px){
+  #chatSideToggle{display:inline-flex!important}
+  #chatView.on:not(.side-off):not(.welcome-mode),
+  #chatView.on.side-force-on{
+    grid-template-columns:220px minmax(0, 1fr) 280px!important;
+  }
+  #chatView.on:not(.side-off):not(.welcome-mode) .chatside,
+  #chatView.on.side-force-on .chatside{
+    display:block!important;
+  }
+}
+@media (max-width:1080px){
+  #chatView.on.welcome-mode:not(.side-force-on),
+  #chatView.on:not(.side-force-on){
+    grid-template-columns:220px minmax(0, 1fr)!important;
+  }
+}
+@media (max-width:900px){
+  #chatSideToggle{display:none!important}
+  #chatView.on.welcome-mode:not(.side-force-on),
+  #chatView.on.side-force-on{
+    grid-template-columns:1fr!important;
+  }
+  #chatView.on .chatside{display:none!important}
+}
+
+#chatView .chathead{
+  display:flex;align-items:center;justify-content:space-between!important;gap:10px;
+  height:52px;min-height:52px;padding:0 20px;
+}
+.chathead-l{display:inline-flex;align-items:center;gap:6px}
+.chathead-l b{
+  font-family:var(--font-ui);font-size:calc(15px * var(--ui-fs, 1));
+  font-weight:600;letter-spacing:-.02em;color:var(--ink);
+}
+.chathead-side{
+  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;
+  border:1px solid var(--line-soft);border-radius:8px;
+  background:transparent;color:var(--ink-3);
+  font-size:calc(12.5px * var(--ui-fs, 1));font-weight:500;cursor:pointer;
+  transition:background-color .14s var(--ease),color .14s var(--ease),border-color .14s var(--ease);
+}
+.chathead-side svg{
+  width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.chathead-side:hover{background:var(--nav-hover);color:var(--ink);border-color:var(--line)}
+.chathead-side.is-open{background:var(--surface-2);color:var(--ink);border-color:var(--line)}
+
+/* 欢迎舞台：NINAgentMan 丝滑 blur-fade 标题 + 轻量胶囊快捷提问 */
+#chatView .chatwrap:has(.chatwelcome) .chatwelcome{
+  max-width:760px!important;width:100%!important;
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-hero{
+  font-family:var(--font-ui);
+  font-size:clamp(30px, 3vw, 38px)!important;font-weight:600!important;
+  line-height:1.28;letter-spacing:.015em;color:var(--ink);
+  margin:0 auto 26px!important;text-align:center;
+}
+.kimi-ch{
+  display:inline-block;opacity:0;transform:translateY(6px);filter:blur(4px);
+  will-change:transform,opacity,filter;
+  transition:opacity .52s cubic-bezier(.22,1,.36,1),
+             transform .52s cubic-bezier(.22,1,.36,1),
+             filter .52s cubic-bezier(.22,1,.36,1);
+}
+.kimi-ch.in{opacity:1;transform:translateY(0);filter:blur(0)}
+@media (prefers-reduced-motion:reduce){
+  .kimi-ch{opacity:1!important;transform:none!important;filter:none!important;transition:none!important}
+}
+
+#chatView .chatwrap:has(.chatwelcome) .cw-asks{
+  display:flex!important;flex-wrap:wrap!important;justify-content:center!important;
+  gap:9px!important;max-width:740px;margin:0 auto;
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-card{
+  flex:0 1 auto;width:auto!important;max-width:100%;
+  padding:9px 15px!important;border-radius:999px!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  box-shadow:none!important;text-align:left;
+  transition:background-color .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease);
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-card:hover{
+  background:var(--surface-2)!important;border-color:var(--line-2)!important;
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-card .cw-q{
+  font-size:calc(13px * var(--ui-fs, 1))!important;font-weight:450;
+  color:var(--ink-2);line-height:1.4;
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-card:hover .cw-q{color:var(--ink)}
+#chatView .chatwrap:has(.chatwelcome) .cw-brief{
+  max-width:680px;margin:18px auto 0;text-align:left;
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-brief .cw-brief-card{
+  display:flex;flex-direction:column;gap:2px;width:100%!important;
+  border-radius:12px!important;padding:10px 14px!important;margin-top:6px;
+}
+.cw-cfg-link{
+  border:0;background:transparent;padding:4px 8px;border-radius:6px;
+  color:var(--ink-4);font-size:calc(12px * var(--ui-fs, 1));cursor:pointer;
+  transition:color .14s var(--ease),background-color .14s var(--ease);
+}
+.cw-cfg-link:hover{color:var(--ink-2);background:var(--surface-2)}
 """
 

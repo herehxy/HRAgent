@@ -121,79 +121,67 @@ _PAGE = r"""<!DOCTYPE html>
 
 <div class="main">
 <div class="top" id="topBar">
-  <!-- 窄屏（<=1100px）才显示：把左栏名单抽成抽屉，详情占满宽度 -->
-  <button class="btn" id="btnListToggle" onclick="toggleListDrawer()"
-          aria-label="打开候选人名单">名单</button>
-  <div class="brand" style="display:none"><i></i>人才库</div>
-  <input id="kw" class="search" placeholder="搜索姓名 / 院校 / 专业 / 技能"
-         aria-label="搜索候选人" role="searchbox" autocomplete="off"
-         name="candidate-search" data-form-type="other"
-         data-lpignore="true" data-1p-ignore="true" readonly data-af-unlock="1"
-         onkeydown="if(event.key==='Enter'){doSearch()}">
-  <!-- 搜索就是**一个输入框 + 一个按钮**，与原版一致（`ui.py:1787-1793`）：
-       原来这里有个「关键词 / 按技能 / 语义」下拉，还有一个「具备其一/全部具备」下拉 —
-       三个控件在管同一件事，业务方 2026-10-21 明确要求换成一个搜索按钮。
-       关键词本身就能命中姓名/院校/专业/技能，够用。 -->
-  <button class="btn primary" onclick="doSearch()">搜索</button>
-  <!-- 学历/四六级用**勾选式下拉**（业务方 2026-10-21：原生 multiple 太丑，要"都是下拉框"）。
-       外观与旁边的单选框一致，点开是带复选框的浮层，仍支持多选。 -->
-  <div class="msel" id="msEdu">
-    <input type="hidden" id="fEdu">
-    <button type="button" class="sel msbtn" onclick="msToggle('msEdu')">学历：不限 ▾</button>
-    <div class="msPanel"></div>
+  <div class="top-left">
+    <!-- 窄屏（<=1100px）才显示：把左栏名单抽成抽屉，详情占满宽度 -->
+    <button class="btn" id="btnListToggle" onclick="toggleListDrawer()"
+            aria-label="打开候选人名单">名单</button>
+    <div class="brand" style="display:none"><i></i>人才库</div>
+    <!-- 学历/四六级用勾选式下拉，外观与旁边的单选框一致 -->
+    <div class="msel" id="msEdu">
+      <input type="hidden" id="fEdu">
+      <button type="button" class="sel msbtn" onclick="msToggle('msEdu')">学历：不限 ▾</button>
+      <div class="msPanel"></div>
+    </div>
+    <select id="fStage" class="sel"><option value="">阶段：不限</option></select>
+    <div class="more">
+      <button class="btn" id="btnMore" onclick="toggleMore()">更多筛选 ▾</button>
+      <div class="morePanel" id="morePanel">
+        <select id="fGender" class="sel"><option value="">性别：不限</option></select>
+        <select id="fUniv" class="sel"><option value="">院校层次：不限</option></select>
+        <select id="fBachelor" class="sel"><option value="">第一学历：不限</option></select>
+        <select id="fOverseas" class="sel"><option value="">海外院校：不限</option></select>
+        <div class="msel" id="msCet">
+          <input type="hidden" id="fCet">
+          <button type="button" class="sel msbtn" onclick="msToggle('msCet')">四六级：不限 ▾</button>
+          <div class="msPanel"></div>
+        </div>
+        <select id="fJob" class="sel"><option value="">岗位：不限</option><option value="__unassigned__">未归岗</option></select>
+        <select id="fUnit" class="sel"><option value="">面试部门：不限</option></select>
+        <select id="fOutcome" class="sel"><option value="">面试结论：不限</option></select>
+        <div class="dateRange" id="fDateRange">
+          <span class="lbl">投递时间</span>
+          <input id="fDateFrom" type="text" placeholder="开始日期"
+                 onfocus="this.type='date'" onblur="if(!this.value)this.type='text'">
+          <span class="dash">~</span>
+          <input id="fDateTo" type="text" placeholder="结束日期"
+                 onfocus="this.type='date'" onblur="if(!this.value)this.type='text'">
+        </div>
+        <div class="clearRow"><button class="btn" onclick="clearFilters()">清空筛选</button></div>
+      </div>
+    </div>
+    <button class="btn" id="btnOverview" onclick="showOverview()">概览 · 待办</button>
+    <div class="count" id="count" aria-live="polite"></div>
   </div>
-  <select id="fStage" class="sel"><option value="">阶段：不限</option></select>
-  <!-- 档位不在这里再放一个下拉：上面的频道 tab 已经筛同一件事，
-       两个入口筛同一个集合只会让人怀疑"为什么筛出来的不一样"。 -->
-  <div class="more">
-    <button class="btn" id="btnMore" onclick="toggleMore()">更多筛选 ▾</button>
-    <div class="morePanel" id="morePanel">
-      <select id="fGender" class="sel"><option value="">性别：不限</option></select>
-      <select id="fUniv" class="sel"><option value="">院校层次：不限</option></select>
-      <select id="fBachelor" class="sel"><option value="">第一学历：不限</option></select>
-      <!-- 海外院校是**独立维度**（海外高校既不是 985 也不是 211），
-           三态：海外 / 非海外 / 未识别（学校没读到，要人工补录）。原版有，v2 缺。 -->
-      <select id="fOverseas" class="sel"><option value="">海外院校：不限</option></select>
-      <div class="msel" id="msCet">
-        <input type="hidden" id="fCet">
-        <button type="button" class="sel msbtn" onclick="msToggle('msCet')">四六级：不限 ▾</button>
-        <div class="msPanel"></div>
-      </div>
-      <!-- 岗位筛选（v5.1）：按归岗关系筛选；「未归岗」是特殊值，后端按 job_id IS NULL 处理 -->
-      <select id="fJob" class="sel"><option value="">岗位：不限</option><option value="__unassigned__">未归岗</option></select>
-      <!-- 面试部门（原版有、v2 缺）：后端 `interview_unit` 支持顿号/逗号分隔的多值匹配 -->
-      <select id="fUnit" class="sel"><option value="">面试部门：不限</option></select>
-      <select id="fOutcome" class="sel"><option value="">面试结论：不限</option></select>
-      <!-- 投递时间改成**具体日期的起止范围**（业务方 2026-11-02）：
-           原来的「近 7 天 / 近 30 天 / 今年」只能选粗档，筛不到"某月某日到某月某日"。
-           后端 `db.search_candidates` 本来就支持 `date_from` / `date_to`（按 applied_at，
-           含结束当天），这里只换控件，查询链路不变。
-           输入框平时是 text，点开才切成 date —— 这样能显示"开始日期/结束日期"占位，
-           原生 date 控件的占位是固定的 yyyy/mm/dd，改不了。 -->
-      <div class="dateRange" id="fDateRange">
-        <span class="lbl">投递时间</span>
-        <input id="fDateFrom" type="text" placeholder="开始日期"
-               onfocus="this.type='date'" onblur="if(!this.value)this.type='text'">
-        <span class="dash">~</span>
-        <input id="fDateTo" type="text" placeholder="结束日期"
-               onfocus="this.type='date'" onblur="if(!this.value)this.type='text'">
-      </div>
-      <div class="clearRow"><button class="btn" onclick="clearFilters()">清空筛选</button></div>
+  <div class="top-right">
+    <div class="search-group">
+      <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="kw" class="search" placeholder="搜索姓名 / 院校 / 专业 / 技能"
+             aria-label="搜索候选人" role="searchbox" autocomplete="off"
+             name="candidate-search" data-form-type="other"
+             data-lpignore="true" data-1p-ignore="true" readonly data-af-unlock="1"
+             onkeydown="if(event.key==='Enter'){doSearch()}">
+      <button type="button" class="search-go" onclick="doSearch()">搜索</button>
     </div>
   </div>
-  <button class="btn" id="btnOverview" onclick="showOverview()">概览 · 待办</button>
-  <!-- 当前登录者已移到**左下角账号区**（2026-10-30 业务方要求），顶部不再重复显示 -->
-  <div class="count" id="count" aria-live="polite"></div>
 </div>
 
 <div class="top2" id="poolActions">
-  <!-- v6.6.17：动作栏分两态。未勾选时只放“收/导/上传/筛选”；勾选后整条
-       切换为“已选 N 人”的批量动作栏。所有入口都保留，只是不做常驻的灰按钮。 -->
+  <!-- 动作栏分两态：左业务动作（单主色），右列表辅助（全选 + 管道）；勾选后切换批量动作栏。 -->
   <div class="pool-actions pool-actions-idle" id="poolIdleActions">
     <button class="btn btn-primary btn-lg" id="btnIngestMail" onclick="doIngest('mailbox')">收取邮箱简历</button>
-    <button class="btn btn-primary btn-lg" id="btnIngestDir" onclick="document.getElementById('upFolder').click()"
+    <button class="btn btn-lg" id="btnIngestDir" onclick="document.getElementById('upFolder').click()"
             title="每次点击都可以自己选择一个文件夹，批量导入里面的简历">导入本地文件夹</button>
-    <button class="btn btn-primary btn-lg" id="btnUpload" onclick="document.getElementById('upFile').click()"
+    <button class="btn btn-lg" id="btnUpload" onclick="document.getElementById('upFile').click()"
             title="手机拍的纸质简历照片、扫描件，直接选文件上传入库（不用先改配置目录）">上传简历照片/文件</button>
     <input id="upFile" type="file" multiple hidden
            accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.pdf,.docx,.doc,.txt" onchange="doUpload(this.files)">
@@ -207,7 +195,6 @@ _PAGE = r"""<!DOCTYPE html>
         <button class="btn" id="btnBundle" onclick="togglePoolExport();doBundle()">下载初筛简历</button>
       </div>
     </div>
-    <span class="vdiv"></span>
     <div class="more" id="poolMaint">
       <button class="btn" id="btnPoolMaint" onclick="togglePoolMaint()"
               title="批量重新分析 / 分析未分析的人">分析 ▾</button>
@@ -216,9 +203,8 @@ _PAGE = r"""<!DOCTYPE html>
         <button class="btn" onclick="togglePoolMaint();analyzePending()">分析未分析的人</button>
       </div>
     </div>
-    <span class="vdiv"></span>
+    <span class="top2-spacer"></span>
     <label class="allbox" id="top2AllBox" title="勾选当前筛选条件下的全部人（含其他页）"><input type="checkbox" id="chkAll"> 全选筛选结果</label>
-    <span class="vdiv"></span>
     <button class="btn btn-lg" id="btnPipe" onclick="togglePipe()">投递管道 ▾</button>
   </div>
 
