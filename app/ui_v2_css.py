@@ -6619,14 +6619,14 @@ html,body{background:var(--surface);color:var(--ink)}
 }
 .chathead-new{
   display:inline-flex;align-items:center;justify-content:center;
-  width:28px;height:28px;padding:0;border:0;border-radius:8px;
-  background:rgba(37,99,235,.10);color:#2563eb;cursor:pointer;
-  transition:background-color .14s var(--ease),color .14s var(--ease);
+  width:32px;height:32px;padding:0;border:0;border-radius:8px;
+  background:transparent;color:var(--ink);cursor:pointer;
+  transition:background-color .14s var(--ease),opacity .14s var(--ease);
 }
-.chathead-new:hover{background:rgba(37,99,235,.18);color:#1d4ed8}
+.chathead-new:hover{background:var(--nav-hover);color:var(--ink)}
 .chathead-new svg{
-  width:15px;height:15px;stroke:currentColor;fill:none;
-  stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;
+  width:19px;height:19px;stroke:currentColor;fill:none;
+  stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;
 }
 """
 

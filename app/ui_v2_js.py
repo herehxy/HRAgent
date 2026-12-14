@@ -10530,8 +10530,8 @@ async function initChat(){
           '<button type="button" class="chathead-new" id="chatHeadNew" ' +
             'title="新建对话" aria-label="新建对话">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-              '<path d="M12 20h9"></path>' +
-              '<path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"></path>' +
+              '<path d="M20.5 12a8.5 8.5 0 0 1-12.2 7.6L3.5 20.5l.9-4.8A8.5 8.5 0 1 1 20.5 12Z"></path>' +
+              '<path d="M12 8.5v7M8.5 12h7"></path>' +
             '</svg></button>' +
         '</div>' +
         '<div class="chatmobhead">' +
