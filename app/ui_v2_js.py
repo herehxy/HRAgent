@@ -969,7 +969,8 @@ function rowHtml(x){
       '</div>' +
       '<div class="sub rowsub">' +
         '<span class="school">' + esc(sub) + '</span>' +
-        signRisk + qual +
+        /* 当前流程节点必须一眼可见；“待复核”等状态仍留给档案详情。 */
+        stageChip(x.stage) + signRisk + qual +
         (x.search_score != null
           ? '<span class="jchip sug">匹配 ' +
             (Math.round(x.search_score * 100) / 100) + '</span>'

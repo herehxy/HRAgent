@@ -6500,9 +6500,14 @@ html,body{background:var(--surface);color:var(--ink)}
   white-space:nowrap;
 }
 .row .rowsub > .ochip,
+.row .rowsub > .stg,
 .row .rowsub > .flagbad,
 .row .rowsub > .flagwarn,
 .row .rowsub > .jchip{flex:none;margin:0}
+.row .rowsub > .stg{
+  font-size:calc(11.5px * var(--ui-fs, 1));line-height:1.2;
+  padding:2px 6px;border-radius:4px;
+}
 .row .rowsub .rtag-text{
   flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
 }
