@@ -7031,4 +7031,153 @@ html,body{background:var(--surface);color:var(--ink)}
 #poolActions .btn.btn-green:hover{background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important}
 #poolActions .vdiv{height:20px;margin:0 4px}
 #poolActions .allbox{height:36px;display:inline-flex;align-items:center;gap:6px;padding:0 4px;font-size:calc(13px * var(--ui-fs, 1))}
+
+/* 45. 检查器顺序：相似候选人在上，AI 判断在下，避免互相挤压 */
+.cockpit-similar{margin-top:0!important;padding-top:0!important;border-top:0!important}
+.cockpit-ai-block{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+
+/* 46. 详情页 NINAgentMan 风格收敛：中性灰白 + 单一品牌蓝 */
+/* 对比固定标签 */
+.detail .pinned-tabs{
+  margin:0;padding:10px 0 8px;background:var(--surface);
+  border-bottom:1px solid var(--line);gap:8px;
+}
+.pinned-tab{
+  border:1px solid transparent!important;border-radius:8px!important;
+  background:transparent!important;color:var(--ink-3)!important;
+  padding:6px 10px!important;font-size:calc(12.5px * var(--ui-fs, 1));
+}
+.pinned-tab:hover{background:var(--surface-2)!important;color:var(--ink)!important}
+.pinned-tab.on{
+  background:var(--surface-2)!important;color:var(--ink)!important;
+  border-color:var(--line)!important;font-weight:600!important;
+}
+.pinned-tab.on .pt-name{color:var(--ink)!important}
+.pinned-tab-actions .btn.danger,
+button[onclick*="closeCompareAll"]{
+  height:28px!important;padding:0 9px!important;border-radius:7px!important;
+  background:transparent!important;border:1px solid transparent!important;
+  color:var(--ink-3)!important;font-size:calc(12px * var(--ui-fs, 1))!important;
+  box-shadow:none!important;
+}
+.pinned-tab-actions .btn.danger:hover,
+button[onclick*="closeCompareAll"]:hover{
+  background:var(--bad-soft)!important;color:var(--bad)!important;border-color:var(--bad-line)!important;
+}
+
+/* 详情操作条 */
+.detail-toolbar,
+.cockpit-on > .cockpit-main > .detail-toolbar{
+  padding:10px 0!important;background:var(--surface)!important;
+  backdrop-filter:none!important;border-bottom:1px solid var(--line)!important;
+}
+.detail-toolbar .dact{gap:8px!important;justify-content:flex-end}
+.detail-toolbar .btn,
+.detail-toolbar .stagesel{
+  height:34px!important;min-height:34px!important;padding:0 12px!important;
+  border-radius:8px!important;font-size:calc(12.5px * var(--ui-fs, 1))!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;box-shadow:none!important;
+}
+.detail-toolbar .btn:hover,
+.detail-toolbar .stagesel:hover{background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important}
+.detail-toolbar .btn.primary:not(:disabled){
+  background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;font-weight:600!important;
+}
+.detail-toolbar .btn.primary:not(:disabled):hover{background:var(--accent-hover)!important;border-color:var(--accent-hover)!important}
+.detail-toolbar .btn.primary:disabled{background:var(--surface-2)!important;border-color:var(--line)!important;color:var(--ink-4)!important}
+.detail-toolbar .btn.danger{background:var(--surface)!important;color:var(--ink-3)!important;border-color:var(--line)!important}
+.detail-toolbar .btn.danger:hover{background:var(--bad-soft)!important;color:var(--bad)!important;border-color:var(--bad-line)!important}
+
+/* 档案头部卡 */
+.dhead.profile-head{
+  margin-top:12px!important;padding:16px 18px!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  border-radius:12px!important;box-shadow:none!important;
+}
+.detail .av-lg{background:var(--surface-2)!important;color:var(--ink-2)!important}
+.dhead .dhead-act{gap:6px!important}
+.dhead .dhead-act .btn{
+  height:30px!important;padding:0 10px!important;border-radius:7px!important;
+  font-size:calc(12px * var(--ui-fs, 1))!important;font-weight:500!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;color:var(--ink-2)!important;
+}
+.dhead .dhead-act .btn:hover{background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important}
+.dhead .dhead-act .btn.primary{
+  background:var(--accent-soft)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;font-weight:600!important;
+}
+.dhead .dhead-act .btn.btn-green{
+  background:var(--surface)!important;border-color:var(--line)!important;color:var(--ink-2)!important;
+}
+.dhead .dhead-act .btn.review-pending{
+  background:var(--warn-soft)!important;border-color:var(--warn-line)!important;color:var(--warn)!important;font-weight:600!important;
+}
+.dhead .dhead-act .btn.reviewed{
+  background:var(--surface-2)!important;border-color:var(--line)!important;color:var(--ink-3)!important;
+}
+
+/* 右侧检查器 */
+.cockpit-on > .cockpit-side{
+  background:var(--surface)!important;border-left:1px solid var(--line)!important;
+  padding:14px 14px 28px!important;
+}
+.cockpit-askai{
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;font-weight:500!important;box-shadow:none!important;
+}
+.cockpit-askai:hover{background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important}
+.cockpit-ai,.cockpit-similar{
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  border-radius:10px!important;box-shadow:none!important;padding:12px 14px!important;
+}
+.cockpit-risk{
+  background:var(--surface-2)!important;border:1px solid var(--line)!important;
+  border-left:3px solid var(--warn)!important;border-radius:8px!important;color:var(--ink-2)!important;
+}
+.cockpit-risk b{color:var(--warn-ink)!important}
+.sim-score{background:var(--surface-2)!important;color:var(--ink-3)!important;font-weight:500!important}
+.cockpit-ai-actions .btn{
+  height:30px!important;padding:0 10px!important;border-radius:7px!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;color:var(--ink-2)!important;
+}
+.cockpit-ai-actions .btn:hover{background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important}
+
+/* 47. 对比模式标签栏与操作条同列对齐 */
+.pinned-profile{padding-top:10px!important}
+.cockpit-main > .pinned-tabs{
+  margin:0 0 8px!important;padding:6px 0!important;
+  background:var(--surface)!important;border-bottom:1px solid var(--line)!important;
+  min-height:40px;align-items:center!important;
+}
+.cockpit-main > .pinned-tabs .pinned-tab-list{flex:1;min-width:0;gap:4px}
+.cockpit-main > .pinned-tabs .pinned-tab{
+  padding:6px 9px!important;border-radius:8px!important;
+  border:1px solid transparent!important;background:transparent!important;
+}
+.cockpit-main > .pinned-tabs .pinned-tab.on{
+  background:var(--surface-2)!important;border-color:var(--line)!important;
+}
+.cockpit-main > .pinned-tabs .pinned-tab-actions{margin-left:auto;gap:6px}
+.cockpit-main > .pinned-tabs + .detail-toolbar{padding-top:8px!important}
+
+/* 48. 对比标签：姓名全黑、选中浅灰底、全部关闭保持淡红 */
+.cockpit-main > .pinned-tabs .pinned-tab,
+.cockpit-main > .pinned-tabs .pinned-tab .pt-name{
+  color:var(--ink)!important;font-weight:500!important;
+}
+.cockpit-main > .pinned-tabs .pinned-tab:hover{background:var(--surface-2)!important;color:var(--ink)!important}
+.cockpit-main > .pinned-tabs .pinned-tab.on{
+  background:#f1f1f3!important;border-color:transparent!important;
+  color:var(--ink)!important;font-weight:600!important;
+}
+.cockpit-main > .pinned-tabs .pinned-tab.on .pt-name{color:var(--ink)!important}
+.cockpit-main > .pinned-tabs .pinned-tab-actions .btn.danger,
+.cockpit-main > .pinned-tabs button[onclick*="closeCompareAll"]{
+  background:var(--bad-soft)!important;color:var(--bad)!important;
+  border:1px solid var(--bad-line)!important;
+}
+.cockpit-main > .pinned-tabs .pinned-tab-actions .btn.danger:hover,
+.cockpit-main > .pinned-tabs button[onclick*="closeCompareAll"]:hover{
+  background:#fee2e2!important;color:var(--bad)!important;border-color:#fca5a5!important;
+}
 """

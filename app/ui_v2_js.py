@@ -1627,15 +1627,25 @@ function openPinnedProfile(cid){
      之前写进 box 会在下一次 openPinnedProfile 重建 innerHTML 时被清掉。 */
   var pinned = document.getElementById('pinnedProfile');
   if(!pinned){
-    box.innerHTML = pinnedTabsHtml() + '<div class="pinned-profile" id="pinnedProfile"></div>';
+    box.innerHTML = '<div class="pinned-profile" id="pinnedProfile"></div>';
     pinned = document.getElementById('pinnedProfile');
   }
-  var tabBar = document.querySelector('.pinned-tabs');
-  if(tabBar) tabBar.outerHTML = pinnedTabsHtml();
   pinned.innerHTML = fullDetail(d);
   /* 对比也使用单人档案的同一套工作台 + AI 检查器布局；每个固定标签切换时
      传入当前候选人的 d，右侧 AI 判断自然跟着当前人走。 */
   _wrapCockpit(pinned, d);
+  /* 标签栏在主内容列里重建：切换标签会重写 pinned.innerHTML，旧标签栏会被
+     清掉；每次重建后都要按 COMPARE_IDS 重新生成，否则其他人全“自动关闭”。 */
+  var _cmain = pinned.querySelector('.cockpit-main');
+  if(_cmain){
+    /* 重建时清掉页面中所有旧标签栏，再插到主内容列；否则历史路径可能在
+       别的容器里留下副本，出现两份标签栏。 */
+    Array.prototype.forEach.call(document.querySelectorAll('.pinned-tabs'),
+      function(el){ if(el.parentNode !== _cmain) el.remove(); });
+    var _insideOld = _cmain.querySelector('.pinned-tabs');
+    if(_insideOld) _insideOld.remove();
+    _cmain.insertAdjacentHTML('afterbegin', pinnedTabsHtml());
+  }
   multiRenderIvUnit();
   bindDetail(d);
   /* 对比模式也是 #detail 里的独立滚动容器，必须走同一套头像懒加载；
@@ -2930,15 +2940,21 @@ function _cockpitNextStage(stage){
 function _cockpitSideHtml(d){
   var ins = d.insight || {};
   var stage = String(d.stage || '').trim();
-  var outcome = String(d.outcome || '').trim();
-  var sign = String(d.sign_status || '').trim();
   var tier = d.tier_effective || d.tier_final || d.tier_suggested || '';
   var next = _cockpitNextStage(stage);
   var summary = String(ins.summary || '还没有系统分析结论');
   var risks = (ins.risks || []).filter(Boolean);
   var longText = summary.length > 160 ||
     risks.join('；').length > 120;
-  var h = '<div class="cockpit-side-in">' +
+  /* 先放相似候选人，再放 AI 判断：分析卡片较长，和相似列表挤在一起时
+     相似候选人会被压到下方看不见；现在相似在上、分析在下。 */
+  var sim = '<div class="cockpit-similar" id="cockpitSimilar">' +
+    '<div class="cockpit-side-h"><h2>相似候选人</h2>' +
+      '<span class="hint">学历 · 院校层次 · 方向</span></div>' +
+    '<div class="sim-list" id="simList"><div class="hint">读取相似候选人…</div></div>' +
+    '<div class="sim-tray" id="simTray" hidden></div>' +
+    '</div>';
+  var ai = '<div class="cockpit-ai-block">' +
     '<button type="button" class="cockpit-askai" onclick="askAboutCandidate(' + Number(d.id) + ')">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
         'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -2954,25 +2970,18 @@ function _cockpitSideHtml(d){
     '<div class="cockpit-ai' + (longText ? ' has-more' : '') + '" id="cockpitAi">' +
       '<p class="cockpit-sum">' + esc(summary) + '</p>';
   if(risks.length){
-    h += '<div class="cockpit-risk"><b>风险</b>' + esc(risks.join('；')) + '</div>';
+    ai += '<div class="cockpit-risk"><b>风险</b>' + esc(risks.join('；')) + '</div>';
   }
-  h += '</div>';
+  ai += '</div>';
   if(longText){
-    h += '<button type="button" class="cockpit-expand" id="cockpitAiMore" ' +
+    ai += '<button type="button" class="cockpit-expand" id="cockpitAiMore" ' +
       'onclick="toggleCockpitAi(this)">展开完整分析</button>';
   }
-  h += '<div class="cockpit-ai-actions">' +
+  ai += '<div class="cockpit-ai-actions">' +
     '<button class="btn sm" onclick="reanalyze(' + Number(d.id) + ')">重新分析</button>' +
     '<button class="btn sm" onclick="getOutline(' + Number(d.id) + ')">面试提纲</button>' +
-    '</div>';
-  /* 右下角相似候选人：同学历/同院校层次/方向相近；点姓名只挂起对比，不跳详情。 */
-  h += '<div class="cockpit-similar" id="cockpitSimilar">' +
-    '<div class="cockpit-side-h"><h2>相似候选人</h2>' +
-      '<span class="hint">学历 · 院校层次 · 方向</span></div>' +
-    '<div class="sim-list" id="simList"><div class="hint">读取相似候选人…</div></div>' +
-    '<div class="sim-tray" id="simTray" hidden></div>' +
     '</div></div>';
-  return h;
+  return '<div class="cockpit-side-in">' + sim + ai + '</div>';
 }
 function toggleCockpitAi(btn){
   var box = document.getElementById('cockpitAi');
@@ -3374,7 +3383,19 @@ async function refreshDetailKeepCockpit(){
   var box = document.getElementById('detail');
   var scroll = box ? box.scrollTop : 0;
   await load();
-  if(CUR) await pick(CUR);
+  if(MODE === 'compare' && CUR && COMPARE_IDS.length){
+    /* 对比模式刷新当前人：只更新 COMPARE_DATA[CUR] 并重绘，
+       不能走 pick()——pick() 会清空 COMPARE_IDS，把其他对比标签全部关掉。 */
+    var _cd = await api('/api/candidates/' + CUR);
+    if(_cd && !_cd.__err){
+      COMPARE_DATA[CUR] = _cd;
+      openPinnedProfile(CUR);
+    }else{
+      toast('对比档案刷新失败，请稍后重试', 'warn');
+    }
+  }else if(CUR){
+    await pick(CUR);
+  }
   if(tab){
     var t = Array.prototype.slice.call(document.querySelectorAll('.cockpit-tab'))
       .filter(function(x){ return x.getAttribute('data-cockpit-tab') === tab; })[0];
@@ -4606,8 +4627,8 @@ async function initialPassChecked(){
   SEL = {}; syncSel();
   var chk = document.getElementById('chkAll');
   if(chk) chk.checked = false;
-  await load();
-  if(CUR) pick(CUR);
+  if(CUR) await refreshDetailKeepCockpit();
+  else await load();
   if(r.analysis_queued) watchListAnalysis();
 }
 
@@ -4662,8 +4683,8 @@ async function bulkAssignChecked(){
   SEL = {}; syncSel();
   var chk = document.getElementById('chkAll');
   if(chk) chk.checked = false;
-  await load();
-  if(CUR) pick(CUR);
+  if(CUR) await refreshDetailKeepCockpit();
+  else await load();
   if(r.analysis_queued) watchListAnalysis();
 }
 
@@ -13805,14 +13826,14 @@ async function avatarRefresh(cid){
   if(r.__err) toast('失败：' + r.__err, 'danger');
   else if(r.ok === false) toast('没有抽到可用证件照', 'warn');
   else toast('已重新抽取证件照');
-  if(CUR) pick(CUR);
+  if(CUR) refreshDetailKeepCockpit();
 }
 async function avatarClear(cid){
   var ok = await askConfirm({title: '去掉证件照', body: '去掉这个人的证件照？'});
   if(!ok) return;
   var r = await api('/api/candidates/' + cid + '/avatar', {method:'DELETE'});
   toast(r.__err ? ('失败：' + r.__err) : '已去掉');
-  if(CUR) pick(CUR);
+  if(CUR) refreshDetailKeepCockpit();
 }
 
 /* ---------- 来源文件 / 运行设置 / 收信预览 / 主动扫描 / 恢复对话 ---------- */
