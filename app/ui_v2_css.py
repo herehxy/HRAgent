@@ -6411,14 +6411,14 @@ html,body{background:var(--surface);color:var(--ink)}
 /* 29.6 合并智能助手双左侧栏：统一可折叠单侧栏（展开 236px / 折叠 64px） */
 @media (min-width:1101px){
   body{
-    grid-template-columns:236px minmax(0,1fr)!important;
+    grid-template-columns:196px minmax(0,1fr)!important;
     transition:grid-template-columns .18s var(--ease);
   }
   html.side-collapsed body{
-    grid-template-columns:64px minmax(0,1fr)!important;
+    grid-template-columns:56px minmax(0,1fr)!important;
   }
   .side{
-    padding:12px 10px 10px!important;
+    padding:12px 8px 10px!important;
     display:flex;flex-direction:column;align-items:stretch!important;
     overflow:hidden;
   }
@@ -6467,6 +6467,12 @@ html,body{background:var(--surface);color:var(--ink)}
   .side .side-conv .chatconv-head-act{
     width:22px!important;height:22px!important;min-width:22px!important;
     padding:0!important;border-radius:6px!important;
+    background:transparent!important;border:0!important;box-shadow:none!important;
+    color:var(--ink-3)!important;
+  }
+  .side .side-conv .chatconv-head-act:hover,
+  .side .side-conv .chatconv-head-act.on{
+    background:var(--nav-hover)!important;color:var(--ink)!important;
   }
   .side .side-conv .chatconv-list{
     flex:1 1 0;min-height:0;overflow-y:auto;padding:0;
