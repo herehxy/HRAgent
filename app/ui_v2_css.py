@@ -6619,11 +6619,11 @@ html,body{background:var(--surface);color:var(--ink)}
 .rowtop{display:flex;align-items:baseline;gap:8px;min-width:0;line-height:1.35}
 .rowtop .nm{
   flex:none;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:calc(14px * var(--ui-fs, 1));font-weight:600;color:var(--ink);
+  font-size:calc(14.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink);
 }
 .rowmeta{
   flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3);
+  font-size:calc(13.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink-2);
 }
 
 /* 第 2 行：岗位归属 + 可选检索匹配分 */
@@ -6637,11 +6637,15 @@ html,body{background:var(--surface);color:var(--ink)}
   font-size:calc(11.5px * var(--ui-fs, 1));font-weight:500;
   background:var(--surface-2);color:var(--ink-2);border:1px solid var(--line-soft);
 }
+.rowjob .jchip.job{
+  background:var(--accent-soft);color:var(--accent-ink);border-color:var(--accent-line);
+}
 .rowjob .jchip.sug{
-  background:rgba(37,99,235,.07);color:#1d4ed8;border-color:rgba(37,99,235,.16);
+  background:var(--warn-soft);color:var(--warn);border-color:var(--warn-line);
 }
 .rowjob .jchip.none{
-  background:transparent;color:var(--ink-3);border:1px dashed var(--line);
+  background:var(--warn-soft);color:var(--warn);border:1px solid var(--warn-line);
+  font-weight:600;
 }
 .rowjob .rtag-text{
   flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
@@ -6791,5 +6795,240 @@ html,body{background:var(--surface);color:var(--ink)}
   transition:color .14s var(--ease),background-color .14s var(--ease);
 }
 .cw-cfg-link:hover{color:var(--ink-2);background:var(--surface-2)}
-"""
 
+/* 34. 顶部搜索主位化 + 列表两行紧凑布局 */
+#topBar{display:flex;align-items:center;gap:10px}
+#topBar .top-right{order:-1;margin-left:0;margin-right:4px;flex:0 0 auto}
+#topBar .top-left{flex:1 1 auto;min-width:0}
+#topBar .search-group{
+  width:clamp(320px,30vw,460px);height:38px;padding:0 4px 0 13px;
+  background:var(--surface);border:1px solid var(--line-2);
+  box-shadow:0 1px 2px rgba(24,24,27,.04);
+}
+#topBar .search-group:hover{border-color:var(--ink-4);background:var(--surface)}
+#topBar .search-group:focus-within{
+  border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.12);
+}
+#topBar .search-group .search-ico{width:16px;height:16px}
+#topBar .search-group .search{font-size:calc(13.5px * var(--ui-fs, 1))}
+#topBar .search-group .search-go{height:30px;padding:0 15px;font-size:calc(13px * var(--ui-fs, 1))}
+
+.rowmain{gap:5px}
+.rowjob{flex-wrap:wrap;gap:4px 6px;line-height:1.3;align-items:center}
+.rowjob .jchip{max-width:58%;flex:0 1 auto;font-size:calc(12px * var(--ui-fs, 1));padding:2px 8px}
+.rowjob .stg,
+.rowjob .ochip,
+.rowjob .flagbad,
+.rowjob .flagwarn,
+.rowjob .flagneutral{
+  flex:none;margin:0;font-size:calc(12.5px * var(--ui-fs, 1));
+  line-height:1.25;padding:2px 7px;
+}
+.rowjob .rtag-text{font-size:calc(12px * var(--ui-fs, 1))}
+@media (max-width:1100px){
+  #topBar .top-right{order:0;width:100%;margin:0}
+  #topBar .search-group{width:100%}
+}
+
+/* 35. 复核按钮：未复核橙黄提醒，已复核置灰 */
+.btn.review-pending{
+  background:var(--warn-soft);border-color:var(--warn-line);color:var(--warn);
+  font-weight:600;
+}
+.btn.review-pending:hover{
+  background:#fef3c7;border-color:#fcd34d;color:var(--warn-ink);
+}
+.btn.reviewed{
+  background:var(--surface-2);border-color:var(--line);color:var(--ink-3);
+  font-weight:500;
+}
+.btn.reviewed:hover{
+  background:var(--surface-2);border-color:var(--line-2);color:var(--ink-2);
+}
+
+/* 36. 欢迎区快捷提问：提高可见度，贴合招聘业务 */
+#chatView .chatwrap:has(.chatwelcome) .cw-card{
+  background:var(--surface)!important;
+  border:1px solid var(--line-2)!important;
+  box-shadow:0 1px 2px rgba(24,24,27,.05);
+  padding:10px 17px!important;
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-card .cw-q{
+  font-size:calc(14px * var(--ui-fs, 1))!important;
+  font-weight:500;color:var(--ink);
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-card:hover{
+  background:var(--accent-soft)!important;
+  border-color:var(--accent-line)!important;
+  box-shadow:0 2px 8px rgba(37,99,235,.12);
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-card:hover .cw-q{color:var(--accent-ink)}
+#chatView .chatwrap:has(.chatwelcome) .cw-cfg-link{
+  color:var(--ink-2);font-size:calc(12.5px * var(--ui-fs, 1));
+  background:var(--surface);border:1px solid var(--line);
+  padding:5px 11px;border-radius:999px;
+}
+#chatView .chatwrap:has(.chatwelcome) .cw-cfg-link:hover{
+  color:var(--ink);background:var(--surface-2);border-color:var(--line-2);
+}
+
+/* 37. 新建会话图标移到左侧栏「+」位置 */
+#chatView .chatconv #chatNew{
+  width:26px!important;height:26px!important;min-width:26px!important;border-radius:7px!important;
+}
+#chatView .chatconv #chatNew svg{width:16px;height:16px}
+#chatView .chathead-l{display:flex;align-items:center}
+
+/* 38. 欢迎态：Gemini 式居中圆角输入框，位于快捷提问与今日建议之间 */
+#chatView .cw-input-slot{width:100%;margin:18px auto 0}
+#chatView .chatinput.chatinput-welcome{
+  position:static!important;width:100%!important;max-width:740px!important;
+  margin:0 auto!important;padding:0!important;background:transparent!important;border:0!important;
+}
+#chatView .chatinput-welcome .ciwrap{
+  padding:10px 12px;border-radius:30px;
+  border:1px solid rgba(24,24,27,.10);
+  background:var(--surface);
+  box-shadow:0 2px 12px rgba(24,24,27,.08),0 1px 3px rgba(24,24,27,.04);
+}
+#chatView .chatinput-welcome .ciwrap:hover{border-color:rgba(24,24,27,.18)}
+#chatView .chatinput-welcome .ciwrap:focus-within{
+  border-color:#93c5fd;box-shadow:0 0 0 4px rgba(37,99,235,.10),0 2px 12px rgba(24,24,27,.06);
+}
+#chatView .chatinput-welcome .ci-row{align-items:center;min-height:40px;gap:8px}
+#chatView .chatinput-welcome .ci-row textarea{
+  min-height:28px;max-height:calc(6 * 1.6em);padding:4px 2px;
+  font-size:calc(15.5px * var(--ui-fs, 1));line-height:1.5;
+}
+#chatView .chatinput-welcome .chatadd-inline{
+  width:36px;height:36px;min-width:36px;min-height:36px;margin:0;border-radius:50%;
+  font-size:calc(24px * var(--ui-fs, 1));
+}
+#chatView .chatinput-welcome .ci-row #chatSend{
+  width:38px;height:38px;min-width:38px;min-height:38px;margin:0;border-radius:50%;
+}
+#chatView .chatinput-welcome .chat-scroll-btn{display:none!important}
+#chatView .chatwrap:has(.chatwelcome) .cw-brief{
+  margin-top:24px!important;
+}
+:root[data-theme="dark"] #chatView .chatinput-welcome .ciwrap{
+  border-color:rgba(255,255,255,.12);
+  box-shadow:0 2px 12px rgba(0,0,0,.35);
+}
+
+/* 39. 聊天区淡灰背景区分，欢迎输入框纯白无轮廓 */
+#chatView .chatwrap{background:#f7f7f8!important}
+#chatView .chatlog{background:transparent!important}
+#chatView .chatinput{background:transparent!important}
+#chatView .chatinput-welcome .ciwrap{
+  border:0!important;background:var(--surface)!important;
+  box-shadow:0 2px 12px rgba(24,24,27,.10),0 1px 3px rgba(24,24,27,.05);
+}
+#chatView .chatinput-welcome .ciwrap:hover{border:0!important}
+#chatView .chatinput-welcome .ciwrap:focus-within{
+  border:0!important;
+  box-shadow:0 2px 16px rgba(37,99,235,.18),0 1px 3px rgba(24,24,27,.05);
+}
+:root[data-theme="dark"] #chatView .chatwrap{background:#111113!important}
+
+/* 40. 欢迎态输入框单行化（Gemini 同款水平胶囊） */
+#chatView .chatinput-welcome .ci-row{align-items:center;min-height:38px;gap:8px}
+#chatView .chatinput-welcome .ci-row textarea{
+  height:36px!important;min-height:36px!important;max-height:36px!important;
+  padding:6px 2px!important;line-height:24px!important;overflow-y:hidden;
+}
+
+/* 41. 输入框加号改为矢量图标，修复 hover 圆形与字符错位 */
+#chatView .chatadd-inline{
+  display:flex!important;align-items:center!important;justify-content:center!important;
+  font-size:0!important;line-height:0!important;
+}
+#chatView .chatadd-inline svg{
+  width:18px;height:18px;display:block;flex:none;
+  fill:none;stroke:currentColor;stroke-width:1.9;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+
+/* 42. 近期对话头部搜索/新建图标放大 */
+#chatView .chatconv-head-act{
+  width:30px!important;height:30px!important;min-width:30px!important;border-radius:8px!important;
+}
+#chatView .chatconv-head-act svg{width:18px!important;height:18px!important}
+#chatView .chatconv #chatNew{
+  width:30px!important;height:30px!important;min-width:30px!important;border-radius:8px!important;
+}
+#chatView .chatconv #chatNew svg{width:19px!important;height:19px!important}
+
+/* 43. 顶部搜索框后：独立「清空筛选」按钮 */
+#topBar #btnClearFilters{
+  flex:none;height:38px!important;min-height:38px;padding:0 14px!important;
+  border-radius:10px!important;font-size:calc(13px * var(--ui-fs, 1))!important;
+  color:var(--bad)!important;background:var(--bad-soft)!important;
+  border:1px solid var(--bad-line)!important;font-weight:600;
+}
+#topBar #btnClearFilters:hover{
+  background:var(--bad)!important;color:#fff!important;border-color:var(--bad)!important;
+}
+@media (max-width:1100px){
+  #topBar #btnClearFilters{height:36px!important;min-height:36px}
+}
+
+/* 44. 顶部两行工具栏统一规格：36px 高 / 10px 圆角 / 统一间距 */
+#topBar{gap:8px;padding:0 16px}
+#topBar .top-right{gap:8px;margin-right:0}
+#topBar .top-left{gap:8px}
+#topBar .btn,
+#topBar .sel,
+#topBar .msbtn,
+#topBar #btnClearFilters{
+  height:36px!important;min-height:36px!important;padding:0 14px!important;
+  border-radius:10px!important;font-size:calc(13.5px * var(--ui-fs, 1))!important;
+  font-weight:500!important;line-height:1!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;box-shadow:none!important;
+}
+#topBar .btn:hover,
+#topBar .sel:hover,
+#topBar .msbtn:hover{
+  background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important;
+}
+#topBar #btnClearFilters{
+  color:var(--bad)!important;border-color:var(--line)!important;
+}
+#topBar #btnClearFilters:hover{
+  background:var(--bad-soft)!important;border-color:var(--bad-line)!important;color:var(--bad)!important;
+}
+#topBar .search-group{
+  width:clamp(320px,28vw,420px);height:36px;padding:0 4px 0 12px;
+  border-radius:10px;border:1px solid var(--line);background:var(--surface);
+  box-shadow:none;
+}
+#topBar .search-group:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.10)}
+#topBar .search-group .search{font-size:calc(13.5px * var(--ui-fs, 1))}
+#topBar .search-group .search-go{
+  height:28px;padding:0 14px;border-radius:7px;background:var(--accent)!important;color:#fff!important;
+  font-size:calc(13px * var(--ui-fs, 1));font-weight:500;
+}
+#topBar .search-group .search-go:hover{background:var(--accent-hover)!important}
+
+#poolActions{padding:8px 16px;gap:8px}
+#poolActions .pool-actions-idle{gap:8px}
+#poolActions .btn{
+  height:36px!important;min-height:36px!important;padding:0 14px!important;
+  border-radius:10px!important;font-size:calc(13.5px * var(--ui-fs, 1))!important;
+  font-weight:500!important;line-height:1!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;box-shadow:none!important;
+}
+#poolActions .btn:hover{background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important}
+#poolActions #btnIngestMail{
+  background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;font-weight:600!important;
+}
+#poolActions #btnIngestMail:hover{background:var(--accent-hover)!important;border-color:var(--accent-hover)!important;color:#fff!important}
+#poolActions .btn.btn-green{
+  background:var(--surface)!important;border-color:var(--line)!important;color:var(--ink-2)!important;
+}
+#poolActions .btn.btn-green:hover{background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important}
+#poolActions .vdiv{height:20px;margin:0 4px}
+#poolActions .allbox{height:36px;display:inline-flex;align-items:center;gap:6px;padding:0 4px;font-size:calc(13px * var(--ui-fs, 1))}
+"""

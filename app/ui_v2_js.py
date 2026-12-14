@@ -944,11 +944,6 @@ function rowHtml(x){
     qual += '<span class="flagwarn" title="缺失字段：' + esc(mf.join('、')) + '">' +
       esc(mfText) + '</span>';
   }
-  /* 第 2 行 jobChip 已明确展示「未归岗 / 建议岗位」，此处不再重复渲染「待归岗」。 */
-  if(x.status_display && !(x.status_display === '待归岗' && !x.job_title)){
-    qual += '<span class="flagneutral" title="' + esc(x.status_hint || '') + '">' +
-      esc(x.status_display) + '</span>';
-  }
   var matchBit = '';
   if(x.search_score != null){
     matchBit += '<span class="jchip sug">匹配 ' +
@@ -971,9 +966,9 @@ function rowHtml(x){
         '<span class="nm">' + nm + '</span>' +
         '<span class="rowmeta" title="' + esc(sub) + '">' + esc(sub) + '</span>' +
       '</div>' +
-      '<div class="rowjob">' + jobChip(x) + matchBit + '</div>' +
-      '<div class="sub rtags">' + stageChip(x.stage) +
-        signStatusChip(x) + outcomeChip(x.outcome, x.stage) + qual +
+      /* 第 2 行：岗位 + 当前流程节点 + 异常/结果标签，同一行自然换行 */
+      '<div class="rowjob">' + jobChip(x) + stageChip(x.stage) +
+        signStatusChip(x) + outcomeChip(x.outcome, x.stage) + qual + matchBit +
       '</div>' +
     '</div>' +
     '<div class="tier ' + esc(t) + '">' + esc(t || '–') + '</div>' +
@@ -1116,8 +1111,8 @@ function bindListOnce(){
 function renderList(){
   var el = document.getElementById('list');
   var total = (PAGE && PAGE.total != null) ? PAGE.total : ITEMS.length;
-  document.getElementById('count').innerHTML =
-    '共 <b class="num">' + total + '</b> 人';
+  var _cnt = document.getElementById('count');
+  if(_cnt) _cnt.innerHTML = '共 <b class="num">' + total + '</b> 人';
   if(!ITEMS.length){ el.innerHTML = '<div class="empty">没有符合条件的候选人</div>'; syncSel(); return; }
   el.innerHTML = ITEMS.map(rowHtml).join('');
   bindListOnce();
@@ -1414,8 +1409,8 @@ async function showOverview(){
       if(ev.key === 'Enter' || ev.key === ' '){ ev.preventDefault(); go(); }
     });
   });
-  document.getElementById('count').innerHTML =
-    '共 <b class="num">' + st.people + '</b> 人';
+  var _cnt2 = document.getElementById('count');
+  if(_cnt2) _cnt2.innerHTML = '共 <b class="num">' + st.people + '</b> 人';
 }
 /* 今日待办整行可点：按 action 文案跳到对应的处理入口，
    而不是让 HR 对着一行蓝字自己找。 */
@@ -2544,7 +2539,7 @@ function fullDetail(d){
     (d.application_id && stage === (STAGE_CFG.default_stage || '新投递')
       ? '<button class="btn primary sm" id="btnAdv">推进初筛通过</button>' : '') +
     (d.application_id
-      ? '<button class="btn ghost' + (isReviewed ? ' reviewed' : '') + '" id="btnReview" '
+      ? '<button class="btn ' + (isReviewed ? 'reviewed' : 'review-pending') + '" id="btnReview" '
         + 'data-undo="' + (isReviewed ? '1' : '0') + '" '
         + 'title="' + (isReviewed ? '已复核 · 点击撤销复核' : '标记这个人的档案已经复核过') + '">'
         + (isReviewed ? '✓ 已复核' : '标记已复核') + '</button>' : '') +
@@ -10537,7 +10532,9 @@ async function initChat(){
               '<path d="m20 20-3.5-3.5"></path></svg></button>' +
           '<button type="button" class="chatconv-head-act" id="chatNew" ' +
             'title="新对话" aria-label="新对话">' +
-            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+              '<path d="M20.5 12a8.5 8.5 0 0 1-12.2 7.6L3.5 20.5l.9-4.8A8.5 8.5 0 1 1 20.5 12Z"></path>' +
+              '<path d="M12 8.5v7M8.5 12h7"></path></svg></button>' +
           '<button class="btn sm chatconv-close" onclick="closeChatConv()" ' +
             'aria-label="关闭对话列表">×</button></div>' +
         '<div class="chatconv-search-wrap" id="chatConvSearchWrap" hidden>' +
@@ -10550,13 +10547,7 @@ async function initChat(){
       '<div class="chatconvmask" id="chatConvMask" onclick="closeChatConv()"></div>' +
       '<div class="chatwrap">' +
         '<div class="chathead">' +
-          '<div class="chathead-l"><b>智能助手</b>' +
-            '<button type="button" class="chathead-new" id="chatHeadNew" ' +
-              'title="新建对话" aria-label="新建对话">' +
-              '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-                '<path d="M20.5 12a8.5 8.5 0 0 1-12.2 7.6L3.5 20.5l.9-4.8A8.5 8.5 0 1 1 20.5 12Z"></path>' +
-                '<path d="M12 8.5v7M8.5 12h7"></path>' +
-              '</svg></button></div>' +
+          '<div class="chathead-l"><b>智能助手</b></div>' +
           '<button type="button" class="chathead-side" id="chatSideToggle" ' +
             'onclick="toggleChatSide()" aria-expanded="false" title="展开/收起右侧运行信息">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true">' +
@@ -10583,7 +10574,9 @@ async function initChat(){
             '<div class="ci-row">' +
               '<button type="button" class="chatadd-inline" id="chatAttach" ' +
                 'aria-label="添加文件" aria-controls="chatFile" ' +
-                'title="上传简历，或直接在输入框粘贴图片/文件">+</button>' +
+                'title="上传简历，或直接在输入框粘贴图片/文件">' +
+                '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+                  '<path d="M12 5v14M5 12h14"></path></svg></button>' +
               '<textarea id="chatIn" rows="3" aria-label="给智能助手发消息" ' +
                 'placeholder="向智能助手提问，支持粘贴图片或拖拽上传文档"></textarea>' +
               '<button class="btn primary is-empty" id="chatSend" disabled aria-label="发送" title="发送">' +
@@ -10673,10 +10666,6 @@ async function initChat(){
       closeChatConv();
       newChat();
     });
-    var _hn = document.getElementById('chatHeadNew');
-    if(_hn){
-      _hn.addEventListener('click', function(){ closeChatConv(); newChat(); });
-    }
     var _cf = document.getElementById('chatFile');
     if(_cf){
       _cf.addEventListener('change', function(){
@@ -10936,11 +10925,25 @@ function dismissBrief(title){
       JSON.stringify({date: briefDateKey(), keys: Object.keys(map)}));
   }catch(e){}
 }
+function _restoreChatInput(){
+  var inp = document.querySelector('.chatinput');
+  if(!inp) return;
+  if(!inp.classList.contains('chatinput-welcome')) return;
+  var bar = document.getElementById('chatStatusBar');
+  if(bar && bar.parentNode){
+    bar.parentNode.insertBefore(inp, bar);
+  }else{
+    var wrap = document.querySelector('.chatwrap');
+    if(wrap) wrap.appendChild(inp);
+  }
+  inp.classList.remove('chatinput-welcome');
+}
 function renderWelcome(){
   var log = document.getElementById('chatLog');
   if(!log) return;
+  _restoreChatInput();
   var asks = chatAsksLoad();
-  var heroText = '有什么可以帮你？';
+  var heroText = '今天想先处理哪件招聘工作？';
   var heroSpans = Array.prototype.map.call(heroText, function(ch, idx){
     return '<span class="kimi-ch" style="transition-delay:' + (idx * 38) + 'ms">' +
       esc(ch) + '</span>';
@@ -10952,7 +10955,16 @@ function renderWelcome(){
         '<span class="cw-q">' + esc(q) + '</span></button>';
     }).join('') + '</div>' +
     '<div class="cw-config"><button type="button" class="cw-cfg-link" onclick="chatAsksConfig()">' +
-      '配置快捷提问</button></div></div>';
+      '配置快捷提问</button></div>' +
+    '<div class="cw-input-slot" id="cwInputSlot"></div></div>';
+  /* 欢迎态：把输入框搬进快捷提问下方、今日建议上方（Gemini 居中胶囊） */
+  var _wrap = document.querySelector('.chatwrap');
+  var _inp = document.querySelector('.chatinput');
+  var _slot = document.getElementById('cwInputSlot');
+  if(_wrap && _inp && _slot){
+    _slot.appendChild(_inp);
+    _inp.classList.add('chatinput-welcome');
+  }
   requestAnimationFrame(function(){
     requestAnimationFrame(function(){
       var hs = log.querySelectorAll('.cw-hero .kimi-ch');
@@ -11507,6 +11519,7 @@ function newChat(){
   /* 未发送附件属于当前会话；新建/切换会话时不能把它带到别人的消息里。 */
   _clearPendingUploads();
   var log = document.getElementById('chatLog');
+  _restoreChatInput();
   if(log) log.innerHTML = '';
   var _st = document.getElementById('chatStatusBar');
   if(_st) _st.textContent = '';
@@ -11659,6 +11672,7 @@ async function askAboutCandidate(cid){
 function renderChatMessages(hmsgs){
   var log = document.getElementById('chatLog');
   if(!log) return;
+  _restoreChatInput();
   log.innerHTML = '';
   CHAT_OUTPUTS = [];
   var lastAsst = null;
@@ -11871,6 +11885,7 @@ function _msgAttsHtml(atts){
 }
 function pushMsg(role, content, atts){
   var log = document.getElementById('chatLog');
+  _restoreChatInput();
   var welcome = document.getElementById('chatWelcome');
   if(welcome) welcome.remove();
   var el = document.createElement('div');

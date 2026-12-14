@@ -156,11 +156,9 @@ _PAGE = r"""<!DOCTYPE html>
           <input id="fDateTo" type="text" placeholder="结束日期"
                  onfocus="this.type='date'" onblur="if(!this.value)this.type='text'">
         </div>
-        <div class="clearRow"><button class="btn" onclick="clearFilters()">清空筛选</button></div>
       </div>
     </div>
     <button class="btn" id="btnOverview" onclick="showOverview()">概览 · 待办</button>
-    <div class="count" id="count" aria-live="polite"></div>
   </div>
   <div class="top-right">
     <div class="search-group">
@@ -172,6 +170,8 @@ _PAGE = r"""<!DOCTYPE html>
              onkeydown="if(event.key==='Enter'){doSearch()}">
       <button type="button" class="search-go" onclick="doSearch()">搜索</button>
     </div>
+    <button type="button" class="btn" id="btnClearFilters" onclick="clearFilters()"
+            title="清空所有筛选条件，恢复全部候选人">清空筛选</button>
   </div>
 </div>
 
