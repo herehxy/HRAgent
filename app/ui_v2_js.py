@@ -10524,6 +10524,24 @@ async function initChat(){
   var box = document.getElementById('chatView');
   if(!document.getElementById('chatLog')){
     box.innerHTML =
+      '<div class="chatconv" id="chatConvBox" role="navigation" aria-label="历史对话">' +
+        '<div class="chatconv-head"><h3>近期对话</h3>' +
+          '<button type="button" class="chatconv-head-act" id="chatConvSearchBtn" ' +
+            'title="搜索会话" aria-label="搜索会话" aria-expanded="false">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle>' +
+              '<path d="m20 20-3.5-3.5"></path></svg></button>' +
+          '<button type="button" class="chatconv-head-act" id="chatNew" ' +
+            'title="新对话" aria-label="新对话">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>' +
+          '<button class="btn sm chatconv-close" onclick="closeChatConv()" ' +
+            'aria-label="关闭对话列表">×</button></div>' +
+        '<div class="chatconv-search-wrap" id="chatConvSearchWrap" hidden>' +
+          '<input type="search" class="chatconv-search" id="chatConvSearch" ' +
+            'placeholder="搜索会话标题…" autocomplete="off" aria-label="搜索会话标题">' +
+        '</div>' +
+        '<div class="chatconv-list" id="chatConvList"></div>' +
+        '<div class="chatconv-foldbar" id="chatConvFold" hidden></div>' +
+      '</div>' +
       '<div class="chatconvmask" id="chatConvMask" onclick="closeChatConv()"></div>' +
       '<div class="chatwrap">' +
         '<div class="chathead"><b>智能助手</b>' +
@@ -10614,15 +10632,39 @@ async function initChat(){
         if(l) l.scrollTo({top: l.scrollHeight, behavior: 'smooth'});
       });
     }
+    var _convListEl = document.getElementById('chatConvList');
+    if(_convListEl){
+      _convListEl.addEventListener('scroll', closeConvMenu, {passive: true});
+    }
+    var _sBtn = document.getElementById('chatConvSearchBtn');
+    var _sWrap = document.getElementById('chatConvSearchWrap');
+    var _sInp = document.getElementById('chatConvSearch');
+    if(_sBtn && _sWrap && _sInp){
+      _sBtn.addEventListener('click', function(){
+        var open = _sWrap.hidden;
+        _sWrap.hidden = !open;
+        _sBtn.classList.toggle('on', open);
+        _sBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if(open){ _sInp.focus(); }
+        else { _sInp.value = ''; CONV_SEARCH_Q = ''; renderConvList(); }
+      });
+      _sInp.addEventListener('input', function(){
+        CONV_SEARCH_Q = String(_sInp.value || '').trim().toLowerCase();
+        renderConvList();
+      });
+    }
     document.getElementById('chatAttach').addEventListener('click', function(){
       var f = document.getElementById('chatFile');
       if(f) f.click();
+    });
+    document.getElementById('chatNew').addEventListener('click', function(){
+      closeChatConv();
+      newChat();
     });
     var _hn = document.getElementById('chatHeadNew');
     if(_hn){
       _hn.addEventListener('click', function(){ closeChatConv(); newChat(); });
     }
-    _bindUnifiedSidebar();
     var _cf = document.getElementById('chatFile');
     if(_cf){
       _cf.addEventListener('change', function(){
@@ -10823,7 +10865,7 @@ function renderConvList(){
       '<button type="button" class="cc-open" aria-current="' +
         (active ? 'true' : 'false') + '" ' +
         'title="' + esc(title) + '" ' +
-        'onclick="closeChatConv();if(VIEW!==\'chat\')setView(\'chat\');openConversation(\'' + esc(c.id) + '\')">' +
+        'onclick="closeChatConv();openConversation(\'' + esc(c.id) + '\')">' +
         '<span class="cc-title">' + esc(title) + '</span>' +
         '<span class="cc-meta">' + meta + '</span>' +
       '</button>' +
@@ -15137,62 +15179,6 @@ document.addEventListener('keydown', function(ev){
     if(document.body.classList.contains('chatconv-open')) closeChatConv();
   }
 });
-function toggleSideCollapse(force){
-  var next = (typeof force === 'boolean')
-    ? force
-    : !document.documentElement.classList.contains('side-collapsed');
-  document.documentElement.classList.toggle('side-collapsed', next);
-  try{ localStorage.setItem('hragent.side_collapsed', next ? '1' : '0'); }catch(e){}
-  closeConvMenu();
-  setTimeout(syncTop2Overflow, 60);
-}
-function _bindUnifiedSidebar(){
-  if(window.__unifiedSideBound) return;
-  window.__unifiedSideBound = true;
-  var tg = document.getElementById('sideToggle');
-  if(tg){
-    tg.addEventListener('click', function(ev){
-      ev.stopPropagation();
-      toggleSideCollapse();
-    });
-  }
-  var sb = document.getElementById('sideBrand');
-  if(sb){
-    sb.addEventListener('click', function(){
-      if(document.documentElement.classList.contains('side-collapsed')){
-        toggleSideCollapse(false);
-      }
-    });
-  }
-  var cn = document.getElementById('chatNew');
-  if(cn){
-    cn.addEventListener('click', function(){
-      closeChatConv();
-      if(VIEW !== 'chat') setView('chat');
-      newChat();
-    });
-  }
-  var cl = document.getElementById('chatConvList');
-  if(cl) cl.addEventListener('scroll', closeConvMenu, {passive: true});
-  var sBtn = document.getElementById('chatConvSearchBtn');
-  var sWrap = document.getElementById('chatConvSearchWrap');
-  var sInp = document.getElementById('chatConvSearch');
-  if(sBtn && sWrap && sInp){
-    sBtn.addEventListener('click', function(){
-      var open = sWrap.hidden;
-      sWrap.hidden = !open;
-      sBtn.classList.toggle('on', open);
-      sBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if(open){ sInp.focus(); }
-      else { sInp.value = ''; CONV_SEARCH_Q = ''; renderConvList(); }
-    });
-    sInp.addEventListener('input', function(){
-      CONV_SEARCH_Q = String(sInp.value || '').trim().toLowerCase();
-      renderConvList();
-    });
-  }
-}
-_bindUnifiedSidebar();
 window.addEventListener('resize', syncTop2Overflow);
 setTimeout(syncTop2Overflow, 0);
 """

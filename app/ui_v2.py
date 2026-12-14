@@ -57,7 +57,6 @@ _PAGE = r"""<!DOCTYPE html>
   try{
     var t = localStorage.getItem('tp_theme');
     if(t === 'dark' || t === 'light'){ document.documentElement.setAttribute('data-theme', t); }
-    if(localStorage.getItem('hragent.side_collapsed') === '1'){ document.documentElement.classList.add('side-collapsed'); }
   }catch(e){}
 })();
 </script>
@@ -69,12 +68,11 @@ _PAGE = r"""<!DOCTYPE html>
        那个方块是占位符（`.sbrand i`），跟 exe 图标毫无关系；而"人才库"又是
        下面第一个导航项的名字，顶上一遍、导航里一遍，读起来像重复了。
        现在换成真正的应用图标 + 产品名 + 一行说明（业务方 2026-10-27）。 -->
-  <div class="sbrand" id="sideBrand" title="点击展开侧栏">
+  <div class="sbrand">
     <img src="__BRAND_ICON__" alt="">
+    <!-- 副标题「西北有色院 · 人事」已删（2026-10-28）：产品名本身已经说清是什么，
+         这一行在窄侧栏里只会折成两行小字。 -->
     <span><b>人才库智能体</b></span>
-    <button type="button" class="side-toggle" id="sideToggle" title="收起侧栏" aria-label="收起侧栏">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M9 4v16"></path><path d="m14.5 9.5-2.5 2.5 2.5 2.5"></path></svg>
-    </button>
   </div>
   <!-- 智能助手是全局入口，不属于某个业务组，放在品牌下方最上面。 -->
   <button data-view="chat" title="智能助手" aria-label="智能助手" class="on">
@@ -99,26 +97,6 @@ _PAGE = r"""<!DOCTYPE html>
   <button data-view="archive" title="归档" aria-label="归档">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3.2" y="4.5" width="17.6" height="4.4" rx="1.4"/><path d="M4.8 8.9V18a1.8 1.8 0 0 0 1.8 1.8h10.8A1.8 1.8 0 0 0 19.2 18V8.9"/><path d="M9.6 12.4h4.8"/></svg>
     <span>归档</span></button>
-  <!-- 合并后的统一近期对话列表：与主导航共用单一左侧栏，支持一键折叠与跨页直达 -->
-  <div class="side-conv" id="chatConvBox" role="navigation" aria-label="近期对话">
-    <div class="chatconv-head">
-      <h3>近期对话</h3>
-      <button type="button" class="chatconv-head-act" id="chatConvSearchBtn"
-              title="搜索会话" aria-label="搜索会话" aria-expanded="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-      </button>
-      <button type="button" class="chatconv-head-act" id="chatNew"
-              title="新对话" aria-label="新对话">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
-      </button>
-    </div>
-    <div class="chatconv-search-wrap" id="chatConvSearchWrap" hidden>
-      <input type="search" class="chatconv-search" id="chatConvSearch"
-             placeholder="搜索会话标题…" autocomplete="off" aria-label="搜索会话标题">
-    </div>
-    <div class="chatconv-list" id="chatConvList"></div>
-    <div class="chatconv-foldbar" id="chatConvFold" hidden></div>
-  </div>
   <!-- 账号管理/系统配置不再占左侧导航：设置从账号行右侧齿轮打开。 -->
   <!-- 构建时间由服务端注入：改了代码后如果这里的时间没变，说明浏览器还在跑旧页面 -->
   <div class="sfoot" id="sfoot">
