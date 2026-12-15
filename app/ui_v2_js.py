@@ -2539,12 +2539,11 @@ function fullDetail(d){
     cloudAttHtml +
   '</div>';
 
-  /* 档案头部卡内的动作组：把原先独立一行的流程动作（保存/阶段/归档）
-     并入姓名行右侧，不再单独占用一条横向工具栏。
-     分组：身份快捷动作（复制/复核/写邮件） + 流程动作（保存/阶段/归档）。 */
+  /* 档案头部卡内分两行放动作：
+     · 第一行（姓名行右侧）：流程动作 阶段下拉 / 保存更正 / 归档；
+     · 第三行（判断标签行右侧）：身份快捷动作 复制信息 / 推进初筛 / 复核 / 写邮件。
+     这样 7 个按钮不会全挤在一行导致「写邮件」单独掉到下一行。 */
   var flowAct = '<div class="dact dact-flow">' +
-    '<button class="btn primary quiet" id="btnSaveAll" onclick="saveAll(' + d.id + ',' + (d.application_id || 0) + ')" disabled>保存更正</button>' +
-    '<button class="btn ghost ai-fallback" onclick="reanalyze(' + d.id + ')">重新分析</button>' +
     (d.application_id
       ? '<select id="stageSel" class="stagesel" title="推进阶段（写审计）">' +
         (STAGE_CFG.order || []).filter(function(k){
@@ -2555,14 +2554,14 @@ function fullDetail(d){
           return '<option value="' + esc(k) + '"' + (k === stage ? ' selected' : '') + '>' +
             esc(k) + '</option>';
         }).join('') + '</select>' : '') +
+    '<button class="btn primary quiet" id="btnSaveAll" onclick="saveAll(' + d.id + ',' + (d.application_id || 0) + ')" disabled>保存更正</button>' +
+    '<button class="btn ghost ai-fallback" onclick="reanalyze(' + d.id + ')">重新分析</button>' +
     '<button class="btn danger" onclick="archiveOne(' + d.id + ')" title="归档这个候选人（可在归档页恢复）">归档</button>' +
   '</div>';
+  var headFlow = '<div class="dhead-act dhead-flow">' + flowAct + '</div>';
 
-  /* 姓名行右侧的动作组（复制信息 / 推进初筛 / 复核 / 写邮件 + 流程动作）。
-     写邮件仍保持绿色，是这条链路上"下一步要做的事"；
-     流程动作放在分隔线后，视觉上仍是第二组。 */
-  var headAct = '<div class="dhead-act">' +
-    '<div class="dact dact-quick">' +
+  /* 第三行右侧的身份快捷动作（复制信息 / 推进初筛 / 复核 / 写邮件）。 */
+  var headQuick = '<div class="dhead-act dhead-quick"><div class="dact dact-quick">' +
     '<button class="btn ghost" onclick="copyBasicInfo()" ' +
       'title="复制姓名 / 性别 / 电话 / 邮箱为纯文本">复制信息</button>' +
     (d.application_id && stage === (STAGE_CFG.default_stage || '新投递')
@@ -2574,9 +2573,7 @@ function fullDetail(d){
         + (isReviewed ? '✓ 已复核' : '标记已复核') + '</button>' : '') +
     '<button class="btn btn-green" onclick="mailFor(' + d.id + ')" ' +
       'title="跳到写邮件页，自动带出这个人的收件人、姓名与档案里填过的面试信息">✉ 写邮件</button>' +
-    '</div>' +
-    '<span class="hact-sep" aria-hidden="true"></span>' + flowAct +
-  '</div>';
+    '</div></div>';
 
   /* 面试时间的固定候选：按候选人学历生成 30/50 分钟时段，再合并系统字典。
      当前值不在候选里就落到「手动输入」，不会丢掉档案里已有的原文。 */
@@ -2607,7 +2604,7 @@ function fullDetail(d){
         '<path d="M8.4 8.3h7.2M8.4 11.5h4.4"/>' +
       '</svg>' +
     '</button>' +
-    headAct +
+    headFlow +
     '</div>' +
     /* 顺序：**性别 → 岗位 → 状态 → 电话 → 邮箱**（业务方 2026-10-21：性别放第一个；
        标签全部收窄 —— 原来每个框都撑得很开，一行信息占了半屏还留大片空白）。
@@ -2661,7 +2658,8 @@ function fullDetail(d){
         tags += '<span class="chipl flagwarn" title="没抽到：' + esc(missingFields.join('、')) +
           '">缺 ' + esc(missingFields.join('、')) + '</span>';
       }
-      return tags ? '<div class="dmeta dmeta2">' + tags + '</div>' : '';
+      return '<div class="dmeta dmeta2">' +
+        '<div class="dmeta2-tags">' + tags + '</div>' + headQuick + '</div>';
     })() +
     '</div>' +   /* .dmain 结束 */
     '</div>' +   /* .dhead 结束 */
@@ -3805,6 +3803,8 @@ function closeProgDlg(){
   /* 宽体样式是"这一屏专属"的，关窗必须摘掉，否则下一个普通弹窗也会被撑成 940px */
   var wide = document.querySelector('#mask .dlg.wide');
   if(wide) wide.classList.remove('wide');
+  var odlg = document.querySelector('#mask .dlg.outline-dlg-modal');
+  if(odlg) odlg.classList.remove('outline-dlg-modal');
   var b = document.getElementById('edDlgBody');
   if(b){ b.style.display = 'none'; b.innerHTML = ''; b.style.whiteSpace = ''; }
   document.getElementById('dlgBody').style.display = '';
@@ -11726,11 +11726,11 @@ function _renderAskCtxUI(){
 async function askAboutCandidate(cid){
   if(CHAT_CTRL){
     toast('另一条会话的回答还在生成，先停止或等它完成再问', 'info');
-    return;
+    return false;
   }
   var d = (CUR_DETAIL && Number(CUR_DETAIL.id) === Number(cid))
     ? CUR_DETAIL : await api('/api/candidates/' + Number(cid));
-  if(!d || d.__err){ toast('读取候选人失败：' + ((d && d.__err) || '空响应'), 'danger'); return; }
+  if(!d || d.__err){ toast('读取候选人失败：' + ((d && d.__err) || '空响应'), 'danger'); return false; }
   CHAT_BOOTED = true;              /* 阻止 initChat 的异步收尾再新建一次 */
   setView('chat');
   newChat();
@@ -11743,6 +11743,7 @@ async function askAboutCandidate(cid){
   var inp = document.getElementById('chatIn');
   if(inp){ inp.focus(); chatGrow(inp); }
   toast('已带入「' + (d.name || '未识别') + '」的档案和简历，直接提问即可', 'ok');
+  return true;
 }
 
 function renderChatMessages(hmsgs){
@@ -13782,7 +13783,7 @@ function copyText(t){
    后端 `draft_interview` 返回 `{"questions":[{"q":"问题","why":"考察意图"}]}`
    （见 `analyze.py:70` 的提示词约定），这里按序号 + 考察点排版；
    模型偶尔不按 JSON 返回时，再退回 Markdown 渲染。 */
-function renderOutline(box, r){
+function outlineQuestions(r){
   var qs = [];
   if(Array.isArray(r.questions)) qs = r.questions;
   else if(r.outline){
@@ -13790,7 +13791,26 @@ function renderOutline(box, r){
     if(typeof o === 'string'){ try{ o = JSON.parse(o); }catch(e){ o = null; } }
     if(o && Array.isArray(o.questions)) qs = o.questions;
   }
-  qs = qs.filter(function(x){ return x && (x.q || x.question || x.text); });
+  return qs.filter(function(x){ return x && (x.q || x.question || x.text); });
+}
+function outlinePlainText(r){
+  var qs = outlineQuestions(r);
+  if(!qs.length){
+    var raw = r.outline || r.text || r.content || r.answer || '';
+    if(raw && typeof raw === 'object') raw = '';
+    return String(raw || '').trim();
+  }
+  var lines = ['面试提纲' + (r.job && r.job.title ? '（' + r.job.title + '）' : '')];
+  qs.forEach(function(x, i){
+    var q = x.q || x.question || x.text || '';
+    var why = x.why || x.focus || x.purpose || '';
+    lines.push((i + 1) + '. ' + q);
+    if(why) lines.push('   考察：' + why);
+  });
+  return lines.join('\n');
+}
+function renderOutline(box, r){
+  var qs = outlineQuestions(r);
   if(!qs.length) return false;
   box.innerHTML = '<div class="ivqwrap">' +
     '<div class="ivqh">面试提纲' + (r.job && r.job.title ? '（' + esc(r.job.title) + '）' : '') +
@@ -13803,13 +13823,41 @@ function renderOutline(box, r){
     }).join('') + '</ol></div>';
   return true;
 }
+window.OUTLINE_CTX = null;
+function copyOutlineText(){
+  var c = window.OUTLINE_CTX;
+  if(!c || !c.text){ toast('还没有可复制的面试提纲', 'warn'); return; }
+  copyText(c.text);
+}
+async function outlineToChat(){
+  var c = window.OUTLINE_CTX;
+  if(!c || !c.text){ toast('还没有可带入对话的面试提纲', 'warn'); return; }
+  if(CHAT_CTRL){ toast('另一条会话的回答还在生成，先停止或等它完成再问', 'info'); return; }
+  closeProgDlg();
+  var ok = await askAboutCandidate(c.cid);
+  if(!ok) return;
+  var inp = document.getElementById('chatIn');
+  if(!inp) return;
+  inp.value = '以下是为「' + (c.name || '候选人') + '」生成的面试提纲：\n' + c.text +
+    '\n\n请帮我基于这份提纲进一步优化面试追问和考察重点。';
+  if(typeof chatGrow === 'function') chatGrow(inp);
+  inp.focus();
+  toast('已将面试提纲带入 AI 对话，可继续编辑后发送', 'ok');
+}
 async function getOutline(cid){
   /* 面试提纲改在居中弹窗展示：原实现只写进详情页最底部的 #mOutline，
      右侧检查器点击后看不见任何反馈，像“没反应”。 */
+  window.OUTLINE_CTX = null;
   openProgDlg('面试提纲',
     '<div class="outline-dlg" id="outlineDlg">' +
       '<span class="hint">正在生成面试提纲…</span></div>' +
-    '<div class="dbar"><button class="btn primary" onclick="closeProgDlg()">关闭</button></div>');
+    '<div class="dbar outline-actions">' +
+      '<button class="btn" onclick="copyOutlineText()">一键复制</button>' +
+      '<button class="btn primary" onclick="outlineToChat()">带入 AI 对话</button>' +
+      '<button class="btn" onclick="closeProgDlg()">关闭</button>' +
+    '</div>');
+  var dlg = document.querySelector('#mask .dlg');
+  if(dlg) dlg.classList.add('outline-dlg-modal');
   var r = await api('/api/candidates/' + cid + '/interview', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify({focus: ''})});
   var box = document.getElementById('outlineDlg');
@@ -13821,6 +13869,9 @@ async function getOutline(cid){
       (r.hint ? '<br>' + esc(r.hint) : '') + '</div>';
     return;
   }
+  var name = (CUR_DETAIL && Number(CUR_DETAIL.id) === Number(cid))
+    ? (CUR_DETAIL.name || '候选人') : '候选人';
+  window.OUTLINE_CTX = {cid: Number(cid), name: name, text: outlinePlainText(r)};
   if(renderOutline(box, r)) return;
   /* 兜底：模型没按 JSON 返回（纯文本/带 Markdown）时照旧渲染 */
   var t = r.outline || r.text || r.content || r.answer || '';

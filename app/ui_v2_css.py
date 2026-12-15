@@ -7209,10 +7209,22 @@ button[onclick*="closeCompareAll"]:hover{
 .dhead.profile-head{
   margin-top:8px!important;padding:14px 16px!important;border-radius:12px!important;
 }
-.dhead .namerow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.dhead .namerow{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0}
 .dhead .dhead-act{
   margin-left:auto;display:flex;align-items:center;justify-content:flex-end;
   gap:6px;flex-wrap:wrap;max-width:100%;
+}
+.dhead .dhead-flow{margin-left:auto;flex-wrap:nowrap;flex:none}
+.dhead .dmeta.dmeta2{
+  display:flex;align-items:center;justify-content:space-between;
+  gap:8px 12px;flex-wrap:wrap;margin-top:8px!important;
+}
+.dhead .dmeta2-tags{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.dhead .dhead-quick{margin-left:auto;flex:none}
+.dhead .dhead-quick .dact{flex-wrap:wrap;justify-content:flex-end}
+@media (max-width:1180px){
+  .dhead .namerow{flex-wrap:wrap}
+  .dhead .dhead-flow{flex-wrap:wrap}
 }
 .dhead-act .dact{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0;width:auto}
 .dhead-act .hact-sep{width:1px;height:22px;background:var(--line);flex:none;margin:0 2px}
@@ -7368,10 +7380,51 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;
 }
 
-/* 52. 面试提纲弹窗：内容区独立滚动，关闭按钮固定在底部 */
+/* 52. 面试提纲弹窗：加宽、内容区独立滚动，底部支持一键复制 / 带入 AI 对话 / 关闭 */
+.dlg.outline-dlg-modal{
+  width:min(780px,calc(100% - 48px))!important;
+  max-height:calc(100vh - 56px);display:flex;flex-direction:column;
+}
+.dlg.outline-dlg-modal #edDlgBody{overflow:hidden}
 .outline-dlg{
-  max-height:62vh;overflow-y:auto;padding-right:4px;
+  max-height:60vh;overflow-y:auto;padding-right:4px;
   white-space:normal;text-align:left;
 }
 .outline-dlg .ivqwrap{margin-top:0}
+.outline-actions .btn{min-width:92px}
+
+/* 53. 相似候选人面板：整体放大一号，提升可读性 */
+.cockpit-similar .cockpit-side-h h2{font-size:calc(14.5px * var(--ui-fs, 1))!important}
+.cockpit-similar .cockpit-side-h .hint{font-size:calc(11.5px * var(--ui-fs, 1))!important}
+.sim-list{gap:2px!important}
+.sim-item{padding:9px 10px!important}
+.sim-name{
+  font-size:calc(14.5px * var(--ui-fs, 1))!important;
+  max-width:calc(100% - 54px)!important;
+}
+.sim-meta{font-size:calc(12.5px * var(--ui-fs, 1))!important;line-height:1.5!important}
+.sim-why{
+  font-size:calc(12px * var(--ui-fs, 1))!important;line-height:1.5!important;
+  white-space:normal!important;overflow:visible!important;text-overflow:clip!important;
+}
+.sim-score{
+  font-size:calc(11.5px * var(--ui-fs, 1))!important;
+  padding:2px 7px!important;border-radius:999px!important;
+}
+.sim-empty,.sim-tray-t{font-size:calc(12.5px * var(--ui-fs, 1))!important}
+.sim-pin{font-size:calc(12px * var(--ui-fs, 1))!important}
+
+/* 54. 档案头部身份信息行放大一号 */
+.dhead .dmeta{
+  font-size:calc(15.5px * var(--ui-fs, 1))!important;gap:8px 12px!important;
+}
+.dhead .dmeta .chipl{
+  font-size:calc(15px * var(--ui-fs, 1))!important;padding:4px 11px!important;
+}
+.dhead .dmeta .edv{
+  font-size:calc(15.5px * var(--ui-fs, 1))!important;
+  padding:5px 13px!important;min-height:34px!important;height:34px!important;
+  line-height:1.2!important;
+}
+.dhead .dmeta.dmeta2 .chipl{font-size:calc(14px * var(--ui-fs, 1))!important}
 """
