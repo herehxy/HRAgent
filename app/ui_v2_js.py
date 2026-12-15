@@ -11403,62 +11403,84 @@ function renderTraceLive(t, question){
   steps.push('<div class="tp-step tp-running"><span class="tp-dot t"></span>' +
     '<div class="tp-box"><div class="tp-title">运行中</div><div class="tp-meta">' +
     esc(question ? ('问题：' + question) : '等待下一步') + '</div></div></div>');
-  box.innerHTML = steps.join('');
+  var html = steps.join('');
+  /* trace 没变化时不重写整块 DOM，避免轮询打断滚动/选中文本。 */
+  if(box._traceHtml === html) return;
+  box._traceHtml = html;
+  box.innerHTML = html;
 }
 function renderTraceRunning(question){
   var box = document.getElementById('chatTrace');
   if(!box) return;
   var state = document.getElementById('traceState');
   if(state) state.textContent = '运行中';
-  box.innerHTML = traceStepHtml('m', '模型', '正在思考…') +
+  var html = traceStepHtml('m', '模型', '正在思考…') +
     '<div class="tp-step tp-running"><span class="tp-dot t"></span>' +
     '<div class="tp-box"><div class="tp-title">运行中</div><div class="tp-meta">' +
     esc(question || '') + '</div></div></div>';
+  box._traceHtml = html;
+  box.innerHTML = html;
 }
 function startTracePoll(question, holder, passive){
   stopTracePoll();
+  var tries = 0;
+  var busy = false;
   var timer = setInterval(async function(){
-    if(!CHAT_CTRL && !passive) return;
-    var t = await api('/api/agent/trace?session_id=' + encodeURIComponent(CHAT_CONV_ID));
-    /* 在途请求返回时若轮询已停止（本轮已结束或已切走），绝不再回写已完成的气泡 */
+    /* 定时器已被替换/停止：自己退出，避免旧 timer 残留。 */
     if(CHAT_TRACE_TIMER !== timer) return;
-    if(t && !t.__err){
-      if(!CHAT_CTRL){
-        /* 页面刷新/切走后回来：SSE 已经不在了，但服务端留了半成品答案、
-           思考和长任务进度，贴回当前气泡，至少能看到“做到哪一份了”。 */
-        var hasProg = t.progress && typeof t.progress === 'object' &&
-          (t.progress.tool_label || t.progress.message || t.progress.total ||
-           (t.progress.items && t.progress.items.length));
-        if(t.status === 'running' && holder){
-          if(hasProg){
-            renderTaskProgress(holder, t.progress);
-            var _ps = holder.querySelector('.stream-status');
-            if(_ps){
-              _ps.textContent = (t.progress.tool_label || '正在处理') +
-                (t.progress.total ? (' · ' + Number(t.progress.done || 0) +
-                  '/' + Number(t.progress.total)) : '') +
-                (t.progress.elapsed ? ' · ' + Number(t.progress.elapsed) + 's' : '');
+    if(!CHAT_CTRL && !passive){ stopTracePoll(); return; }
+    /* 上一请求还在途时跳过本轮，防止后端变慢时请求叠加。 */
+    if(busy) return;
+    busy = true;
+    try{
+      tries += 1;
+      /* passive 模式（刷新/切页回来）最多约 10 分钟，超时交给历史轮询兜底。 */
+      if(passive && tries > 900){ stopTracePoll(); return; }
+      var t = await api('/api/agent/trace?session_id=' + encodeURIComponent(CHAT_CONV_ID));
+      /* 在途请求返回时若轮询已停止（本轮已结束或已切走），绝不再回写已完成的气泡 */
+      if(CHAT_TRACE_TIMER !== timer) return;
+      if(t && !t.__err){
+        if(!CHAT_CTRL){
+          /* 页面刷新/切走后回来：SSE 已经不在了，但服务端留了半成品答案、
+             思考和长任务进度，贴回当前气泡，至少能看到“做到哪一份了”。 */
+          var hasProg = t.progress && typeof t.progress === 'object' &&
+            (t.progress.tool_label || t.progress.message || t.progress.total ||
+             (t.progress.items && t.progress.items.length));
+          if(t.status === 'running' && holder){
+            if(hasProg){
+              renderTaskProgress(holder, t.progress);
+              var _ps = holder.querySelector('.stream-status');
+              if(_ps){
+                _ps.textContent = (t.progress.tool_label || '正在处理') +
+                  (t.progress.total ? (' · ' + Number(t.progress.done || 0) +
+                    '/' + Number(t.progress.total)) : '') +
+                  (t.progress.elapsed ? ' · ' + Number(t.progress.elapsed) + 's' : '');
+              }
+            } else {
+              renderTaskProgress(holder, null);
             }
-          } else {
-            renderTaskProgress(holder, null);
+            if(t.answer){
+              var a = holder.querySelector('.stream-answer');
+              if(a) a.innerHTML = mdLite(t.answer);
+            }
+            if(t.thinking) renderThinkingLive(holder, t.thinking);
           }
-          if(t.answer){
-            var a = holder.querySelector('.stream-answer');
-            if(a) a.innerHTML = mdLite(t.answer);
-          }
-          if(t.thinking) renderThinkingLive(holder, t.thinking);
+          if(t.status && t.status !== 'running') stopTracePoll();
+        } else if(t.thinking && !CHAT_STREAMING){
+          renderThinkingLive(holder, t.thinking);
         }
-        if(t.status && t.status !== 'running') stopTracePoll();
-      } else if(t.thinking && !CHAT_STREAMING){
-        renderThinkingLive(holder, t.thinking);
+        if(t.trace && t.trace.length) renderTraceLive(t, question);
       }
-      if(t.trace && t.trace.length) renderTraceLive(t, question);
+    } finally {
+      busy = false;
     }
   }, 700);
   CHAT_TRACE_TIMER = timer;
 }
 function stopTracePoll(){
   if(CHAT_TRACE_TIMER){ clearInterval(CHAT_TRACE_TIMER); CHAT_TRACE_TIMER = null; }
+  var box = document.getElementById('chatTrace');
+  if(box) box._traceHtml = null;
 }
 /* 没有本地流（刷新/换页回来）时，轮询历史等这一轮落库，自动把回复补上。 */
 function startHistoryPoll(cid){

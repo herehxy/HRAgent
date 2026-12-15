@@ -381,15 +381,19 @@ def apply_update(package: str, install_dir: str, *, pid: int | None = None,
         if os.path.isfile(staging_version):
             shutil.copy2(staging_version, version_path)
     except Exception:
-        if new_installed:
+        # 即使新 _internal 没装成（例如替换重试耗尽），旧目录已经被改名，
+        # 也必须把 old_internal 改回来，否则安装目录没有 _internal、程序起不来。
+        if old_renamed:
             _restore_internal()
         if exe_replaced and os.path.isfile(os.path.join(backup_root, MAIN_EXE)):
             shutil.copy2(os.path.join(backup_root, MAIN_EXE), main_exe)
+        if os.path.isfile(os.path.join(backup_root, "version.json")):
+            shutil.copy2(os.path.join(backup_root, "version.json"), version_path)
         raise
 
     after_profile = _profile_fingerprint(user_home)
     if before_profile != after_profile:
-        if new_installed:
+        if old_renamed:
             _restore_internal()
         if exe_replaced and os.path.isfile(os.path.join(backup_root, MAIN_EXE)):
             shutil.copy2(os.path.join(backup_root, MAIN_EXE), main_exe)

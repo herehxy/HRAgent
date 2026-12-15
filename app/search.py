@@ -20,6 +20,8 @@ import hashlib
 import json
 import math
 import os
+import re
+import threading
 import urllib.error
 import urllib.request
 
@@ -33,6 +35,8 @@ SECRETS_PATH = _cfg_path("secrets.json")
 
 HASH_DIM = 384
 _HASH_MODEL = "local-hash-v1"
+#: 同一进程内串行建索引，避免导入后台任务与手动重建同时写 embeddings。
+_BUILD_LOCK = threading.Lock()
 
 
 def load_cfg() -> dict:
@@ -203,6 +207,84 @@ def profile_text(conn, cid: int, max_chars: int = 1500) -> str:
     return "\n".join(parts)
 
 
+def profile_texts_batch(conn, ids: list[int], max_chars: int = 1500) -> dict[int, str]:
+    """一次批量拼出多人的画像文本（语义索引增量构建用）。
+
+    旧实现每人 6 条 SQL（候选人/技能/标签/投递/简历原文…），1300 人≈7000 次
+    查询；这里按 400 人分片只查 5 类数据，把 N+1 压成常数次查询。
+    拼接格式与 `profile_text()` 保持逐字一致，否则所有 text_hash 都会变化。
+    """
+    ids = [int(x) for x in ids]
+    if not ids:
+        return {}
+    candidates: dict[int, dict] = {}
+    skills: dict[int, list[tuple[str, str]]] = {}
+    tags: dict[int, list[str]] = {}
+    job_titles: dict[int, set[str]] = {}
+    raw_texts: dict[int, str] = {}
+    chunk_size = 400
+    for start in range(0, len(ids), chunk_size):
+        chunk = ids[start:start + chunk_size]
+        marks = ",".join("?" * len(chunk))
+        for r in conn.execute(
+                "SELECT id, edu_level, school, major, years_exp, current_org "
+                f"FROM candidates WHERE id IN ({marks})", chunk).fetchall():
+            candidates[int(r["id"])] = dict(r)
+        for r in conn.execute(
+                "SELECT cs.candidate_id, s.canonical_name AS name, s.category "
+                "FROM candidate_skills cs JOIN skills s ON s.id = cs.skill_id "
+                f"WHERE cs.candidate_id IN ({marks}) "
+                "ORDER BY cs.candidate_id, s.category, s.canonical_name", chunk).fetchall():
+            cid = int(r["candidate_id"])
+            skills.setdefault(cid, []).append(
+                (str(r["category"] or "其他"), str(r["name"] or "")))
+        for r in conn.execute(
+                "SELECT ct.candidate_id, t.name FROM candidate_tags ct "
+                "JOIN tags t ON t.id = ct.tag_id "
+                f"WHERE ct.candidate_id IN ({marks}) "
+                "ORDER BY ct.candidate_id, t.category, t.name", chunk).fetchall():
+            tags.setdefault(int(r["candidate_id"]), []).append(str(r["name"] or ""))
+        for r in conn.execute(
+                "SELECT a.candidate_id, j.title AS job_title FROM applications a "
+                "LEFT JOIN jobs j ON j.id = a.job_id "
+                f"WHERE a.candidate_id IN ({marks})", chunk).fetchall():
+            cid = int(r["candidate_id"])
+            job_titles.setdefault(cid, set()).add(str(r["job_title"] or "未指定"))
+        for r in conn.execute(
+                "SELECT d.candidate_id, substr(COALESCE(d.raw_text, ''), 1, ?) AS raw_text "
+                "FROM documents d JOIN ("
+                "  SELECT candidate_id, MAX(id) AS mid FROM documents "
+                f"  WHERE parse_ok = 1 AND candidate_id IN ({marks}) GROUP BY candidate_id"
+                ") m ON d.id = m.mid", [max_chars, *chunk]).fetchall():
+            raw_texts[int(r["candidate_id"])] = str(r["raw_text"] or "")
+
+    out: dict[int, str] = {}
+    for cid in ids:
+        c = candidates.get(cid)
+        if not c:
+            continue
+        grouped: dict[str, list[str]] = {}
+        for cat, name in skills.get(cid, []):
+            grouped.setdefault(cat, []).append(name)
+        parts = [
+            f"学历：{c.get('edu_level') or '未知'}；院校：{c.get('school') or '未知'}；"
+            f"专业：{c.get('major') or '未知'}；工作年限：{c.get('years_exp') if c.get('years_exp') is not None else '未知'} 年",
+        ]
+        if c.get("current_org"):
+            parts.append(f"现单位：{c['current_org']}")
+        for cat, names in grouped.items():
+            parts.append(f"{cat}技能：{'、'.join(names)}")
+        if tags.get(cid):
+            parts.append(f"标签：{'、'.join(tags[cid])}")
+        if cid in job_titles:
+            parts.append("投递岗位：" + "、".join(sorted(job_titles[cid])))
+        raw = raw_texts.get(cid) or ""
+        if raw:
+            parts.append("简历摘要：\n" + raw[:max_chars])
+        out[cid] = "\n".join(parts)
+    return out
+
+
 def effective_model(cfg: dict) -> str:
     """本次索引**实际会写进库**的模型名，用作"要不要重算"的比对基准。
 
@@ -230,8 +312,10 @@ def build_index(db_path: str, cfg: dict | None = None, force: bool = False,
     （1 条极短文本）。索引为空时跳过探测——那时本来也没有可比对的行。
     """
     cfg = cfg or load_cfg()
-    conn = db.connect(db_path)
+    _BUILD_LOCK.acquire()
+    conn = None
     try:
+        conn = db.connect(db_path)
         rows = conn.execute(
             "SELECT id FROM candidates WHERE merged_into IS NULL ORDER BY id").fetchall()
         ids = [r["id"] for r in rows]
@@ -240,25 +324,44 @@ def build_index(db_path: str, cfg: dict | None = None, force: bool = False,
 
         has_index = conn.execute(
             "SELECT 1 FROM embeddings WHERE owner_type='candidate' LIMIT 1").fetchone()
-        target = effective_model(cfg) if (has_index and not force) else None
+        # 只探测一次：增量模式用于 text_hash 比对基准；force/已有索引时同时
+        # 用于决定是否清理旧模型向量（原来这里和下面各探测一次，远程慢时翻倍）。
+        need_probe = bool(has_index or force)
+        probed_model = effective_model(cfg) if need_probe else None
+        target = probed_model if (has_index and not force) else None
 
+        # 一次取出已有 text_hash，不再逐人 SELECT；优先取目标模型那行。
+        existing_hashes: dict[int, str] = {}
+        if not force:
+            models: list[str] = []
+            preferred_model = target or cfg.get("model")
+            for m in (preferred_model, cfg.get("model")):
+                if m and m not in models:
+                    models.append(m)
+            if models:
+                marks = ",".join("?" * len(models))
+                for r in conn.execute(
+                        "SELECT owner_id, model, text_hash FROM embeddings "
+                        f"WHERE owner_type='candidate' AND model IN ({marks})",
+                        models).fetchall():
+                    oid = int(r["owner_id"])
+                    if (oid not in existing_hashes
+                            or r["model"] == preferred_model):
+                        existing_hashes[oid] = str(r["text_hash"] or "")
+
+        # 批量拼画像：1300 人从约 7000 次 SQL 降到按 400 人分片的常数次查询。
+        texts_map = profile_texts_batch(conn, ids)
         pending: list[int] = []
         texts: list[str] = []
         skipped = 0
         for cid in ids:
-            text = profile_text(conn, cid)
+            text = texts_map.get(cid, "")
             if not text.strip():
                 continue
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
-            if not force:
-                # 比对基准优先用"实际模型名"；未探测（首次建索引）时退回配置名
-                row = conn.execute(
-                    "SELECT text_hash FROM embeddings WHERE owner_type='candidate' "
-                    "AND owner_id=? AND model IN (?, ?)",
-                    (cid, target or cfg.get("model"), cfg.get("model"))).fetchone()
-                if row and row["text_hash"] == digest:
-                    skipped += 1
-                    continue
+            if not force and existing_hashes.get(int(cid)) == digest:
+                skipped += 1
+                continue
             pending.append(cid)
             texts.append(text)
 
@@ -276,8 +379,9 @@ def build_index(db_path: str, cfg: dict | None = None, force: bool = False,
         # 且 `if not pending: return` 也不会重建 → 整库语义检索静默退化。
         # 所以：服务不可达（live == 哈希）时**跳过清理**，延后到下次可达。
         stale = 0
-        live = effective_model(cfg)          # 本次真正会用的模型（不可达时为哈希）
-        if live != _HASH_MODEL:
+        # 本次真正会用的模型（不可达时为哈希）；复用上面的探测结果，不再重复请求。
+        live = probed_model
+        if live and live != _HASH_MODEL:
             cur = conn.execute(
                 "SELECT DISTINCT model FROM embeddings WHERE owner_type='candidate'").fetchall()
             for r in cur:
@@ -306,7 +410,9 @@ def build_index(db_path: str, cfg: dict | None = None, force: bool = False,
                 "note": f"增量索引：新增/更新 {len(pending)} 人，跳过未变化 {skipped} 人"
                         + (f"；已清理 {stale} 条旧模型向量" if stale else "")}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
+        _BUILD_LOCK.release()
 
 
 def _load_vectors(conn, prefer: str = "") -> tuple[dict[int, list[float]], str]:
@@ -358,17 +464,20 @@ def semantic(conn, query: str, top_k: int = 10, cfg: dict | None = None) -> dict
             return {"model": model, "results": [],
                     "error": ((err + "；") if err else "")
                              + "本地未建哈希索引，暂时无法做语义检索"}
-    scored = [(cid, _cosine(qvec, vec)) for cid, vec in vectors.items()]
+    # 先拿未归档候选人再打分/截断：旧实现先取 top_k 再过滤归档，
+    # 归档候选人会占掉名额，页面结果可能少于 top_k 甚至为空。
+    items = {c["id"]: c for c in db.list_candidates(conn, archived=False)}
+    scored = [(cid, _cosine(qvec, vec)) for cid, vec in vectors.items()
+              if cid in items]
     scored = [s for s in scored if s[1] >= 0]
     scored.sort(key=lambda t: -t[1])
     scored = scored[:max(1, int(top_k))]
 
-    items = {c["id"]: c for c in db.list_candidates(conn)}
     results = []
     for cid, score in scored:
         c = items.get(cid)
-        if not c or c.get("archived_at"):
-            continue  # 已归档的不再出现在检索结果里
+        if not c:
+            continue
         results.append({
             "candidate_id": cid,
             "name": c.get("name"),
@@ -383,10 +492,12 @@ def semantic(conn, query: str, top_k: int = 10, cfg: dict | None = None) -> dict
     return {"model": model, "results": results, "error": err}
 
 
+_SIM_NORM_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
 def _sim_norm_text(value) -> str:
     """文本归一：去空白与常见分隔符，小写。用于学校/方向/结论比对。"""
-    s = str(value or "").lower()
-    return "".join(ch for ch in s if ch.isalnum())
+    return _SIM_NORM_RE.sub("", str(value or "").lower())
 
 
 def _sim_bigrams(text: str) -> set[str]:
@@ -398,15 +509,18 @@ def _sim_bigrams(text: str) -> set[str]:
     return {compact[i:i + 2] for i in range(len(compact) - 1)}
 
 
-def _sim_text_similarity(a: str, b: str) -> float:
-    """字符二元组 Dice 相似度（0~1），中文不依赖分词，可本地复现。"""
-    ga, gb = _sim_bigrams(a), _sim_bigrams(b)
+def _sim_bigram_similarity(ga: set[str], gb: set[str]) -> float:
     if not ga or not gb:
         return 0.0
     inter = len(ga & gb)
     if not inter:
         return 0.0
     return round(2.0 * inter / (len(ga) + len(gb)), 4)
+
+
+def _sim_text_similarity(a: str, b: str) -> float:
+    """字符二元组 Dice 相似度（0~1），中文不依赖分词，可本地复现。"""
+    return _sim_bigram_similarity(_sim_bigrams(a), _sim_bigrams(b))
 
 
 def _sim_insight_doc(ins: dict | None) -> str:
@@ -456,6 +570,64 @@ def _sim_school_key(value) -> tuple[str, str]:
         return s, s
 
 
+def _sim_candidates_raw(conn) -> list[dict]:
+    """相似候选人只需少量字段：直接查询，避免 list_candidates 全量装配 JSON/技能。"""
+    try:
+        from . import univ as univ_mod
+    except Exception:  # noqa: BLE001
+        univ_mod = None
+    rows = conn.execute(
+        """SELECT c.id, c.name, c.archived_at, c.edu_level, c.school,
+                  c.major, c.major_canonical, c.first_degree_school, c.years_exp,
+                  a.job_id AS job_id, j.title AS job_title,
+                  a.tier_suggested AS tier_suggested, a.tier_final AS tier_final,
+                  a.stage AS stage
+             FROM candidates c
+             LEFT JOIN applications a ON a.id = (
+                 SELECT id FROM applications WHERE candidate_id = c.id
+                 ORDER BY COALESCE(applied_at,'') DESC, id DESC LIMIT 1)
+             LEFT JOIN jobs j ON j.id = a.job_id
+            WHERE c.merged_into IS NULL""").fetchall()
+    out: list[dict] = []
+    for r in rows:
+        d = dict(r)
+        d["tier_effective"] = d.get("tier_final") or d.get("tier_suggested")
+        if univ_mod is not None:
+            d["uni_tier"] = univ_mod.uni_tier(d.get("school") or "")
+        out.append(d)
+    return out
+
+
+def _sim_insights(conn) -> dict[int, dict]:
+    """只取相似度需要的 AI 结论字段（不解析 evidence 大字段）。"""
+    out: dict[int, dict] = {}
+    try:
+        rows = conn.execute(
+            "SELECT candidate_id, summary, reasons, risks, business_direction "
+            "FROM candidate_insights ORDER BY id ASC").fetchall()
+    except Exception:  # noqa: BLE001
+        return out
+    for r in rows:
+        reasons, risks = r["reasons"], r["risks"]
+        if isinstance(reasons, str):
+            try:
+                reasons = json.loads(reasons or "[]")
+            except (ValueError, TypeError):
+                reasons = []
+        if isinstance(risks, str):
+            try:
+                risks = json.loads(risks or "[]")
+            except (ValueError, TypeError):
+                risks = []
+        out[int(r["candidate_id"])] = {
+            "summary": r["summary"] or "",
+            "reasons": reasons or [],
+            "risks": risks or [],
+            "business_direction": r["business_direction"] or "",
+        }
+    return out
+
+
 def _sim_skills_map(conn, ids: list[int]) -> dict[int, set[str]]:
     """一次查出候选人的技能集合（轻量列表不装配技能，这里单独补上）。"""
     if not ids:
@@ -503,8 +675,8 @@ def similar_to(conn, cid: int, top_k: int = 5, cfg: dict | None = None) -> dict:
             # 连哈希向量都没有时仍按履历 + AI 结论综合匹配，不能直接空白。
             note = f"#{cid} 尚未建立向量索引，本次按履历与 AI 结论综合匹配"
 
-    # 轻量列表拿结构化字段；技能单独一次查询补齐，避免全库装配详情拖慢接口。
-    all_items = db.list_candidates(conn, archived=None, light=True)
+    # 结构化字段直接查 minimal 列；技能/AI 结论各一次查询，避免全库装配 JSON。
+    all_items = _sim_candidates_raw(conn)
     items = {int(c["id"]): c for c in all_items}
     base_c = items.get(cid) or db.get_candidate(conn, cid) or {}
     if not base_c:
@@ -514,7 +686,25 @@ def similar_to(conn, cid: int, top_k: int = 5, cfg: dict | None = None) -> dict:
     active_ids = [int(c["id"]) for c in all_items
                   if not c.get("archived_at") and int(c["id"]) != int(cid)]
     skills_map = _sim_skills_map(conn, active_ids + [int(cid)])
-    insights = db.insights_for(conn, active_ids + [int(cid)])
+    insights = _sim_insights(conn)
+
+    # 向量余弦一次性矩阵化计算：原来逐人 np.asarray + 重算双范数。
+    cos_map: dict[int, float] = {}
+    if base_vec is not None and vectors:
+        try:
+            import numpy as np
+            vids = list(vectors.keys())
+            mat = np.asarray([vectors[i] for i in vids], dtype=np.float32)
+            norms = np.linalg.norm(mat, axis=1)
+            b = np.asarray(base_vec, dtype=np.float32)
+            bn = float(np.linalg.norm(b))
+            if bn > 0:
+                dots = (mat @ b) / np.maximum(norms * bn, 1e-12)
+                dots[norms <= 0] = -1.0
+                cos_map = {int(i): float(v) for i, v in zip(vids, dots)}
+        except Exception:  # noqa: BLE001 — numpy 不可用时退回逐条计算
+            cos_map = {oid: _cosine(base_vec, vectors[oid])
+                       for oid in active_ids if oid in vectors}
 
     base_skills = skills_map.get(int(cid), set())
     base_school, base_school_base = _sim_school_key(base_c.get("school"))
@@ -524,6 +714,7 @@ def similar_to(conn, cid: int, top_k: int = 5, cfg: dict | None = None) -> dict:
     base_major_name, base_major_cat, base_major_key = _sim_major_info(base_major)
     base_ins = insights.get(int(cid)) or {}
     base_doc = _sim_insight_doc(base_ins)
+    base_doc_bg = _sim_bigrams(base_doc) if base_doc else set()
     base_bd = str(base_ins.get("business_direction") or "").strip()
     base_bd_key = _sim_norm_text(base_bd)
     base_tier = str(base_c.get("tier_effective")
@@ -541,10 +732,8 @@ def similar_to(conn, cid: int, top_k: int = 5, cfg: dict | None = None) -> dict:
         detail: dict[str, float] = {}
 
         # 1) 语义向量
-        cosine = None
-        if base_vec is not None and oid in vectors:
-            cosine = _cosine(base_vec, vectors[oid])
-            vec_val = max(0.0, min(1.0, float(cosine)))
+        if oid in cos_map:
+            vec_val = max(0.0, min(1.0, float(cos_map[oid])))
             parts.append((0.26, vec_val))
             detail["vector"] = round(vec_val, 4)
 
@@ -659,7 +848,8 @@ def similar_to(conn, cid: int, top_k: int = 5, cfg: dict | None = None) -> dict:
         # 7) AI 结论文本（摘要 + 理由 + 风险）
         if base_doc:
             c_doc = _sim_insight_doc(c_ins)
-            text_val = _sim_text_similarity(base_doc, c_doc) if c_doc else 0.0
+            text_val = (_sim_bigram_similarity(base_doc_bg, _sim_bigrams(c_doc))
+                        if c_doc else 0.0)
             parts.append((0.12, text_val))
             detail["ai_conclusion"] = round(text_val, 4)
             if text_val >= 0.22:

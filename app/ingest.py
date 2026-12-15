@@ -1818,6 +1818,8 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
     report["mails"] = int(report.get("mails") or 0) + len(mails)
     try:
         for mail in mails:
+            # 每封邮件独立初始化：不能沿用上一封正文建档失败留下的 True。
+            _body_failed = False
             mid = mail.get("message_id")
             prev = conn.execute("SELECT processed FROM email_messages WHERE message_id = ?",
                                 (mid,)).fetchone()
@@ -1936,7 +1938,6 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                         # 否则原件永远没有，下次还被 processed 跳过。
                         report["failed"] += 1
                         _body_failed = True
-                _body_failed = bool(locals().get("_body_failed"))
                 if _body_failed:
                     # 正文建档失败不能标 processed=1，否则下次被跳过、人永久丢失。
                     db.bump_email_retry(conn, mid, "按邮件正文建档失败")
@@ -2793,11 +2794,15 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                     break
                 continue
 
-        # 下载阶段用户就点了停止：邮件已经全在内存里，继续入库，不能整批丢弃。
+        # 下载阶段用户点了停止：立刻停止，不再把刚下载的整批逐封入库。
+        # 游标保持不变，下次收取会重新拉取这批邮件（已入库的按 message_id 去重），
+        # 不会丢件，也不会让“停止”按钮看起来无效。
         _stopped_during_download = bool(stop_requested(progress_tid))
         if _stopped_during_download:
             stopped = True
-        if not report.get("error") and (not stopped or _stopped_during_download):
+            report["note"] = ("下载阶段已停止：本批未入库、游标未推进，"
+                              "下次收取会重新拉取这批邮件")
+        if not report.get("error") and not stopped:
             total = len(mails)
             # ⚠️ **不要在这里把 newest 推到下载到的最新 UID**。
             # `fetch_imap` 会先把新邮件全部下载完再返回；若用户在此期间
@@ -2969,7 +2974,7 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
             idx = 0
             abort = False
             while idx < len(mails) and not abort:
-                if not _stopped_during_download and stop_requested(progress_tid):
+                if stop_requested(progress_tid):
                     stopped = True
                     if progress_tid:
                         update_progress(
@@ -3144,20 +3149,32 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
         _ok_uid = cursor or ""
         _dead = 0
         _blocked = False
+        _retry_set_old = {str(x) for x in retry_uids}
+
+        def _old_uid_max(cur, uid) -> str:
+            """旧路径游标也只进不退；死信重试 UID 不参与推进游标。"""
+            raw = str(uid or "")
+            if not raw or raw in _retry_set_old:
+                return cur or ""
+            try:
+                return raw if int(raw) > int(cur or 0) else (cur or "")
+            except (TypeError, ValueError):
+                return raw or (cur or "")
+
         try:
             _c = db.connect(db_path)
             try:
                 for _it in mails:
                     _u = str(_it.get("uid") or "")
-                    if not _u:
-                        continue
+                    if not _u or _u in _retry_set_old:
+                        continue                             # 死信重试不决定本批游标
                     _row = _c.execute(
                         "SELECT processed, dead_letter, retry_count "
                         "FROM email_messages WHERE message_id=?",
                         (_it.get("message_id") or "",)).fetchone()
                     if _row is not None and (_row["processed"] or _row["dead_letter"]):
                         if not _blocked:
-                            _ok_uid = _u
+                            _ok_uid = _old_uid_max(_ok_uid, _u)
                         continue
                     _retry = int((_row["retry_count"] if _row is not None else 0) or 0)
                     if _row is not None and _retry >= MAX_EMAIL_RETRIES:
@@ -3171,7 +3188,7 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                         report.setdefault("details", []).append(_report_item)
                         _dead += 1
                         if not _blocked:
-                            _ok_uid = _u
+                            _ok_uid = _old_uid_max(_ok_uid, _u)
                     else:
                         # 还有重试预算：游标停在这封之前，下次继续重试它。
                         _blocked = True
@@ -3183,8 +3200,9 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
         if _dead:
             report["dead_lettered"] = _dead
         # 还有失败的邮件没转死信：游标只能停在它之前，不能用 new_cursor 越过。
-        newest = (_ok_uid if _blocked
-                  else (_ok_uid or new_cursor or newest))
+        newest = (_old_uid_max(newest, _ok_uid) if _blocked
+                  else _old_uid_max(_old_uid_max(newest, _ok_uid),
+                                    new_cursor))
         if report.get("failed") or report.get("other_failed"):
             report["retry_pending"] = True
         if progress_tid:

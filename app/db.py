@@ -442,6 +442,10 @@ CREATE TABLE IF NOT EXISTS email_messages (
     error TEXT,
     fetched_at TEXT, processed_at TEXT
 );
+-- 每封成功入库都会按 (mailbox, uid) 清死信记录；没有索引时全表扫描，
+-- 邮件台账随运行增长后批量导入会退化成 O(N²)。
+CREATE INDEX IF NOT EXISTS idx_email_mailbox_uid ON email_messages(mailbox, uid);
+CREATE INDEX IF NOT EXISTS idx_email_dead ON email_messages(dead_letter, mailbox, dead_at);
 
 -- ---------- 审计 ----------
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -2797,8 +2801,6 @@ def list_candidates(conn: sqlite3.Connection, tier: str | None = None, keyword: 
     # `applied_at` 仍是首次投递时间；只看它的话，HR 刚收到的新版本不会浮上来。
     # `last_active_at` 在每次收到简历（含重复件）时刷新，正好是"最新导入时间"。
     sql += " ORDER BY COALESCE(c.last_active_at, a.applied_at, '') DESC, c.id DESC"
-    if limit:
-        sql += f" LIMIT {int(limit)}"
     items = [_decode(dict(r)) for r in conn.execute(sql, args).fetchall()]
     # v1.24.9：把"缺哪些字段"与"简历有没有读出来"解出来给界面用。
     # 过去只有 needs_review 一个布尔，两种情况都显示"待人工判读"，
@@ -2950,6 +2952,10 @@ def list_candidates(conn: sqlite3.Connection, tier: str | None = None, keyword: 
         # 关键词已在 SQL 阶段筛过（见上），这里无需重复——重复会导致
         # "轻量模式下二次过滤把技能命中的人筛掉"的老问题回归。
         pass
+    # LIMIT 必须放在所有 Python 侧筛选之后：否则先截断再筛院校/学历/技能，
+    # 会漏掉本应命中的候选人。
+    if limit:
+        items = items[:int(limit)]
     return items
 
 

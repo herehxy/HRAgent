@@ -6590,10 +6590,10 @@ html,body{background:var(--surface);color:var(--ink)}
   .search-group{width:100%}
 }
 
-/* 30.3 人选侧边栏：适度微扩 (390px) + 三层清晰信息层级 + 标签降噪 */
-.wrap{grid-template-columns:clamp(376px, 27vw, 412px) minmax(0, 1fr)}
+/* 30.3 人选侧边栏：收紧到约 345–374px，给右侧档案留更多阅读空间 */
+.wrap{grid-template-columns:clamp(336px, 24vw, 374px) minmax(0, 1fr)}
 @media (max-width:1280px){
-  .wrap{grid-template-columns:360px minmax(0, 1fr)}
+  .wrap{grid-template-columns:330px minmax(0, 1fr)}
 }
 @media (max-width:1100px){
   .wrap{grid-template-columns:1fr}

@@ -30,6 +30,8 @@ datas = [
     # 托盘图标：256px PNG（清晰）；exe 窗口图标用 app.ico
     (os.path.join(ROOT, "icon_tray.png"), "."),
     (os.path.join(ROOT, "app.ico"), "."),
+    # 证件照人脸定位兜底模型（YuNet，约 230KB）。缺失时 avatar.py 自动退化回启发式。
+    (os.path.join(SRC, "app", "models"), os.path.join("app", "models")),
 ]
 
 # ---- v1.24.6：邮件与模型配置随包分发（HR 明确要求"保留我的邮件和模型配置"）----

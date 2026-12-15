@@ -21,10 +21,15 @@ from __future__ import annotations
 import io
 import os
 import queue
+import sys
 import threading
 import zipfile
 
 from PIL import Image
+
+#: 抽取算法版本。升级后启动时会把旧版本留下的「没抽到」再试一次，
+#: 避免历史失败记录永久挡住新的抽取能力。
+EXTRACT_VERSION = "2"
 
 #: 存盘尺寸（正方形）。头像圆是 44px，2 倍图给 88 够用；留 256 是为了将来放大或导出。
 AVATAR_SIZE = 256
@@ -32,22 +37,29 @@ AVATAR_SIZE = 256
 MAX_BYTES = 40 * 1024 * 1024
 #: 明确没有照片的哨兵值
 NONE_MARK = "-"
-#: **只看第 1 页**。业务方给的口径（2026-10-20）：一个 PDF 里常夹着成绩单、证书等一堆材料，
-#: **简历一定是第一个**，照片就在简历首页。实测 87 份真实 PDF：只扫第 1 页与扫前 3 页
-#: 命中数**完全一样（48 份）**，只扫第 1 页还快 25%，并且能避开"证书页上某张更大的图"
-#: 被面积打分误选（有 2 份在两种模式下抽到的不是同一张）。
+#: 嵌入图主要看第 1 页：业务方口径是「简历一定是第一个」。
+#: 只有整页都没有可用的嵌入图时，才渲染前几页做一次人脸定位兜底
+#: （应对扫描件 / 封面页在前 / 图片型简历），避免把证书页的人像误当简历照片。
 MAX_PAGES = 1
+MAX_FACE_PAGES = 3
 #: 一份简历最多解码几张（按声明面积从大到小取前 N）——**先按声明尺寸筛，再解码**，
 #: 这是关键：不解码 4000×6000 的扫描页，单份耗时从 13 秒降到几十毫秒（实测）。
 MAX_DECODE = 4
-#: 参与候选的最大像素边长（超过的多半是整页扫描图，不是证件照）
-MAX_SIDE = 2000
+#: 参与候选的最大像素边长。证件照常以 300dpi 原图嵌入（3000×4200 很常见），
+#: 只要在页面上的占位面积很小，就仍是证件照，不能按原始像素一刀切。
+MAX_SIDE = 5000
+#: PDF 页面上的最小占位比例。小于 0.003 基本是页眉图标；证件照常见 0.008~0.06。
+MIN_PAGE_RATIO = 0.003
 #: docx 里最多检查多少张 embedding（word/media 下可能混着图标/公式/二维码）
 MAX_DOCX_IMAGES = 30
 #: 解码前按像素总数拦截，防止小体积压缩炸弹把内存打满
 MAX_IMAGE_PIXELS = 20_000_000
+#: 启动补扫用于判断“新算法是否已完成重试”的设置键
+BACKFILL_VERSION_KEY = "avatar_extract_version"
 #: 可作为头像来源的原件类型（图片型简历也允许直接作为候选，但仍要过 _score）
 AVATAR_SOURCE_EXTS = (".pdf", ".docx", ".jpg", ".jpeg", ".png", ".webp", ".bmp")
+#: OpenCV Zoo 的轻量人脸检测模型（YuNet，约 230KB），打包时随 app/models 一起带入。
+FACE_MODEL_NAME = "face_detection_yunet_2023mar.onnx"
 
 
 def _photo_stats(im: Image.Image) -> tuple[float, float, float]:
@@ -63,9 +75,19 @@ def _photo_stats(im: Image.Image) -> tuple[float, float, float]:
         a = np.asarray(small).astype(np.int16)
         r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
         mx, mn = a.max(axis=2), a.min(axis=2)
-        skin = ((r > 95) & (g > 40) & (b > 20)
-                & ((mx - mn) > 15) & (np.abs(r - g) > 15)
-                & (r > g) & (r > b))
+        skin_rgb = ((r > 95) & (g > 40) & (b > 20)
+                    & ((mx - mn) > 15) & (np.abs(r - g) > 15)
+                    & (r > g) & (r > b))
+        # 加一路 YCbCr 肤色规则：偏暗/偏黄光线下 RGB 规则容易漏，证件照本身是
+        # 蓝/白/红底，这两个底色不会同时落进 Cb/Cr 区间。
+        cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b
+        cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b
+        # 饱和度下限排除米色/奶油色纸张背景：纸张 R/G/B 接近、饱和度低，
+        # 不排除的话无 OpenCV 的启发式路径会把整页米色简历当成人像。
+        sat_ok = (mx - mn) >= 0.18 * np.maximum(mx, 1)
+        skin_ycc = ((cr >= 133) & (cr <= 175) & (cb >= 80) & (cb <= 130)
+                    & (r > 60) & sat_ok)
+        skin = skin_rgb | skin_ycc
         gray = (0.299 * r + 0.587 * g + 0.114 * b)
         return float(skin.mean()), float(gray.std()), float(gray.mean())
     except Exception:                                    # noqa: BLE001
@@ -95,6 +117,12 @@ def _score(im: Image.Image) -> float:
     if gray_std < 8:
         return 0.0
     if skin < 0.01 and bright > 185 and gray_std < 42:
+        return 0.0
+    # 整页简历截图/扫描页：高亮、低对比、人脸只占极小面积（肤色占比很低）。
+    # 这种图即使带一张小证件照也不该把整页当头像，交给下面的人脸定位裁剪。
+    if bright > 190 and gray_std < 35:
+        return 0.0
+    if bright > 190 and gray_std < 48 and skin < 0.03:
         return 0.0
     s = float(min(w * h, 400 * 400))       # 超过 400x400 不再加分，避免被大图通吃
     if not (1.15 <= ar <= 1.5):
@@ -157,6 +185,8 @@ def pdf_images(path: str) -> list[bytes]:
                 w, h = size
                 if not (60 <= min(w, h) and max(w, h) <= MAX_SIDE):
                     continue                             # 太小=图标；太大=整页扫描
+                if w * h > MAX_IMAGE_PIXELS:
+                    continue                             # 解码前先按像素面积拦掉超大图
                 ar = h / w
                 if not (0.9 <= ar <= 1.8):
                     continue                             # 横构图/长条：不是证件照
@@ -168,7 +198,7 @@ def pdf_images(path: str) -> list[bytes]:
                     area_on_page = max(
                         (r.width * r.height for r in rects), default=0.0)
                     ratio = area_on_page / page_area
-                    if ratio > 0.60 or ratio < 0.01:
+                    if ratio > 0.60 or ratio < MIN_PAGE_RATIO:
                         continue
                 except Exception:                        # noqa: BLE001
                     continue
@@ -192,13 +222,16 @@ def pdf_images(path: str) -> list[bytes]:
 
 
 def docx_images(path: str) -> list[bytes]:
-    """docx 里的图片：`word/media/` 下全是，直接取；限制数量与总解压体积。"""
+    """docx 里的图片：`word/media/` 下按文件体积从大到小取，限制数量与总解压体积。
+
+    先取大图：小图标/公式/二维码通常只有几 KB，证件照/整页截图一般几十 KB 以上；
+    老实现按 zip 顺序取前 30 张，图片多的简历容易只看到一堆小图标。
+    """
     out: list[bytes] = []
     total = 0
     with zipfile.ZipFile(path) as z:
+        media: list[tuple[int, str]] = []
         for name in z.namelist():
-            if len(out) >= MAX_DOCX_IMAGES or total >= MAX_BYTES:
-                break
             low = name.lower()
             if not (name.startswith("word/media/")
                     and low.endswith((".png", ".jpg", ".jpeg", ".bmp"))):
@@ -209,7 +242,12 @@ def docx_images(path: str) -> list[bytes]:
                 continue
             if info.file_size > 10 * 1024 * 1024:
                 continue
-            total += int(info.file_size or 0)
+            media.append((int(info.file_size or 0), name))
+        media.sort(reverse=True)
+        for size, name in media:
+            if len(out) >= MAX_DOCX_IMAGES or total >= MAX_BYTES:
+                break
+            total += size
             if total > MAX_BYTES:
                 break
             try:
@@ -219,42 +257,280 @@ def docx_images(path: str) -> list[bytes]:
     return out
 
 
+_FACE_LOCK = threading.Lock()
+_FACE_DETECTOR = None
+_FACE_DETECTOR_FAILED = False
+
+
+def _face_model_path() -> str | None:
+    """定位随包携带的 YuNet 模型（源码态 / PyInstaller 打包态）。"""
+    candidates: list[str] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates += [
+            os.path.join(meipass, "app", "models", FACE_MODEL_NAME),
+            os.path.join(meipass, "models", FACE_MODEL_NAME),
+        ]
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates += [
+        os.path.join(here, "models", FACE_MODEL_NAME),
+        os.path.join(os.path.dirname(here), "app", "models", FACE_MODEL_NAME),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _face_detector():
+    """懒加载人脸检测器；模型/OpenCV 缺失时返回 None（退化为原来的启发式）。"""
+    global _FACE_DETECTOR, _FACE_DETECTOR_FAILED
+    with _FACE_LOCK:
+        if _FACE_DETECTOR is not None or _FACE_DETECTOR_FAILED:
+            return _FACE_DETECTOR
+        model = _face_model_path()
+        if not model:
+            _FACE_DETECTOR_FAILED = True
+            return None
+        try:
+            import cv2  # noqa: PLC0415 — 仅在真正需要兜底时才加载
+            _FACE_DETECTOR = cv2.FaceDetectorYN.create(
+                model, "", (320, 320), score_threshold=0.8,
+                nms_threshold=0.3, top_k=2000)
+        except Exception:                                # noqa: BLE001
+            _FACE_DETECTOR_FAILED = True
+            _FACE_DETECTOR = None
+        return _FACE_DETECTOR
+
+
+def _detect_faces(im: Image.Image) -> list[tuple[float, float, float, float, float]]:
+    """返回 [(x, y, w, h, score)]，坐标为原图像素。检测失败/不可用返回空列表。"""
+    det = _face_detector()
+    if det is None:
+        return []
+    try:
+        import cv2
+        import numpy as np
+        bgr = cv2.cvtColor(np.asarray(im.convert("RGB")), cv2.COLOR_RGB2BGR)
+        h, w = bgr.shape[:2]
+        scale = 1.0
+        max_side = 1800
+        if max(w, h) > max_side:
+            scale = max_side / float(max(w, h))
+            bgr = cv2.resize(bgr, (max(1, int(w * scale)), max(1, int(h * scale))))
+        h2, w2 = bgr.shape[:2]
+        with _FACE_LOCK:
+            det.setInputSize((w2, h2))
+            _ret, faces = det.detect(bgr)
+        out: list[tuple[float, float, float, float, float]] = []
+        if faces is not None:
+            for f in faces:
+                x, y, fw, fh = (float(f[0]), float(f[1]), float(f[2]), float(f[3]))
+                score = float(f[-1])
+                if fw / scale < 18 or fh / scale < 22:
+                    continue                             # 太小：多半是图标/缩略图
+                out.append((x / scale, y / scale, fw / scale, fh / scale, score))
+        return out
+    except Exception:                                    # noqa: BLE001
+        return []
+
+
+def _crop_face_photo(im: Image.Image,
+                     face: tuple[float, float, float, float, float]) -> Image.Image | None:
+    """按人脸框裁出证件照区域：宽度约 2.6 倍脸宽、高宽比 1.32，头顶留少量余量。"""
+    x, y, fw, fh, _score_v = face
+    W, H = im.size
+    if W < 80 or H < 100 or fw <= 0 or fh <= 0:
+        return None
+    cw = max(80.0, fw * 2.6)
+    ch = cw * 1.32
+    if cw > W:
+        cw = float(W)
+        ch = cw * 1.32
+    if ch > H:
+        ch = float(H)
+        cw = ch / 1.32
+    if cw < 60 or ch < 80:
+        return None
+    cx = x + fw / 2.0
+    top = y - fh * 0.55
+    left_i = int(round(max(0.0, min(W - cw, cx - cw / 2.0))))
+    top_i = int(round(max(0.0, min(H - ch, top))))
+    right_i = min(W, int(round(left_i + cw)))
+    bottom_i = min(H, int(round(top_i + ch)))
+    if right_i - left_i < 60 or bottom_i - top_i < 80:
+        return None
+    return im.crop((left_i, top_i, right_i, bottom_i)).convert("RGB")
+
+
+def _face_photo_from_image(im: Image.Image) -> Image.Image | None:
+    faces = _detect_faces(im)
+    if not faces:
+        return None
+    # 证件照通常是页面里最大且最清晰的人脸；优先面积，再比置信度。
+    face = max(faces, key=lambda f: (f[2] * f[3] * f[4], f[4]))
+    return _crop_face_photo(im, face)
+
+
+def _face_photo_from_pdf(path: str) -> Image.Image | None:
+    """扫描件 / 整页图片型 PDF 的兜底：渲染前几页，找最大的人脸并裁剪。
+
+    只对「首页本身像封面/扫描件」（正文极少但有整页图）才继续看第 2–3 页：
+    普通文字简历首页已有明确内容但没有照片时，直接停止，避免把后面的
+    成绩单/证书页上的人像误当简历照片（保持“只认简历首页”的业务口径）。
+    """
+    try:
+        import pymupdf
+        with pymupdf.open(path) as doc:
+            for pno, page in enumerate(doc):
+                if pno >= MAX_FACE_PAGES:
+                    break
+                rect = page.rect
+                scale = min(120.0 / 72.0, 1400.0 / max(rect.width, rect.height, 1.0))
+                if scale <= 0:
+                    continue
+                pix = page.get_pixmap(
+                    matrix=pymupdf.Matrix(scale, scale),
+                    colorspace=pymupdf.csRGB, alpha=False)
+                page_im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                crop = _face_photo_from_image(page_im)
+                if crop is not None:
+                    return crop
+                if pno == 0:
+                    text_len = len((page.get_text("text") or "").strip())
+                    has_imgs = bool(page.get_images(full=True))
+                    if text_len >= 120 or not has_imgs:
+                        break
+    except Exception:                                    # noqa: BLE001
+        return None
+    return None
+
+
+def _open_rgb(blob: bytes) -> Image.Image | None:
+    try:
+        im = Image.open(io.BytesIO(blob))
+        if im.width * im.height > MAX_IMAGE_PIXELS:
+            return None
+        return im.convert("RGB")
+    except Exception:                                    # noqa: BLE001
+        return None
+
+
+def _pick_from_images(blobs: list[bytes], size: int) -> bytes | None:
+    """从图片里选证件照。
+
+    有 YuNet 时优先验证「图里确实有脸」：竖版照片人脸占比够大就保留原图，
+    整页截图/扫描页/复杂排版则按人脸框裁剪；奖杯、logo、图表没有脸会被拒绝。
+    没有 OpenCV/模型时退化为原来的肤色+构图打分，保证功能不中断。
+
+    内存控制：逐张解码、打分后立即释放；只保留通过打分的原始压缩字节，
+    需要人脸验证时再一张一张重新打开，避免 docx 多图把内存撑爆。
+    """
+    scored: list[tuple[float, bytes]] = []
+    zero_blobs: list[bytes] = []
+    for blob in blobs:
+        im = _open_rgb(blob)
+        if im is None:
+            continue
+        s = _score(im)
+        if s > 0:
+            scored.append((s, blob))
+        elif len(zero_blobs) < MAX_DECODE:
+            zero_blobs.append(blob)
+        del im
+    scored.sort(key=lambda t: -t[0])
+
+    def _encode(img: Image.Image) -> bytes | None:
+        try:
+            return _jpeg(img, size)
+        except Exception:                                # noqa: BLE001
+            return None
+
+    if _face_detector() is not None:
+        for _s, blob in scored[:8]:
+            im = _open_rgb(blob)
+            if im is None:
+                continue
+            faces = _detect_faces(im)
+            if not faces:
+                continue
+            face = max(faces, key=lambda f: (f[2] * f[3] * f[4], f[4]))
+            ar = im.height / max(1, im.width)
+            # 图本身就是一张构图完整的竖版证件照（脸占图高 10% 以上）→ 保留整张，
+            # 避免二次裁剪把留白/构图切没；否则按人脸裁出局部。
+            if 0.9 <= ar <= 1.8 and face[3] / max(1, im.height) >= 0.10:
+                out = _encode(im)
+            else:
+                crop = _crop_face_photo(im, face)
+                out = _encode(crop) if crop is not None else None
+            if out is not None:
+                return out
+        for blob in zero_blobs:
+            im = _open_rgb(blob)
+            if im is None:
+                continue
+            crop = _face_photo_from_image(im)
+            if crop is not None:
+                out = _encode(crop)
+                if out is not None:
+                    return out
+        # YuNet 偶尔会漏掉低清/遮挡/手绘风格的真实照片：只有一张图且
+        # 启发式明确通过时保留旧行为；多图场景仍以“确实有脸”为准，挡住 logo/奖杯。
+        if len(blobs) == 1 and scored:
+            im = _open_rgb(scored[0][1])
+            if im is not None:
+                return _encode(im)
+        return None
+    if scored:
+        im = _open_rgb(scored[0][1])
+        return _encode(im) if im is not None else None
+    for blob in zero_blobs:
+        im = _open_rgb(blob)
+        if im is None:
+            continue
+        crop = _face_photo_from_image(im)
+        if crop is not None:
+            return _encode(crop)
+    return None
+
+
 def extract(path: str, *, size: int = AVATAR_SIZE) -> bytes | None:
     """从一份原件里抽一张证件照（JPEG 字节）。抽不到返回 None。"""
     ext = os.path.splitext(path)[1].lower()
-    try:
-        if ext == ".pdf":
+    if ext == ".pdf":
+        blobs: list[bytes] = []
+        try:
             blobs = pdf_images(path)
-        elif ext == ".docx":
+        except Exception:                                # noqa: BLE001
+            blobs = []
+        data = _pick_from_images(blobs, size) if blobs else None
+        if data:
+            return data
+        # 扫描件 / 整页图片型简历：嵌入图只有整页一张，上面已按页面占比过滤掉；
+        # 这里渲染前几页做人脸定位裁剪，明显不是人像的页面不会被误选。
+        crop = _face_photo_from_pdf(path)
+        if crop is not None:
+            try:
+                return _jpeg(crop, size)
+            except Exception:                            # noqa: BLE001
+                return None
+        return None
+    if ext == ".docx":
+        try:
             blobs = docx_images(path)
-        elif ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
-            # 图片型简历本身也可能是证件照；仍要过 _score，整页扫描件会被拒
+        except Exception:                                # noqa: BLE001
+            return None
+        return _pick_from_images(blobs, size)
+    if ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+        try:
             with open(path, "rb") as fh:
                 blobs = [fh.read()]
-        else:
-            # .txt / .doc：没有"嵌入图"这回事（.doc 的 OLE 结构要另找库，先不支持）
-            return None
-    except Exception:                                    # noqa: BLE001 - 抽不出就当没有
-        return None
-
-    best, best_score = None, 0.0
-    for blob in blobs:
-        try:
-            im = Image.open(io.BytesIO(blob))
-            if im.width * im.height > MAX_IMAGE_PIXELS:
-                continue
-            im = im.convert("RGB")
         except Exception:                                # noqa: BLE001
-            continue
-        s = _score(im)
-        if s > best_score:
-            best, best_score = im, s
-    if best is None:
-        return None
-    try:
-        return _jpeg(best, size)
-    except Exception:                                    # noqa: BLE001
-        return None
+            return None
+        # 图片型简历：独立证件照走 _score；整页截图/扫描照片则识别人脸后裁剪
+        return _pick_from_images(blobs, size)
+    # .txt / .doc：没有"嵌入图"这回事（.doc 的 OLE 结构要另找库，先不支持）
+    return None
 
 
 def _resume_doc(conn, cid: int) -> str | None:
@@ -274,6 +550,10 @@ def _abs(rel: str) -> str:
     return resolve_data_path(rel)
 
 
+_EXTRACTING: set[int] = set()
+_EXTRACTING_LOCK = threading.Lock()
+
+
 def ensure(conn, cid: int, avatars_dir: str, *, size: int = AVATAR_SIZE) -> str | None:
     """确保这个人的头像已经**尝试过**抽取。返回 avatar_path 的当前值。
 
@@ -287,31 +567,71 @@ def ensure(conn, cid: int, avatars_dir: str, *, size: int = AVATAR_SIZE) -> str 
     if cur is not None:
         return cur
 
-    data: bytes | None = None
-    doc = _resume_doc(conn, cid)
-    if doc:
-        full = _abs(doc)
+    # 后台懒抽队列与历史补扫是两条线程：同一个人同时进来只让一个抽，
+    # 避免两份图片互相覆盖、以及先抽到的人被后写入的 "-" 覆盖掉。
+    with _EXTRACTING_LOCK:
+        if cid in _EXTRACTING:
+            return None
+        _EXTRACTING.add(cid)
+    try:
+        data: bytes | None = None
+        doc = _resume_doc(conn, cid)
+        if doc:
+            full = _abs(doc)
+            try:
+                if os.path.isfile(full) and os.path.getsize(full) <= MAX_BYTES:
+                    data = extract(full, size=size)
+            except Exception:                            # noqa: BLE001
+                data = None
+
+        if not data:
+            conn.execute(
+                "UPDATE candidates SET avatar_path = ? WHERE id = ? AND avatar_path IS NULL",
+                (NONE_MARK, cid))
+            conn.commit()
+            row = conn.execute("SELECT avatar_path FROM candidates WHERE id = ?",
+                               (cid,)).fetchone()
+            return row["avatar_path"] if row else NONE_MARK
+
+        os.makedirs(avatars_dir, exist_ok=True)
+        # 自动抽取用独立文件名，避免和人工上传的 {cid}.jpg 互相覆盖。
+        fn = f"{cid}_auto.jpg"
+        target = os.path.join(avatars_dir, fn)
+        rel = f"data/avatars/{fn}"
+        # 临时文件带进程/线程号：即使异常并发也不会互相覆盖。
+        tmp = os.path.join(avatars_dir,
+                           f"{cid}.{os.getpid()}.{threading.get_ident()}.part")
         try:
-            if os.path.isfile(full) and os.path.getsize(full) <= MAX_BYTES:
-                data = extract(full, size=size)
-        except Exception:                                # noqa: BLE001
-            data = None
-
-    if not data:
-        conn.execute("UPDATE candidates SET avatar_path = ? WHERE id = ?", (NONE_MARK, cid))
-        conn.commit()
-        return NONE_MARK
-
-    os.makedirs(avatars_dir, exist_ok=True)
-    fn = f"{cid}.jpg"
-    tmp = os.path.join(avatars_dir, fn + ".part")
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-    os.replace(tmp, os.path.join(avatars_dir, fn))       # 原子替换：渲染读不到半张图
-    rel = f"data/avatars/{fn}"
-    conn.execute("UPDATE candidates SET avatar_path = ? WHERE id = ?", (rel, cid))
-    conn.commit()
-    return rel
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            # 先抢占 DB 的 NULL 槽位（人工上传/清空已改过就放弃），再落盘。
+            cur_db = conn.execute(
+                "UPDATE candidates SET avatar_path = ? WHERE id = ? AND avatar_path IS NULL",
+                (rel, cid))
+            conn.commit()
+            if cur_db.rowcount != 1:
+                row = conn.execute("SELECT avatar_path FROM candidates WHERE id = ?",
+                                   (cid,)).fetchone()
+                return row["avatar_path"] if row else None
+            try:
+                os.replace(tmp, target)                  # 原子替换：渲染读不到半张图
+            except Exception:
+                # 落盘失败把 DB 还回 NULL，避免指向不存在的文件。
+                conn.execute(
+                    "UPDATE candidates SET avatar_path = NULL "
+                    "WHERE id = ? AND avatar_path = ?", (cid, rel))
+                conn.commit()
+                raise
+            return rel
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+    finally:
+        with _EXTRACTING_LOCK:
+            _EXTRACTING.discard(cid)
 
 
 def clear(conn, cid: int) -> None:
@@ -344,7 +664,7 @@ _BACKFILL_THREAD: threading.Thread | None = None
 _BACKFILL_STOP = threading.Event()
 _BACKFILL: dict = {
     "running": False, "stopping": False, "total": 0, "done": 0,
-    "found": 0, "none": 0, "failed": 0, "skipped": 0,
+    "found": 0, "none": 0, "failed": 0, "skipped": 0, "retried_failed": 0,
     "started_at": None, "finished_at": None, "last_candidate_id": None,
 }
 
@@ -357,9 +677,13 @@ def _loop() -> None:
         try:
             conn = db_mod.connect(db_path)
             try:
-                ensure(conn, cid, avatars_dir)
+                value = ensure(conn, cid, avatars_dir)
             finally:
                 conn.close()
+            if value is None:
+                # 另一个人正在抽（或 DB 行不存在）：移出去重，下一次页面请求还能重排。
+                with _LOCK:
+                    _SEEN.discard(cid)
         except Exception as exc:                         # noqa: BLE001 - 后台失败不该拖垮服务
             # **不能静默**：这里一旦吞掉，症状是"照片文件在、数据库没写、卡片永远没头像"，
             # 极难自查（实测踩过：文件写出来了、avatar_path 还是 NULL）。
@@ -407,10 +731,14 @@ def stop_backfill() -> dict:
         return dict(_BACKFILL)
 
 
-def _backfill_loop(db_path: str, avatars_dir: str, ids: list[int]) -> None:
-    """串行补齐历史头像。保留 `"-"`，绝不覆盖已人工确认的结果。"""
+def _backfill_loop(db_path: str, avatars_dir: str, ids: list[int],
+                   retry_ids: set[int] | None = None,
+                   retry_failed: bool = False) -> None:
+    """串行补齐历史头像。默认保留 `"-"`，按版本重试失败记录时只重跑
+    未被人工「去掉证件照」的 `"-"`。绝不覆盖已有人工确认的结果。"""
     from . import db as db_mod
 
+    retry_set = set(retry_ids or ())
     try:
         for cid in ids:
             if _BACKFILL_STOP.is_set():
@@ -422,6 +750,25 @@ def _backfill_loop(db_path: str, avatars_dir: str, ids: list[int]) -> None:
                     row = conn.execute(
                         "SELECT avatar_path FROM candidates WHERE id = ?", (cid,)
                     ).fetchone()
+                    if (cid in retry_set and row is not None
+                            and row["avatar_path"] == NONE_MARK):
+                        # 旧算法留下的失败记录：用单条条件 SQL 重开（循环内再次检查
+                        # audit_log，期间人工点过「去掉证件照」的不会被覆盖）。
+                        cur = conn.execute(
+                            """UPDATE candidates SET avatar_path = NULL
+                                WHERE id = ? AND avatar_path = ?
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM audit_log a
+                                       WHERE a.entity = 'candidate'
+                                         AND a.entity_id = CAST(? AS TEXT)
+                                         AND a.action = 'avatar_clear')""",
+                            (cid, NONE_MARK, str(cid)))
+                        conn.commit()
+                        row = conn.execute(
+                            "SELECT avatar_path FROM candidates WHERE id = ?", (cid,)
+                        ).fetchone()
+                        if cur.rowcount != 1:
+                            row = row or {"avatar_path": NONE_MARK}
                     if row is None or row["avatar_path"] is not None:
                         with _BACKFILL_LOCK:
                             _BACKFILL["skipped"] += 1
@@ -436,7 +783,6 @@ def _backfill_loop(db_path: str, avatars_dir: str, ids: list[int]) -> None:
                 finally:
                     conn.close()
             except Exception as exc:                       # noqa: BLE001
-                import sys
                 print(f"[avatar-backfill] cid={cid}: {type(exc).__name__}: {exc}",
                       file=sys.stderr)
                 with _BACKFILL_LOCK:
@@ -445,16 +791,33 @@ def _backfill_loop(db_path: str, avatars_dir: str, ids: list[int]) -> None:
                 _BACKFILL["done"] += 1
                 _BACKFILL["last_candidate_id"] = cid
     finally:
+        stopped = _BACKFILL_STOP.is_set()
         from datetime import datetime
         with _BACKFILL_LOCK:
             _BACKFILL["running"] = False
             _BACKFILL["stopping"] = False
             _BACKFILL["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         _BACKFILL_STOP.clear()
+        # 只有完整跑完（不是被停止）的版本重试成功，才记下算法版本；
+        # 中断/失败下次启动还会继续重试旧失败记录。
+        if retry_failed and not stopped:
+            try:
+                conn = db_mod.connect(db_path)
+                try:
+                    db_mod.set_setting(conn, BACKFILL_VERSION_KEY, EXTRACT_VERSION)
+                finally:
+                    conn.close()
+            except Exception:                              # noqa: BLE001
+                pass
 
 
-def start_backfill(db_path: str, avatars_dir: str) -> dict:
-    """启动一次历史头像补扫；已在运行则返回当前进度。"""
+def start_backfill(db_path: str, avatars_dir: str, *,
+                   retry_failed: bool = False) -> dict:
+    """启动一次历史头像补扫；已在运行则返回当前进度。
+
+    `retry_failed=True` 时额外重试历史上自动抽取失败留下的 `"-"`，
+    但跳过人工点过「去掉证件照」的候选人（audit_log avatar_clear）。
+    """
     global _BACKFILL_THREAD
     from datetime import datetime
 
@@ -469,12 +832,28 @@ def start_backfill(db_path: str, avatars_dir: str) -> dict:
                 "SELECT id FROM candidates "
                 "WHERE merged_into IS NULL AND avatar_path IS NULL ORDER BY id"
             ).fetchall()
+            retry_ids: set[int] = set()
+            if retry_failed:
+                fail_rows = conn.execute(
+                    """SELECT c.id FROM candidates c
+                        WHERE c.merged_into IS NULL AND c.avatar_path = ?
+                          AND NOT EXISTS (
+                              SELECT 1 FROM audit_log a
+                               WHERE a.entity = 'candidate'
+                                 AND a.entity_id = CAST(c.id AS TEXT)
+                                 AND a.action = 'avatar_clear')
+                        ORDER BY c.id""", (NONE_MARK,)).fetchall()
+                retry_ids = {int(r["id"]) for r in fail_rows}
         finally:
             conn.close()
         ids = [int(r["id"]) for r in rows]
+        for rid in sorted(retry_ids):
+            if rid not in ids:
+                ids.append(rid)
         _BACKFILL.update({
             "running": bool(ids), "stopping": False, "total": len(ids),
             "done": 0, "found": 0, "none": 0, "failed": 0, "skipped": 0,
+            "retried_failed": len(retry_ids),
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "finished_at": None if ids else datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "last_candidate_id": None,
@@ -484,7 +863,7 @@ def start_backfill(db_path: str, avatars_dir: str) -> dict:
         _BACKFILL_STOP.clear()
         _BACKFILL_THREAD = threading.Thread(
             target=_backfill_loop,
-            args=(db_path, avatars_dir, ids),
+            args=(db_path, avatars_dir, ids, retry_ids, retry_failed),
             daemon=True,
             name="avatar-backfill",
         )

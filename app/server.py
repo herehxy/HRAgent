@@ -184,6 +184,8 @@ _REPAIR_DELAY = threading.Event()
 
 #: 技能清单重算的"库指纹"设置键。库内容没变就不重跑（见 `_repair_signature`）。
 SKILLS_REFRESH_KEY = "skills_refresh_signature"
+#: 证件照抽取算法版本：升级后首次启动会重试旧算法留下的失败记录（见 avatar.py）。
+AVATAR_BACKFILL_VER_KEY = "avatar_extract_version"
 
 
 def _repair_signature(conn) -> str | None:
@@ -3863,6 +3865,29 @@ def _startup_purge_task() -> None:
                 conn.close()
         except Exception as exc:                           # noqa: BLE001
             print(f"[skills] 技能清单刷新失败（不影响使用）：{exc}", file=sys.stderr)
+        # 历史证件照补全：新导入后往往只有被滚到视野里的卡片才懒抽，
+        # 很多存量档案一直是 NULL（页面没滚到就永远没照片）。
+        # 放到最后在后台串行补，不抢启动速度；算法升级后额外重试一次旧失败记录，
+        # 但跳过人工点过「去掉证件照」的人。
+        try:
+            retry_failed = False
+            conn = db.connect(DB_PATH)
+            try:
+                prev_ver = db.get_setting(conn, AVATAR_BACKFILL_VER_KEY, "")
+                retry_failed = str(prev_ver or "") != avatar_mod.EXTRACT_VERSION
+            finally:
+                conn.close()
+            # 版本号由补扫线程在完整跑完后才写入（见 avatar._backfill_loop），
+            # 若中途停止/退出/失败，下次启动仍会继续重试旧失败记录。
+            st = avatar_mod.start_backfill(DB_PATH, AVATAR_DIR,
+                                           retry_failed=retry_failed)
+            if st.get("total") and st.get("running"):
+                print(f"[avatar] 后台补扫历史证件照：{st['total']} 人"
+                      + (f"（其中重试旧失败 {st.get('retried_failed', 0)} 人）"
+                         if retry_failed else ""))
+        except Exception as exc:                           # noqa: BLE001
+            print(f"[avatar] 启动历史证件照补扫失败（不影响使用）：{exc}",
+                  file=sys.stderr)
 
     threading.Thread(target=_repair, name="startup-repair", daemon=True).start()
     threading.Thread(target=_loop, daemon=True, name="tp-purge").start()
@@ -5092,8 +5117,8 @@ def _run_ingest_task(tid: str, source: str, folder: str | None,
                 f"{ic.get('host') or '（未配置服务器）'} / {ic.get('folder','INBOX')}"
                 if cfg.get("mode") == "imap"
                 else f"演练邮件目录 {mb.resolve_dir(cfg.get('eml_dir',''))}")
-        # 导入后自动做**增量**建索引：只补"画像变了/还没索引"的人，不做全量重建
-        report["index"] = _auto_index()
+        # 导入后自动增量建索引：放到 finally 释放入库闸门之后执行，
+        # 不再占住后续导入/上传；build_index 内部有 _BUILD_LOCK 串行。
         _remember_ingest(report, operator)
         if report.get("error"):
             # 即使已经收到几封，连接中途断掉也不能显示"收取完成"——
@@ -5116,6 +5141,9 @@ def _run_ingest_task(tid: str, source: str, folder: str | None,
                                    message=f"导入任务出错：{type(exc).__name__}: {exc}")
     finally:
         _gate_release()
+    # 增量索引放到闸门释放后（进度已经显示完成）：不占住入库闸门，
+    # 也避免 embedding 服务慢时后续导入/上传被 409 挡住。
+    _auto_index()
 
 
 #: 自动收取的间隔单位 → 秒。最短 5 分钟，避免把邮箱服务器打爆。

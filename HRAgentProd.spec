@@ -19,6 +19,8 @@ datas = [
     # 登录页背景图（v3.1.3）：放在 app/ 下，server 的 /login-bg.jpg 从这里读。
     # 缺了也不致命（CSS 有兜底渐变），但界面上会少一张企业照片。
     (os.path.join(ROOT, "app", "login_bg.jpg"), os.path.join("app")),
+    # 证件照人脸定位兜底模型（YuNet，约 230KB）。缺失时 avatar.py 自动退化回启发式。
+    (os.path.join(ROOT, "app", "models"), os.path.join("app", "models")),
     (os.path.join(ROOT, ".runtime_local", "certifi", "cacert.pem"), "."),
 ]
 
