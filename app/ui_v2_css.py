@@ -7180,4 +7180,198 @@ button[onclick*="closeCompareAll"]:hover{
 .cockpit-main > .pinned-tabs button[onclick*="closeCompareAll"]:hover{
   background:#fee2e2!important;color:var(--bad)!important;border-color:#fca5a5!important;
 }
+
+/* 49. 布局优化：Tab 收进左栏、动作并入档案头部、三栏分层、紧凑分页 */
+/* 49.1 左栏顶部 Tab */
+.listwrap > .tabbar{
+  flex:none;min-height:38px!important;padding:0 4px!important;
+  background:var(--surface)!important;border-bottom:1px solid var(--line)!important;
+  overflow:visible!important;
+}
+.listwrap > .tabbar .tabs{
+  height:38px;width:100%;min-width:0;flex-wrap:nowrap;gap:0!important;align-items:stretch;
+  justify-content:space-between;
+}
+.listwrap > .tabbar .tabs button{
+  flex:0 0 auto;height:38px!important;padding:0 4px!important;border:0!important;
+  border-bottom:2px solid transparent!important;border-radius:0!important;
+  background:transparent!important;color:var(--ink-3)!important;
+  font-size:calc(11.5px * var(--ui-fs, 1))!important;font-weight:500!important;
+  white-space:nowrap;
+}
+.listwrap > .tabbar .tabs button:hover{color:var(--ink)!important;background:transparent!important}
+.listwrap > .tabbar .tabs button.on{
+  color:var(--accent)!important;border-bottom-color:var(--accent)!important;
+  background:transparent!important;font-weight:600!important;
+}
+
+/* 49.2 档案头部：动作收进卡片内，取消独立工具栏行 */
+.dhead.profile-head{
+  margin-top:8px!important;padding:14px 16px!important;border-radius:12px!important;
+}
+.dhead .namerow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.dhead .dhead-act{
+  margin-left:auto;display:flex;align-items:center;justify-content:flex-end;
+  gap:6px;flex-wrap:wrap;max-width:100%;
+}
+.dhead-act .dact{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0;width:auto}
+.dhead-act .hact-sep{width:1px;height:22px;background:var(--line);flex:none;margin:0 2px}
+.dhead .dhead-act .btn,
+.dhead .dhead-act .stagesel{
+  height:30px!important;min-height:30px!important;padding:0 10px!important;
+  border-radius:8px!important;font-size:calc(12px * var(--ui-fs, 1))!important;
+  font-weight:500!important;line-height:1!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;box-shadow:none!important;
+}
+.dhead .dhead-act .btn:hover,
+.dhead .dhead-act .stagesel:hover{
+  background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important;
+}
+.dhead .dhead-act #btnSaveAll:not(:disabled){
+  background:var(--accent)!important;border-color:var(--accent)!important;
+  color:#fff!important;font-weight:600!important;
+}
+.dhead .dhead-act #btnSaveAll:disabled{
+  background:var(--surface-2)!important;border-color:var(--line)!important;color:var(--ink-4)!important;
+}
+.dhead .dhead-act .btn.primary:not(#btnSaveAll){
+  background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;font-weight:600!important;
+}
+.dhead .dhead-act .btn.danger{color:var(--ink-3)!important}
+.dhead .dhead-act .btn.danger:hover{
+  background:var(--bad-soft)!important;color:var(--bad)!important;border-color:var(--bad-line)!important;
+}
+.dhead .dhead-act .stagesel{min-width:94px;max-width:132px}
+body.readonly #btnSaveAll,
+body.readonly .dhead-act .btn.danger,
+body.readonly .dhead-act .btn.primary{display:none!important}
+
+/* 49.4 详情间距收紧 */
+.profile-layout{margin-top:10px!important;gap:0 22px!important}
+.profile-layout > .hireprog{margin:8px 0 14px!important;padding:0 2px!important}
+.hireprog .hp-label{margin-top:6px!important}
+.cockpit-tab{height:40px!important}
+.sec{margin-top:20px!important}
+
+/* 49.5 顶部栏更紧凑、清空筛选按需出现 */
+#topBar{padding:8px 16px!important;min-height:52px!important}
+#poolActions{padding:6px 16px!important;min-height:48px!important}
+#topBar #btnClearFilters[hidden]{display:none!important}
+
+/* 49.6 左栏分页单行化 */
+#pager.pager{
+  padding:7px 10px!important;gap:4px 5px!important;flex-wrap:nowrap!important;
+  overflow:hidden;white-space:nowrap;background:var(--surface)!important;
+  border-top:1px solid var(--line-soft)!important;
+  font-size:calc(11.5px * var(--ui-fs, 1))!important;
+}
+#pager .pginfo{
+  flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  color:var(--ink-3)!important;font-size:calc(11.5px * var(--ui-fs, 1))!important;
+}
+#pager .btn{
+  flex:none;height:26px!important;padding:0 8px!important;border-radius:6px!important;
+  font-size:calc(11.5px * var(--ui-fs, 1))!important;
+}
+#pager .pgarr{width:26px!important;padding:0!important;font-size:15px!important;line-height:1!important}
+#pager .pgsel{flex:none}
+#pager .pgjump{
+  flex:none;width:34px!important;height:26px!important;padding:0!important;
+  text-align:center;font-size:calc(11.5px * var(--ui-fs, 1))!important;border-radius:6px!important;
+}
+#pager .pgwrap{
+  flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:2px;
+  color:var(--ink-3);font-size:calc(11.5px * var(--ui-fs, 1));white-space:nowrap;
+}
+#pager .pgwrap .sel{
+  height:26px!important;padding:0 4px!important;max-width:56px;
+  font-size:calc(11.5px * var(--ui-fs, 1))!important;border-radius:6px!important;
+}
+#pager .pgbreak,#pager .pgjumpwrap{display:none!important}
+
+/* 49.7 列表阶段标签降噪：普通阶段用文字，异常/结论仍用彩色标签 */
+.row .rowjob .stg{
+  background:transparent!important;border:0!important;padding:2px 0!important;
+  color:var(--ink-3)!important;font-weight:500!important;
+  font-size:calc(12px * var(--ui-fs, 1))!important;
+}
+.row.on .rowjob .stg{color:var(--ink-2)!important}
+
+/* 50. 右侧检查器：重新分析 / 面试提纲移到 AI 判断上方，改为双色操作按钮 */
+.cockpit-act-row{
+  display:grid;grid-template-columns:1fr 1fr;gap:8px;
+  margin:0 0 12px;padding-bottom:12px;border-bottom:1px solid var(--line-soft);
+}
+.cockpit-act-btn{
+  height:34px;border-radius:9px;display:inline-flex;align-items:center;
+  justify-content:center;gap:6px;border:1px solid transparent;cursor:pointer;
+  font:inherit;font-size:calc(12.5px * var(--ui-fs, 1));font-weight:600;line-height:1;
+  transition:background-color .14s var(--ease),border-color .14s var(--ease),color .14s var(--ease);
+}
+.cockpit-act-btn svg{width:14px;height:14px;flex:none}
+.cockpit-act-btn.act-reanalyze{
+  background:var(--accent-soft)!important;border-color:var(--accent-line)!important;
+  color:var(--accent-ink)!important;
+}
+.cockpit-act-btn.act-reanalyze:hover{
+  background:var(--accent-hi)!important;border-color:var(--accent)!important;
+  color:var(--accent-ink)!important;
+}
+.cockpit-act-btn.act-outline{
+  background:var(--ok-soft)!important;border-color:var(--ok-line)!important;
+  color:var(--ok)!important;
+}
+.cockpit-act-btn.act-outline:hover{
+  background:var(--ok-hi)!important;border-color:var(--ok)!important;color:var(--ok)!important;
+}
+.cockpit-act-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 51. 投递来源条：去掉整条绿色，只保留标题与「在线打开」按钮为蓝色 */
+.srcbar{
+  background:var(--surface-2)!important;border:1px solid var(--line)!important;
+  border-radius:10px!important;color:var(--ink-2)!important;
+}
+.srcbar > .srck{color:var(--accent-ink)!important;font-weight:600!important}
+.srcbar > .srck .subcount{
+  color:var(--ink-2)!important;background:var(--surface)!important;
+  border:1px solid var(--line-soft)!important;
+}
+.srcbar > .srck .subcount.dup{
+  color:var(--warn)!important;background:var(--warn-soft)!important;
+  border-color:var(--warn-line)!important;
+}
+.srcbar .srcsub{color:var(--accent-ink)!important;font-weight:600!important}
+.srcbar .srcmeta{color:var(--ink-3)!important}
+.srcbar .srcfile .srcwhen{color:var(--ink-3)!important}
+.srcbar .srcfile .srcnow{color:var(--ink-2)!important;font-weight:600!important}
+.srcbar .srcfile .srcdup{
+  color:var(--ink-3)!important;background:var(--surface)!important;
+  border:1px solid var(--line-soft)!important;
+}
+.srcbar .srcfile .fn{color:var(--ink-2)!important}
+.srcbar .srcfile{border-left-color:var(--line)!important}
+.srcbar > .srcfiles{border-left-color:var(--line)!important;border-top-color:var(--line)!important}
+.srcbar .btn{
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;font-weight:500!important;border-radius:7px!important;
+}
+.srcbar .btn:hover{
+  background:var(--surface-2)!important;border-color:var(--line-2)!important;
+  color:var(--ink)!important;
+}
+.srcbar .btn[onclick*=",1)"]{
+  background:var(--accent-soft)!important;border-color:var(--accent-line)!important;
+  color:var(--accent-ink)!important;font-weight:600!important;
+}
+.srcbar .btn[onclick*=",1)"]:hover{
+  background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;
+}
+
+/* 52. 面试提纲弹窗：内容区独立滚动，关闭按钮固定在底部 */
+.outline-dlg{
+  max-height:62vh;overflow-y:auto;padding-right:4px;
+  white-space:normal;text-align:left;
+}
+.outline-dlg .ivqwrap{margin-top:0}
 """

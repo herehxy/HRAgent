@@ -129,10 +129,10 @@ _PAGE = r"""<!DOCTYPE html>
     <!-- 学历/四六级用勾选式下拉，外观与旁边的单选框一致 -->
     <div class="msel" id="msEdu">
       <input type="hidden" id="fEdu">
-      <button type="button" class="sel msbtn" onclick="msToggle('msEdu')">学历：不限 ▾</button>
+      <button type="button" class="sel msbtn" onclick="msToggle('msEdu')">学历 ▾</button>
       <div class="msPanel"></div>
     </div>
-    <select id="fStage" class="sel"><option value="">阶段：不限</option></select>
+    <select id="fStage" class="sel"><option value="">阶段</option></select>
     <div class="more">
       <button class="btn" id="btnMore" onclick="toggleMore()">更多筛选 ▾</button>
       <div class="morePanel" id="morePanel">
@@ -227,7 +227,6 @@ _PAGE = r"""<!DOCTYPE html>
     <div class="morePanel top2MorePanel" id="top2MorePanel"></div>
   </div>
 </div>
-<div class="tabbar"><div class="tabs" id="tabs"></div></div>
 
 <div id="mailView"></div>
 <div id="orgView"></div>
@@ -244,6 +243,7 @@ _PAGE = r"""<!DOCTYPE html>
 <div class="listmask" id="listMask" onclick="toggleListDrawer()"></div>
 <div class="wrap" id="wrapBox">
   <div class="listwrap">
+  <div class="tabbar"><div class="tabs" id="tabs"></div></div>
   <div class="list" id="list"></div>
   <div class="pager" id="pager"></div>
 </div>

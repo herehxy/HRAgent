@@ -360,7 +360,7 @@ function msSync(id){
           var hit = m.pairs.filter(function(p){ return p[0] === v; })[0];
           return hit ? hit[1] : v;
         }).join('、') + ' ▾')
-      : (m.label + '：不限 ▾');
+      : (m.label + ' ▾');
     btn.classList.toggle('active', !!m.sel.length);
   }
   var h = wrap.querySelector('input[type=hidden]');
@@ -676,6 +676,23 @@ document.addEventListener('keydown', function(ev){
   var maint = document.getElementById('poolMaintPanel');
   if(maint) maint.classList.remove('on');
 });
+function syncFilterUi(){
+  var active = false;
+  ['kw','fStage','fGender','fUniv','fBachelor','fOutcome','fOverseas',
+   'fJob','fUnit','fDateFrom','fDateTo'].forEach(function(id){
+    var el = document.getElementById(id);
+    if(el && String(el.value || '').trim()) active = true;
+  });
+  ['msEdu','msCet'].forEach(function(id){
+    var m = MSEL[id];
+    if(m && m.sel && m.sel.length) active = true;
+  });
+  if(TAB && TAB !== 'ALL') active = true;
+  var btn = document.getElementById('btnClearFilters');
+  if(btn) btn.hidden = !active;
+  var top = document.getElementById('topBar');
+  if(top) top.classList.toggle('filters-active', active);
+}
 function clearFilters(){
   ['kw','fEdu','fStage','fTier','fGender','fUniv','fBachelor','fCet','fOutcome',
    'fOverseas','fJob','fUnit'].forEach(function(id){
@@ -983,27 +1000,31 @@ function renderPager(){
   var box = document.getElementById('pager');
   if(!box) return;
   var total = PAGE.total || 0, pages = PAGE.total_pages || 1, cur = PAGE.page || 1;
-  /* 分页条**始终显示**：只有一页时也要能改"每页多少"（否则 25 人正好一页、
-     下面只有一行分页文字，连每页选择器都没有，想翻页的人没处下手）。
-     翻页按钮在边界时置灰。 */
+  var multi = pages > 1;
+  /* 单行紧凑分页：单页时隐藏翻页箭头与跳页框，只保留人数 / 全选 / 每页数量。 */
   box.innerHTML =
-    '<button class="btn sm" onclick="gotoPage(' + (cur - 1) + ')"' + (cur <= 1 ? ' disabled' : '') + '>上一页</button>' +
-    '<span class="num">第 ' + cur + ' / ' + pages + ' 页　共 ' + total + ' 人</span>' +
-    '<button class="btn sm" onclick="gotoPage(' + (cur + 1) + ')"' + (cur >= pages ? ' disabled' : '') + '>下一页</button>' +
+    (multi
+      ? '<button class="btn sm pgarr" onclick="gotoPage(' + (cur - 1) + ')"' +
+        (cur <= 1 ? ' disabled' : '') + ' title="上一页" aria-label="上一页">‹</button>'
+      : '') +
+    '<span class="num pginfo" title="共 ' + total + ' 人">' +
+      (multi ? (cur + '/' + pages + ' · 共 ' + total + ' 人') : ('共 ' + total + ' 人')) + '</span>' +
+    (multi
+      ? '<button class="btn sm pgarr" onclick="gotoPage(' + (cur + 1) + ')"' +
+        (cur >= pages ? ' disabled' : '') + ' title="下一页" aria-label="下一页">›</button>'
+      : '') +
     '<button class="btn sm pgsel" id="pgSelAll" onclick="togglePageSelect()" ' +
       'title="勾选当前页的全部候选人">' +
       (pageAllSelected() ? '取消全选' : '全选本页') + '</button>' +
-    '<span class="pgbreak"></span>' +
-    '<span class="pgjumpwrap"><span class="hint">跳至</span>' +
-    '<input class="pgjump" id="pgJump" value="' + cur + '" ' +
-      'onkeydown="if(event.key===\'Enter\'){gotoPage(parseInt(document.getElementById(\'pgJump\').value)||1);}" ' +
-      'style="width:52px;height:26px;text-align:center">' +
-    '<span class="hint">页</span></span>' +
+    (multi
+      ? '<input class="pgjump" id="pgJump" value="' + cur + '" title="输入页码按回车跳转" ' +
+        'aria-label="跳转页码" onkeydown="if(event.key===\'Enter\'){gotoPage(parseInt(document.getElementById(\'pgJump\').value)||1);}">'
+      : '') +
     '<span class="pgwrap">每页' +
       '<select class="sel" style="height:26px" onchange="setPageSize(this.value)">' +
         [50, 100, 200].map(function(n){
           return '<option value="' + n + '"' + (String(PAGE.page_size) === String(n) ? ' selected' : '') + '>' + n + '</option>';
-        }).join('') + '</select>人</span>';
+        }).join('') + '</select></span>';
 }
 function gotoPage(p){
   if(p < 1 || (PAGE.total_pages && p > PAGE.total_pages)) return;
@@ -2518,13 +2539,10 @@ function fullDetail(d){
     cloudAttHtml +
   '</div>';
 
-  /* 档案操作条独立于个人信息：横跨右侧详情栏，滚动时固定在右上角。
-     2026-10-30 业务方要求重排：
-       · 「复制信息 / 推进初筛通过 / 标记已复核」**从这条常驻条上撤下来**，
-         挪到姓名那一行的最右边 —— 这三件事都是"看完这个人顺手做一下"，
-         挂在顶部常驻条上反而离人最远；
-       · 新增绿色「写邮件」，点一下直接跳到写邮件页并带好这个人。 */
-  var actionBar = '<div class="detail-toolbar"><div class="dact">' +
+  /* 档案头部卡内的动作组：把原先独立一行的流程动作（保存/阶段/归档）
+     并入姓名行右侧，不再单独占用一条横向工具栏。
+     分组：身份快捷动作（复制/复核/写邮件） + 流程动作（保存/阶段/归档）。 */
+  var flowAct = '<div class="dact dact-flow">' +
     '<button class="btn primary quiet" id="btnSaveAll" onclick="saveAll(' + d.id + ',' + (d.application_id || 0) + ')" disabled>保存更正</button>' +
     '<button class="btn ghost ai-fallback" onclick="reanalyze(' + d.id + ')">重新分析</button>' +
     (d.application_id
@@ -2538,12 +2556,13 @@ function fullDetail(d){
             esc(k) + '</option>';
         }).join('') + '</select>' : '') +
     '<button class="btn danger" onclick="archiveOne(' + d.id + ')" title="归档这个候选人（可在归档页恢复）">归档</button>' +
-  '</div></div>';
+  '</div>';
 
-  /* 姓名行右侧的动作组（复制信息 / 推进初筛 / 复核 / 写邮件）。
-     写邮件排最后且是绿色 —— 它是这条链路上"下一步要做的事"，
-     前三项是"顺手记一下"，视觉上不该和它抢。 */
+  /* 姓名行右侧的动作组（复制信息 / 推进初筛 / 复核 / 写邮件 + 流程动作）。
+     写邮件仍保持绿色，是这条链路上"下一步要做的事"；
+     流程动作放在分隔线后，视觉上仍是第二组。 */
   var headAct = '<div class="dhead-act">' +
+    '<div class="dact dact-quick">' +
     '<button class="btn ghost" onclick="copyBasicInfo()" ' +
       'title="复制姓名 / 性别 / 电话 / 邮箱为纯文本">复制信息</button>' +
     (d.application_id && stage === (STAGE_CFG.default_stage || '新投递')
@@ -2555,6 +2574,8 @@ function fullDetail(d){
         + (isReviewed ? '✓ 已复核' : '标记已复核') + '</button>' : '') +
     '<button class="btn btn-green" onclick="mailFor(' + d.id + ')" ' +
       'title="跳到写邮件页，自动带出这个人的收件人、姓名与档案里填过的面试信息">✉ 写邮件</button>' +
+    '</div>' +
+    '<span class="hact-sep" aria-hidden="true"></span>' + flowAct +
   '</div>';
 
   /* 面试时间的固定候选：按候选人学历生成 30/50 分钟时段，再合并系统字典。
@@ -2567,9 +2588,8 @@ function fullDetail(d){
   }
   var _slotOpts = interviewSlotOptions(d.edu_level);
 
-  /* 操作条与个人信息完全分离：先铺右上操作条，再从下一行开始个人档案。 */
-  return actionBar +
-    '<div class="dhead profile-head">' +
+  /* 档案头部卡：所有身份与流程动作都收进姓名行右侧，不再有独立工具栏行。 */
+  return '<div class="dhead profile-head">' +
     '<div class="av-lg">' + esc((d.name || '?').slice(0, 1)) + av + '</div>' +
     '<div class="dmain">' +
     /* 姓名行 = 姓名 + 右侧动作组（2026-10-30）：复制信息贴在姓名最右边，
@@ -2961,6 +2981,19 @@ function _cockpitSideHtml(d){
     '<div class="sim-tray" id="simTray" hidden></div>' +
     '</div>';
   var ai = '<div class="cockpit-ai-block">' +
+    '<div class="cockpit-act-row">' +
+      '<button type="button" class="cockpit-act-btn act-reanalyze" onclick="reanalyze(' + Number(d.id) + ')">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>' +
+        '<span>重新分析</span></button>' +
+      '<button type="button" class="cockpit-act-btn act-outline" onclick="getOutline(' + Number(d.id) + ')">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>' +
+          '<path d="M14 3v5h5M9 13h6M9 17h4"/></svg>' +
+        '<span>面试提纲</span></button>' +
+    '</div>' +
     '<div class="cockpit-side-h"><h2>AI 判断</h2>' +
       (tier ? '<span class="chipl">' + esc(tier) + ' 档</span>' : '') + '</div>' +
     '<div class="cockpit-next"><span>下一步</span><b>' +
@@ -2977,10 +3010,7 @@ function _cockpitSideHtml(d){
     ai += '<button type="button" class="cockpit-expand" id="cockpitAiMore" ' +
       'onclick="toggleCockpitAi(this)">展开完整分析</button>';
   }
-  ai += '<div class="cockpit-ai-actions">' +
-    '<button class="btn sm" onclick="reanalyze(' + Number(d.id) + ')">重新分析</button>' +
-    '<button class="btn sm" onclick="getOutline(' + Number(d.id) + ')">面试提纲</button>' +
-    '</div></div>';
+  ai += '</div>';
   return '<div class="cockpit-side-in">' + ask + sim + ai + '</div>';
 }
 function toggleCockpitAi(btn){
@@ -3594,7 +3624,7 @@ async function setStage(aid, stage){
     {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({stage: stage})});
   if(r.__err){ toast(r.__err); return; }
   await refreshDetailKeepCockpit();
-  pulse(document.querySelector('.dact .btn'));
+  pulse(document.getElementById('btnSaveAll') || document.querySelector('.dhead-act .btn'));
   toast(r.note || ('已推进到「' + stage + '」'));
 }
 /* ---------- 导入 / 导出 / 批量（原版这些入口在筛选区上方，v2 收到第二行） ---------- */
@@ -5545,6 +5575,7 @@ function refreshAfterIngest(){
 }
 async function load(opts){
   var seq = ++LOAD_SEQ;
+  syncFilterUi();
   setListBusy(true);
   var j = await api('/api/candidates' + query());
   /* 快速连续改筛选时，先发的请求可能后返回；只让最后一次渲染，避免
@@ -13773,11 +13804,16 @@ function renderOutline(box, r){
   return true;
 }
 async function getOutline(cid){
-  var box = document.getElementById('mOutline');
-  if(!box) return;
-  box.innerHTML = '<span class="hint">正在生成面试提纲…</span>';
+  /* 面试提纲改在居中弹窗展示：原实现只写进详情页最底部的 #mOutline，
+     右侧检查器点击后看不见任何反馈，像“没反应”。 */
+  openProgDlg('面试提纲',
+    '<div class="outline-dlg" id="outlineDlg">' +
+      '<span class="hint">正在生成面试提纲…</span></div>' +
+    '<div class="dbar"><button class="btn primary" onclick="closeProgDlg()">关闭</button></div>');
   var r = await api('/api/candidates/' + cid + '/interview', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify({focus: ''})});
+  var box = document.getElementById('outlineDlg');
+  if(!box) return;                         /* 用户已关闭弹窗 */
   if(r.__err){ box.innerHTML = '<span class="hint">' + esc(r.__err) + '</span>'; return; }
   /* 未归岗等业务错误：说清下一步，别把 {"error": ...} 当正文铺出来 */
   if(r.error){
