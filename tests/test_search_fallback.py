@@ -102,6 +102,43 @@ class SemanticFallbackTest(unittest.TestCase):
                                 cfg={"model": FAKE_MODEL})
         self.assertEqual(out["results"][0]["candidate_id"], c2)
 
+    def test_skills_and_ai_conclusion_rank_higher(self):
+        '''同校同专业同向量时，技能重合 + AI 业务方向/结论一致的人应排前。'''
+        c1 = db.insert_candidate(self.conn, {
+            "identity_key": "ai-a", "name": "甲", "edu_level": "硕士",
+            "school": "西安电子科技大学", "major": "材料科学与工程"})
+        c2 = db.insert_candidate(self.conn, {
+            "identity_key": "ai-b", "name": "乙", "edu_level": "硕士",
+            "school": "西安电子科技大学", "major": "材料科学与工程"})
+        c3 = db.insert_candidate(self.conn, {
+            "identity_key": "ai-c", "name": "丙", "edu_level": "硕士",
+            "school": "西安电子科技大学", "major": "材料科学与工程"})
+        vec = [1.0, 0.0, 0.0, 0.0]
+        for cid in (c1, c2, c3):
+            db.save_embedding(self.conn, "candidate", cid, search._HASH_MODEL,
+                              vec, f"h-{cid}")
+        sk1 = db.upsert_skill(self.conn, "金相分析")
+        sk2 = db.upsert_skill(self.conn, "X射线衍射")
+        for cid in (c1, c2):
+            db.link_skill(self.conn, cid, sk1, evidence="金相分析")
+            db.link_skill(self.conn, cid, sk2, evidence="X射线衍射")
+        for cid, summary, bd in (
+            (c1, "材料工艺匹配，金相分析能力强", "金属材料工艺"),
+            (c2, "材料工艺匹配，金相分析能力强", "金属材料工艺"),
+            (c3, "偏软件测试方向，经历不相关", "软件测试"),
+        ):
+            aid = db.insert_application(self.conn, {"candidate_id": cid,
+                                                    "channel": "测试"})
+            db.upsert_insight(self.conn, cid, aid, summary=summary,
+                              reasons=[summary], risks=[], business_direction=bd)
+        out = search.similar_to(self.conn, c1, top_k=3,
+                                cfg={"model": FAKE_MODEL})
+        self.assertEqual(out["results"][0]["candidate_id"], c2)
+        row = out["results"][0]
+        self.assertTrue(any("技能重合" in t for t in row["match_reasons"]))
+        self.assertTrue(any("业务方向" in t for t in row["match_reasons"]))
+        self.assertTrue(any("AI 结论" in t for t in row["match_reasons"]))
+
     def test_similar_uses_hash_for_candidate_missing_model_vector(self):
         _seed(self.conn, with_hash=True)
         cid = db.insert_candidate(self.conn, {

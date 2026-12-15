@@ -7122,10 +7122,10 @@ button[onclick*="closeCompareAll"]:hover{
   padding:14px 14px 28px!important;
 }
 .cockpit-askai{
-  background:var(--surface)!important;border:1px solid var(--line)!important;
-  color:var(--ink-2)!important;font-weight:500!important;box-shadow:none!important;
+  background:var(--accent-soft)!important;border:1px solid var(--accent-line)!important;
+  color:var(--accent-ink)!important;font-weight:600!important;box-shadow:none!important;
 }
-.cockpit-askai:hover{background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important}
+.cockpit-askai:hover{background:var(--accent-hi)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important}
 .cockpit-ai,.cockpit-similar{
   background:var(--surface)!important;border:1px solid var(--line)!important;
   border-radius:10px!important;box-shadow:none!important;padding:12px 14px!important;

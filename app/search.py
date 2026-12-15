@@ -383,79 +383,373 @@ def semantic(conn, query: str, top_k: int = 10, cfg: dict | None = None) -> dict
     return {"model": model, "results": results, "error": err}
 
 
+def _sim_norm_text(value) -> str:
+    """文本归一：去空白与常见分隔符，小写。用于学校/方向/结论比对。"""
+    s = str(value or "").lower()
+    return "".join(ch for ch in s if ch.isalnum())
+
+
+def _sim_bigrams(text: str) -> set[str]:
+    compact = _sim_norm_text(text)
+    if not compact:
+        return set()
+    if len(compact) < 2:
+        return {compact}
+    return {compact[i:i + 2] for i in range(len(compact) - 1)}
+
+
+def _sim_text_similarity(a: str, b: str) -> float:
+    """字符二元组 Dice 相似度（0~1），中文不依赖分词，可本地复现。"""
+    ga, gb = _sim_bigrams(a), _sim_bigrams(b)
+    if not ga or not gb:
+        return 0.0
+    inter = len(ga & gb)
+    if not inter:
+        return 0.0
+    return round(2.0 * inter / (len(ga) + len(gb)), 4)
+
+
+def _sim_insight_doc(ins: dict | None) -> str:
+    """把 AI 结论（摘要 + 理由 + 风险）拼成用于相似度比较的文本。"""
+    if not ins:
+        return ""
+    parts: list[str] = []
+    if ins.get("summary"):
+        parts.append(str(ins["summary"]))
+    for key in ("reasons", "risks"):
+        val = ins.get(key) or []
+        if isinstance(val, str):
+            parts.append(val)
+        elif isinstance(val, list):
+            parts.extend(str(x) for x in val if x)
+    return " ".join(parts)
+
+
+from functools import lru_cache as _lru_cache
+
+
+@_lru_cache(maxsize=4096)
+def _sim_major_info(value) -> tuple[str, str, str]:
+    """专业 → (归一条目名, 学科门类, 归一 key)。目录缺失时退回原文。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return "", "", ""
+    try:
+        from .pipeline import majors as majors_mod
+        hit = majors_mod.resolve(raw)
+    except Exception:  # noqa: BLE001 — 学科目录缺失只降级，不影响相似候选人
+        hit = None
+    if hit:
+        return (hit.get("canonical") or raw, hit.get("category") or "",
+                _sim_norm_text(hit.get("canonical") or raw))
+    return raw, "", _sim_norm_text(raw)
+
+
+@_lru_cache(maxsize=4096)
+def _sim_school_key(value) -> tuple[str, str]:
+    try:
+        from . import univ as univ_mod
+        cleaned = univ_mod.clean_school_name(value)
+        return univ_mod._norm(cleaned), univ_mod._norm(univ_mod._base(cleaned))
+    except Exception:  # noqa: BLE001
+        s = _sim_norm_text(value)
+        return s, s
+
+
+def _sim_skills_map(conn, ids: list[int]) -> dict[int, set[str]]:
+    """一次查出候选人的技能集合（轻量列表不装配技能，这里单独补上）。"""
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    try:
+        rows = conn.execute(
+            f"""SELECT cs.candidate_id, s.canonical_name
+                  FROM candidate_skills cs JOIN skills s ON s.id = cs.skill_id
+                 WHERE cs.candidate_id IN ({marks})""", ids).fetchall()
+    except Exception:  # noqa: BLE001 — 旧库/精简库没有技能表时退化为无技能
+        return {}
+    out: dict[int, set[str]] = {}
+    for r in rows:
+        name = str(r["canonical_name"] or "").strip()
+        if name:
+            out.setdefault(int(r["candidate_id"]), set()).add(name)
+    return out
+
+
 def similar_to(conn, cid: int, top_k: int = 5, cfg: dict | None = None) -> dict:
+    """相似候选人：**多维度综合判断**，不只看向量。
+
+    权重（各维度按是否可比自动归一）：
+      向量 26% · 专业方向 12% · 技能重合 13% · 院校/学历 16%
+      AI 结论文本 12% · AI 业务方向 10% · AI 档位 5% · 同岗位/年限 8%
+
+    其中「AI 结论」来自 candidate_insights 的 summary / reasons / risks 与
+    business_direction，以及投递上的档位；没有再叠加人工兜底猜测。
+    任何单一维度（如向量服务降级成哈希向量）都不能把结果带偏。
+    """
     cfg = cfg or load_cfg()
     vectors, model = _load_vectors(conn, prefer=cfg.get("model", ""))
-    if cid not in vectors:
+    note = ""
+    base_vec = None
+    if cid in vectors:
+        base_vec = vectors[cid]
+    else:
         # 真模型索引只覆盖部分人（新增/变更的人还没重跑），但哈希索引通常全量。
         # 对没进真模型索引的人退回哈希索引，别让「相似候选人」整块空着。
         hvecs, hmodel = _load_vectors(conn, prefer=_HASH_MODEL)
         if cid in hvecs:
-            vectors, model = hvecs, hmodel
+            vectors, model, base_vec = hvecs, hmodel, hvecs[cid]
         else:
-            return {"model": model, "results": [], "note": f"#{cid} 尚未建立索引"}
-    base = vectors[cid]
-    scored = [(oid, _cosine(base, v)) for oid, v in vectors.items() if oid != cid]
-    scored.sort(key=lambda t: -t[1])
-    # v6.6.13：相似候选人不仅看向量，还把「学历相当 / 学校层次相当 /
-    # 专业方向相近」纳入重排；先取一个较大的候选池再排序，避免只按向量
-    # 取前 5 后把同层次的人挤掉。
-    _pool = scored[:max(20, int(top_k) * 4)]
-    _ids = [cid] + [oid for oid, _ in _pool]
-    items = {c["id"]: c for c in db.list_candidates(conn, ids=_ids, light=True)}
-    base_c = items.get(cid) or {}
-    _base_skills = set(base_c.get("skills") or [])
-    _base_school = str(base_c.get("school") or "").replace(" ", "").replace("　", "")
-    _base_major = str(base_c.get("major_canonical") or "").strip()
+            # 连哈希向量都没有时仍按履历 + AI 结论综合匹配，不能直接空白。
+            note = f"#{cid} 尚未建立向量索引，本次按履历与 AI 结论综合匹配"
 
-    def _rank(oid: int, cosine: float) -> float:
+    # 轻量列表拿结构化字段；技能单独一次查询补齐，避免全库装配详情拖慢接口。
+    all_items = db.list_candidates(conn, archived=None, light=True)
+    items = {int(c["id"]): c for c in all_items}
+    base_c = items.get(cid) or db.get_candidate(conn, cid) or {}
+    if not base_c:
+        return {"model": model if base_vec is not None else None,
+                "results": [], "note": f"#{cid} 不存在"}
+
+    active_ids = [int(c["id"]) for c in all_items
+                  if not c.get("archived_at") and int(c["id"]) != int(cid)]
+    skills_map = _sim_skills_map(conn, active_ids + [int(cid)])
+    insights = db.insights_for(conn, active_ids + [int(cid)])
+
+    base_skills = skills_map.get(int(cid), set())
+    base_school, base_school_base = _sim_school_key(base_c.get("school"))
+    base_first_school, base_first_school_base = _sim_school_key(
+        base_c.get("first_degree_school"))
+    base_major = base_c.get("major_canonical") or base_c.get("major")
+    base_major_name, base_major_cat, base_major_key = _sim_major_info(base_major)
+    base_ins = insights.get(int(cid)) or {}
+    base_doc = _sim_insight_doc(base_ins)
+    base_bd = str(base_ins.get("business_direction") or "").strip()
+    base_bd_key = _sim_norm_text(base_bd)
+    base_tier = str(base_c.get("tier_effective")
+                    or base_c.get("tier_final")
+                    or base_c.get("tier_suggested") or "").strip()
+    base_job = base_c.get("job_id")
+    base_years = base_c.get("years_exp")
+    base_edu = str(base_c.get("edu_level") or "").strip()
+    base_edu_rank = db.EDU_RANK.get(base_edu)
+
+    def _rank(oid: int) -> tuple[float, list[str], dict]:
         c = items.get(oid) or {}
-        bonus = 0.0
-        if c.get("edu_level") and c.get("edu_level") == base_c.get("edu_level"):
-            bonus += 0.03
-        # 业务口径（2026-11-30）：**同校、同方向的人明显更相似**，
-        # 因此同校权重最高；同院校层次只作为补充（不能压过同校）。
-        _school = str(c.get("school") or "").replace(" ", "").replace("　", "")
-        _same_school = bool(_base_school and _school and _school == _base_school)
-        if _same_school:
-            bonus += 0.08
-        _ut = c.get("uni_tier")
-        if (_ut and _ut == base_c.get("uni_tier")
-                and _ut not in ("未识别", "")):
-            bonus += 0.03
-        _major = str(c.get("major_canonical") or "").strip()
-        _same_major = bool(_base_major and _major and _major == _base_major)
-        if _same_major:
-            bonus += 0.06
-        if _same_school and _same_major:
-            bonus += 0.04
-        _common = _base_skills & set(c.get("skills") or [])
-        if _common:
-            bonus += min(0.06, 0.012 * len(_common))
-        return cosine + bonus
+        parts: list[tuple[float, float]] = []   # (权重, 0~1 值)
+        tags: list[str] = []
+        detail: dict[str, float] = {}
 
-    ranked = sorted(((_rank(oid, s), oid, s) for oid, s in _pool), key=lambda x: -x[0])
-    _top = [(oid, rank) for rank, oid, _raw in ranked[:max(1, int(top_k))]]
+        # 1) 语义向量
+        cosine = None
+        if base_vec is not None and oid in vectors:
+            cosine = _cosine(base_vec, vectors[oid])
+            vec_val = max(0.0, min(1.0, float(cosine)))
+            parts.append((0.26, vec_val))
+            detail["vector"] = round(vec_val, 4)
+
+        # 2) 学历层次
+        edu = str(c.get("edu_level") or "").strip()
+        edu_rank = db.EDU_RANK.get(edu)
+        same_edu = bool(base_edu and edu and base_edu == edu)
+        if base_edu_rank and edu_rank:
+            diff = abs(base_edu_rank - edu_rank)
+            edu_val = 1.0 if diff == 0 else (0.65 if diff == 1 else 0.25)
+            parts.append((0.06, edu_val))
+            detail["education"] = round(edu_val, 4)
+            if same_edu:
+                tags.append("学历相当")
+
+        # 3) 院校：同校 > 同本科院校 > 同层次 > 同实力档
+        school, school_base = _sim_school_key(c.get("school"))
+        if base_school and school:
+            same_school = bool(school == base_school or school_base == base_school_base)
+            if same_school:
+                school_val = 1.0
+            else:
+                c_first, c_first_base = _sim_school_key(c.get("first_degree_school"))
+                same_first = bool(
+                    base_first_school and c_first
+                    and (base_first_school == c_first
+                         or base_first_school_base == c_first_base))
+                bt = base_c.get("uni_tier")
+                ct = c.get("uni_tier")
+                same_uni_tier = bool(bt and ct and bt == ct
+                                     and bt not in ("未识别", ""))
+                if same_first:
+                    school_val = 0.8
+                    tags.append("同本科院校")
+                elif same_uni_tier:
+                    school_val = 0.6
+                    tags.append("院校层次相当")
+                else:
+                    try:
+                        from . import univ as univ_mod
+                        bb = univ_mod.school_band(base_c.get("school") or "")
+                        cb = univ_mod.school_band(c.get("school") or "")
+                    except Exception:  # noqa: BLE001
+                        bb = cb = None
+                    if bb and cb and bb[0] == cb[0]:
+                        school_val = 0.5
+                        tags.append("院校档次相近")
+                    elif bb and cb and abs(bb[1] - cb[1]) <= 30:
+                        school_val = 0.4
+                        tags.append("院校层次相近")
+                    else:
+                        school_val = 0.0
+            parts.append((0.10, school_val))
+            detail["school"] = round(school_val, 4)
+            if same_school:
+                tags.append("同校")
+
+        # 4) 专业 / 方向
+        c_major = c.get("major_canonical") or c.get("major")
+        c_major_name, c_major_cat, c_major_key = _sim_major_info(c_major)
+        same_major = bool(base_major_key and c_major_key
+                          and base_major_key == c_major_key)
+        if base_major_key and c_major_key:
+            if same_major:
+                major_val = 1.0
+                tags.append("同专业")
+            else:
+                try:
+                    from .pipeline import majors as majors_mod
+                    major_val = float(majors_mod.major_similarity(
+                        base_major_name, c_major_name))
+                except Exception:  # noqa: BLE001
+                    major_val = _sim_text_similarity(base_major_name, c_major_name)
+                if base_major_cat and c_major_cat and base_major_cat == c_major_cat:
+                    major_val = min(1.0, major_val + 0.15)
+                if major_val >= 0.55:
+                    tags.append("方向相近")
+            parts.append((0.12, max(0.0, min(1.0, major_val))))
+            detail["major"] = round(max(0.0, min(1.0, major_val)), 4)
+
+        # 5) 技能重合（Dice 系数，避免技能多的人被一味拉低）
+        c_skills = skills_map.get(oid, set())
+        if base_skills:
+            common = base_skills & c_skills
+            skill_val = (2.0 * len(common) / (len(base_skills) + len(c_skills))
+                         if c_skills else 0.0)
+            parts.append((0.13, min(1.0, skill_val)))
+            detail["skills"] = round(skill_val, 4)
+            if common:
+                tags.append("技能重合 %d 项" % len(common))
+
+        # 6) AI 业务方向（模型从简历提炼）
+        c_ins = insights.get(oid) or {}
+        c_bd = str(c_ins.get("business_direction") or "").strip()
+        if base_bd_key:
+            if _sim_norm_text(c_bd) == base_bd_key:
+                bd_val = 1.0
+                tags.append("业务方向相同")
+            elif c_bd:
+                try:
+                    from .pipeline import majors as majors_mod
+                    bd_val = float(majors_mod.similarity(base_bd, c_bd))
+                except Exception:  # noqa: BLE001
+                    bd_val = _sim_text_similarity(base_bd, c_bd)
+                if bd_val >= 0.55:
+                    tags.append("业务方向相近")
+            else:
+                bd_val = 0.0
+            parts.append((0.10, max(0.0, min(1.0, bd_val))))
+            detail["business_direction"] = round(max(0.0, min(1.0, bd_val)), 4)
+
+        # 7) AI 结论文本（摘要 + 理由 + 风险）
+        if base_doc:
+            c_doc = _sim_insight_doc(c_ins)
+            text_val = _sim_text_similarity(base_doc, c_doc) if c_doc else 0.0
+            parts.append((0.12, text_val))
+            detail["ai_conclusion"] = round(text_val, 4)
+            if text_val >= 0.22:
+                tags.append("AI 结论相近")
+
+        # 8) AI 档位
+        c_tier = str(c.get("tier_effective") or c.get("tier_final")
+                     or c.get("tier_suggested") or "").strip()
+        if base_tier and c_tier:
+            if base_tier == c_tier:
+                tier_val = 1.0
+                tags.append("同档位")
+            else:
+                tier_val = 0.35 if (base_tier in ("A", "B", "C")
+                                    and c_tier in ("A", "B", "C")) else 0.0
+            parts.append((0.05, tier_val))
+            detail["tier"] = round(tier_val, 4)
+
+        # 9) 同岗位 / 工作年限接近
+        if base_job:
+            job_same = c.get("job_id") == base_job
+            parts.append((0.04, 1.0 if job_same else 0.0))
+            if job_same:
+                tags.append("同岗位")
+        if isinstance(base_years, int) and isinstance(c.get("years_exp"), int):
+            exp_val = 1.0 / (1.0 + abs(base_years - c["years_exp"]) / 3.0)
+            parts.append((0.04, exp_val))
+            detail["experience"] = round(exp_val, 4)
+            if exp_val >= 0.75:
+                tags.append("年限相近")
+
+        total_w = sum(w for w, _ in parts)
+        score = (sum(w * v for w, v in parts) / total_w) if total_w else 0.0
+        return score, tags, detail
+
+    scored_rows = []
+    for oid in active_ids:
+        score, tags, detail = _rank(oid)
+        scored_rows.append((score, oid, tags, detail))
+    scored_rows.sort(key=lambda t: (-t[0], t[1]))
+
     results = []
-    for oid, score in _top:
+    for score, oid, tags, detail in scored_rows[:max(1, int(top_k))]:
         c = items.get(oid)
-        if not c or c.get("archived_at"):
-            continue  # 已归档的不再出现在相似人才里
-        _school = str(c.get("school") or "").replace(" ", "").replace("　", "")
-        _major = str(c.get("major_canonical") or "").strip()
-        results.append({"candidate_id": oid, "name": c.get("name"),
-                        "score": round(score, 4), "tier": c.get("tier_effective"),
-                        "education": c.get("edu_level"), "years": c.get("years_exp"),
-                        "school": c.get("school"), "uni_tier": c.get("uni_tier"),
-                        "major": c.get("major_canonical") or c.get("major"),
-                        "job_title": c.get("job_title"), "stage": c.get("stage"),
-                        "same_school": bool(_base_school and _school == _base_school),
-                        "same_major": bool(_base_major and _major == _base_major),
-                        "same_tier": bool(
-                            c.get("uni_tier") and c.get("uni_tier") == base_c.get("uni_tier")
-                            and c.get("uni_tier") not in ("未识别", "")),
-                        "skills": c.get("skills", [])[:8]})
-    return {"model": model, "results": results, "source": cid}
+        if not c:
+            continue
+        _base_school, _ = _sim_school_key(base_c.get("school"))
+        _school, _school_base_c = _sim_school_key(c.get("school"))
+        _base_major_name, _, _base_major_k = _sim_major_info(
+            base_c.get("major_canonical") or base_c.get("major"))
+        _c_major_name, _, _c_major_k = _sim_major_info(
+            c.get("major_canonical") or c.get("major"))
+        # 兜底：即使所有维度都没有可解释标签，也说明是综合画像决定
+        if not tags:
+            tags = ["综合画像相近"]
+        # 标签按“最能解释相似原因”的顺序排，避免被学历/年限等弱信号占满。
+        _priority = ("同校", "同专业", "方向相近", "业务方向相同", "业务方向相近",
+                     "AI 结论相近", "技能重合", "同本科院校", "院校层次",
+                     "院校档次", "同档位", "同岗位", "学历相当", "年限相近")
+        _order = {p: i for i, p in enumerate(_priority)}
+        def _tag_key(t: str) -> int:
+            for p, i in _order.items():
+                if t == p or (p == "技能重合" and t.startswith(p)):
+                    return i
+            return len(_order)
+        tags = sorted(dict.fromkeys(tags), key=_tag_key)
+        results.append({
+            "candidate_id": oid, "name": c.get("name"),
+            "score": round(score, 4), "tier": c.get("tier_effective"),
+            "education": c.get("edu_level"), "years": c.get("years_exp"),
+            "school": c.get("school"), "uni_tier": c.get("uni_tier"),
+            "major": c.get("major_canonical") or c.get("major"),
+            "job_title": c.get("job_title"), "stage": c.get("stage"),
+            "same_school": bool(
+                _base_school and _school
+                and (_school == _base_school or _school_base_c == base_school_base)),
+            "same_major": bool(_base_major_k and _c_major_k
+                               and _base_major_k == _c_major_k),
+            "same_tier": bool(
+                c.get("uni_tier") and c.get("uni_tier") == base_c.get("uni_tier")
+                and c.get("uni_tier") not in ("未识别", "")),
+            "business_direction": (insights.get(oid) or {}).get("business_direction"),
+            "match_reasons": tags[:5],
+            "match_detail": detail,
+            "skills": sorted(skills_map.get(oid, set()))[:8]})
+    out = {"model": model if base_vec is not None else None,
+           "results": results, "source": cid}
+    if note:
+        out["note"] = note
+    return out
 
 
 def by_skills(conn, skills: list[str], mode: str = "all", include_tier: str | None = None) -> dict:

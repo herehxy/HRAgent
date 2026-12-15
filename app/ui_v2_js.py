@@ -2946,21 +2946,21 @@ function _cockpitSideHtml(d){
   var risks = (ins.risks || []).filter(Boolean);
   var longText = summary.length > 160 ||
     risks.join('；').length > 120;
-  /* 先放相似候选人，再放 AI 判断：分析卡片较长，和相似列表挤在一起时
-     相似候选人会被压到下方看不见；现在相似在上、分析在下。 */
-  var sim = '<div class="cockpit-similar" id="cockpitSimilar">' +
-    '<div class="cockpit-side-h"><h2>相似候选人</h2>' +
-      '<span class="hint">学历 · 院校层次 · 方向</span></div>' +
-    '<div class="sim-list" id="simList"><div class="hint">读取相似候选人…</div></div>' +
-    '<div class="sim-tray" id="simTray" hidden></div>' +
-    '</div>';
-  var ai = '<div class="cockpit-ai-block">' +
-    '<button type="button" class="cockpit-askai" onclick="askAboutCandidate(' + Number(d.id) + ')">' +
+  /* 「问 AI」放在检查器最上方；其下是相似候选人，再往下是 AI 判断。
+     分析卡片较长，和相似列表挤在一起时相似候选人会被压到下方看不见。 */
+  var ask = '<button type="button" class="cockpit-askai" onclick="askAboutCandidate(' + Number(d.id) + ')">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
         'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
         '<path d="M4.5 5.8A2.8 2.8 0 0 1 7.3 3h9.4a2.8 2.8 0 0 1 2.8 2.8v7.4a2.8 2.8 0 0 1-2.8 2.8H10l-4.2 3.7v-3.7h-.5a2.8 2.8 0 0 1-2.8-2.8z"/>' +
         '<path d="M8.4 8.3h7.2M8.4 11.5h4.4"/>' +
-      '</svg><span>问 AI 关于这位候选人</span></button>' +
+      '</svg><span>问 AI 关于这位候选人</span></button>';
+  var sim = '<div class="cockpit-similar" id="cockpitSimilar">' +
+    '<div class="cockpit-side-h"><h2>相似候选人</h2>' +
+      '<span class="hint">学历 · 专业 · 技能 · AI 结论</span></div>' +
+    '<div class="sim-list" id="simList"><div class="hint">读取相似候选人…</div></div>' +
+    '<div class="sim-tray" id="simTray" hidden></div>' +
+    '</div>';
+  var ai = '<div class="cockpit-ai-block">' +
     '<div class="cockpit-side-h"><h2>AI 判断</h2>' +
       (tier ? '<span class="chipl">' + esc(tier) + ' 档</span>' : '') + '</div>' +
     '<div class="cockpit-next"><span>下一步</span><b>' +
@@ -2981,7 +2981,7 @@ function _cockpitSideHtml(d){
     '<button class="btn sm" onclick="reanalyze(' + Number(d.id) + ')">重新分析</button>' +
     '<button class="btn sm" onclick="getOutline(' + Number(d.id) + ')">面试提纲</button>' +
     '</div></div>';
-  return '<div class="cockpit-side-in">' + sim + ai + '</div>';
+  return '<div class="cockpit-side-in">' + ask + sim + ai + '</div>';
 }
 function toggleCockpitAi(btn){
   var box = document.getElementById('cockpitAi');
@@ -3019,6 +3019,8 @@ async function loadSimilarCandidates(cid, force){
   renderSimilarTray();
 }
 function _simWhy(x){
+  var tags = (x.match_reasons || []).filter(Boolean);
+  if(tags.length) return tags.slice(0, 3).join(' · ');
   var bits = [];
   if(x.same_school) bits.push('同校');
   if(x.same_major) bits.push('同方向');
@@ -3054,7 +3056,7 @@ function renderSimilarList(){
         'title="点击' + (pinned ? '移出' : '加入') + '对比并在后台打开档案（不跳转）">' +
       '<span class="sim-name">' +
         esc(x.name || ('#' + id)) + '</span>' +
-      '<span class="sim-score" title="综合相似度：向量内容 + 学历/院校层次/方向">' +
+      '<span class="sim-score" title="综合相似度：向量 + 学历/院校/专业 + 技能 + 业务方向 + AI 结论">' +
         scoreTxt + '</span>' +
       '<div class="sim-meta">' + esc(meta) + '</div>' +
       (why ? '<div class="sim-why">' + esc(why) + '</div>' : '') +
