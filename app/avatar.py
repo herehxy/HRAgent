@@ -29,7 +29,7 @@ from PIL import Image
 
 #: 抽取算法版本。升级后启动时会把旧版本留下的「没抽到」再试一次，
 #: 避免历史失败记录永久挡住新的抽取能力。
-EXTRACT_VERSION = "2"
+EXTRACT_VERSION = "3"
 
 #: 存盘尺寸（正方形）。头像圆是 44px，2 倍图给 88 够用；留 256 是为了将来放大或导出。
 AVATAR_SIZE = 256
@@ -474,12 +474,16 @@ def _pick_from_images(blobs: list[bytes], size: int) -> bytes | None:
                 out = _encode(crop)
                 if out is not None:
                     return out
-        # YuNet 偶尔会漏掉低清/遮挡/手绘风格的真实照片：只有一张图且
-        # 启发式明确通过时保留旧行为；多图场景仍以“确实有脸”为准，挡住 logo/奖杯。
+        # YuNet 偶尔会漏掉低清/遮挡/手绘风格的真实照片：只有一张图、且启发式
+        # 判断为典型竖版人像时才保留旧行为；QR 码/logo/证书（无肤色或比例异常）
+        # 一律拒绝，不能把非人像当证件照。
         if len(blobs) == 1 and scored:
             im = _open_rgb(scored[0][1])
             if im is not None:
-                return _encode(im)
+                skin, gray_std, _bright = _photo_stats(im)
+                ar = im.height / max(1, im.width)
+                if skin >= 0.05 and gray_std >= 25 and 1.15 <= ar <= 1.5:
+                    return _encode(im)
         return None
     if scored:
         im = _open_rgb(scored[0][1])
@@ -533,15 +537,55 @@ def extract(path: str, *, size: int = AVATAR_SIZE) -> bytes | None:
     return None
 
 
-def _resume_doc(conn, cid: int) -> str | None:
-    """这个人**最新一份**可作为头像来源的原件（PDF/docx/图片）。"""
+_NON_RESUME_HINTS = (
+    "成绩单", "证书", "专利", "论文", "证明", "受理", "通知", "报告",
+    "发票", "检索", "荣誉", "奖状", "获奖", "学位证", "毕业证", "学籍",
+    "学历", "在读", "transcript", "certificate", "patent", "thesis",
+)
+_RESUME_HINTS = ("简历", "resume", "cv")
+
+
+def _resume_docs(conn, cid: int) -> list[str]:
+    """按优先级返回可抽取头像的原件路径列表。
+
+    旧实现只看「最新一条任何类型附件」：成绩单/专利/证书/QR 图后上传时，
+    头像就会抽成 logo、二维码或印章。现在：
+      1. 先试简历类附件（kind != other），新的在前；
+      2. 再试 kind=other 中文件名不像成绩单/证书/专利的附件
+         （有些实际简历被分到 other，文件名仍是岗位/姓名格式）；
+      3. 明确是成绩单/证书/专利/论文等的非简历附件直接跳过。
+    """
+    out: list[str] = []
+    other: list[str] = []
+    seen: set[str] = set()
     for row in conn.execute(
-            "SELECT file_path, archived_path FROM documents WHERE candidate_id = ? "
-            "ORDER BY id DESC", (cid,)):
+            "SELECT kind, file_path, archived_path FROM documents "
+            "WHERE candidate_id = ? ORDER BY id DESC", (cid,)):
+        path = ""
         for p in (row["archived_path"], row["file_path"]):
             if p and os.path.splitext(p)[1].lower() in AVATAR_SOURCE_EXTS:
-                return p
-    return None
+                path = p
+                break
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        kind = str(row["kind"] or "resume").strip().lower()
+        if kind != "other":
+            out.append(path)
+            continue
+        base = os.path.basename(path).lower()
+        if any(h in base for h in _NON_RESUME_HINTS) and not any(
+                h in base for h in _RESUME_HINTS):
+            continue
+        other.append(path)
+    out.extend(other)
+    return out[:12]
+
+
+def _resume_doc(conn, cid: int) -> str | None:
+    """兼容旧调用：返回优先级最高的一份原件路径。"""
+    docs = _resume_docs(conn, cid)
+    return docs[0] if docs else None
 
 
 def _abs(rel: str) -> str:
@@ -575,14 +619,18 @@ def ensure(conn, cid: int, avatars_dir: str, *, size: int = AVATAR_SIZE) -> str 
         _EXTRACTING.add(cid)
     try:
         data: bytes | None = None
-        doc = _resume_doc(conn, cid)
-        if doc:
+        # 按优先级尝试多份附件：最新简历没有照片时，可能上一版简历有；
+        # 或实际简历被分到 other 但文件名不是成绩单/证书。
+        for doc in _resume_docs(conn, cid):
             full = _abs(doc)
             try:
-                if os.path.isfile(full) and os.path.getsize(full) <= MAX_BYTES:
-                    data = extract(full, size=size)
+                if not os.path.isfile(full) or os.path.getsize(full) > MAX_BYTES:
+                    continue
+                data = extract(full, size=size)
             except Exception:                            # noqa: BLE001
                 data = None
+            if data:
+                break
 
         if not data:
             conn.execute(
@@ -665,6 +713,7 @@ _BACKFILL_STOP = threading.Event()
 _BACKFILL: dict = {
     "running": False, "stopping": False, "total": 0, "done": 0,
     "found": 0, "none": 0, "failed": 0, "skipped": 0, "retried_failed": 0,
+    "reset_wrong_source": 0,
     "started_at": None, "finished_at": None, "last_candidate_id": None,
 }
 
@@ -811,12 +860,68 @@ def _backfill_loop(db_path: str, avatars_dir: str, ids: list[int],
                 pass
 
 
+def _reset_wrong_source_avatars(conn) -> int:
+    """把「旧算法优先取了非简历附件」的自动头像重置为 NULL，等待按简历重抽。
+
+    只处理最新可抽取附件是 kind=other、且另有简历附件的候选人；
+    人工上传（avatar_upload）或人工去掉（avatar_clear）的候选人不碰。
+    """
+    manual: set[int] = set()
+    try:
+        for r in conn.execute(
+                "SELECT entity_id, action FROM audit_log "
+                "WHERE entity='candidate' AND action IN ('avatar_upload','avatar_clear')"):
+            try:
+                manual.add(int(str(r["entity_id"])))
+            except (TypeError, ValueError):
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    latest_any: dict[int, str] = {}
+    latest_resume: dict[int, str] = {}
+    try:
+        rows = conn.execute(
+            "SELECT candidate_id, kind, file_path, archived_path FROM documents "
+            "WHERE candidate_id IS NOT NULL ORDER BY candidate_id, id DESC").fetchall()
+    except Exception:  # noqa: BLE001
+        return 0
+    for row in rows:
+        cid = int(row["candidate_id"])
+        path = ""
+        for p in (row["archived_path"], row["file_path"]):
+            if p and os.path.splitext(p)[1].lower() in AVATAR_SOURCE_EXTS:
+                path = p
+                break
+        if not path:
+            continue
+        kind = str(row["kind"] or "resume").strip().lower()
+        if cid not in latest_any:
+            latest_any[cid] = kind
+        if kind != "other" and cid not in latest_resume:
+            latest_resume[cid] = kind
+    suspects = [cid for cid, kind in latest_any.items()
+                if kind == "other" and cid in latest_resume and cid not in manual]
+    if not suspects:
+        return 0
+    changed = 0
+    for start in range(0, len(suspects), 400):
+        chunk = suspects[start:start + 400]
+        marks = ",".join("?" * len(chunk))
+        cur = conn.execute(
+            f"UPDATE candidates SET avatar_path = NULL "
+            f"WHERE id IN ({marks}) AND avatar_path IS NOT NULL", chunk)
+        changed += cur.rowcount
+    conn.commit()
+    return changed
+
+
 def start_backfill(db_path: str, avatars_dir: str, *,
                    retry_failed: bool = False) -> dict:
     """启动一次历史头像补扫；已在运行则返回当前进度。
 
     `retry_failed=True` 时额外重试历史上自动抽取失败留下的 `"-"`，
-    但跳过人工点过「去掉证件照」的候选人（audit_log avatar_clear）。
+    但跳过人工点过「去掉证件照」的候选人（audit_log avatar_clear）；
+    同时修正旧算法误用非简历附件抽出的错误头像。
     """
     global _BACKFILL_THREAD
     from datetime import datetime
@@ -828,6 +933,9 @@ def start_backfill(db_path: str, avatars_dir: str, *,
 
         conn = db_mod.connect(db_path)
         try:
+            reset_wrong = 0
+            if retry_failed:
+                reset_wrong = _reset_wrong_source_avatars(conn)
             rows = conn.execute(
                 "SELECT id FROM candidates "
                 "WHERE merged_into IS NULL AND avatar_path IS NULL ORDER BY id"
@@ -854,6 +962,7 @@ def start_backfill(db_path: str, avatars_dir: str, *,
             "running": bool(ids), "stopping": False, "total": len(ids),
             "done": 0, "found": 0, "none": 0, "failed": 0, "skipped": 0,
             "retried_failed": len(retry_ids),
+            "reset_wrong_source": reset_wrong,
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "finished_at": None if ids else datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "last_candidate_id": None,
