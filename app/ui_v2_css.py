@@ -8359,7 +8359,8 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   max-height:none!important;overflow-y:auto!important;
 }
 .copilot-evidence{flex:0 0 auto;max-height:120px;overflow-y:auto}
-.cockpit-similar{flex:0 1 auto;min-height:0;max-height:34%;overflow-y:auto}
+.cockpit-similar{flex:1 1 0!important;min-height:0;max-height:none!important;overflow-y:auto}
+.cockpit-similar.collapsed{flex:0 0 auto!important;overflow:visible!important}
 @media (max-width:1100px){
   .cockpit-side-in{height:auto}
   .copilot-result{flex:0 0 auto!important}

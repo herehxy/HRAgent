@@ -3383,12 +3383,17 @@ function _cockpitSideHtml(d){
   '</div>';
   return '<div class="cockpit-side-in">' + head + acts + result + ask + sim + '</div>';
 }
+function setSimilarFolded(folded){
+  var box = document.getElementById('cockpitSimilar');
+  if(!box) return;
+  box.classList.toggle('collapsed', !!folded);
+  var b = document.getElementById('simFoldBtn');
+  if(b) b.textContent = folded ? '展开' : '收起';
+}
 function toggleSimilarFold(){
   var box = document.getElementById('cockpitSimilar');
   if(!box) return;
-  var folded = box.classList.toggle('collapsed');
-  var b = document.getElementById('simFoldBtn');
-  if(b) b.textContent = folded ? '展开' : '收起';
+  setSimilarFolded(!box.classList.contains('collapsed'));
 }
 /* ---------- 候选人 AI 副驾 ---------- */
 var COPILOT_STATE = {cid: null, seq: 0, ctrl: null, answer: '', meta: null, action: '', source: ''};
@@ -3461,6 +3466,8 @@ async function copilotRun(cid, action, question){
   cid = Number(cid);
   if(!cid) return;
   setPoolListCollapsed(true);
+  /* 开始 AI 对话时自动收起下方相似候选人，把完整高度让给副驾结果 */
+  setSimilarFolded(true);
   if(COPILOT_STATE.ctrl){ try{ COPILOT_STATE.ctrl.abort(); }catch(e){} }
   /* 切换候选人时清空旧多轮会话；同一候选人连续追问自动承接上文 */
   if(Number(COPILOT_STATE.cid || 0) !== cid){
@@ -3628,6 +3635,7 @@ function copilotClose(){
   var ans = document.getElementById('copilotAnswer');
   if(ans) ans.innerHTML = '';
   _copilotRenderEvidence([]);
+  setSimilarFolded(false);
 }
 function copilotCopy(){
   var txt = String(COPILOT_STATE.answer || '').trim();
@@ -3811,6 +3819,7 @@ function _wrapCockpit(box, d){
       var t = ev.target;
       if(t && (t.id === 'copilotInput' || (t.closest && t.closest('.copilot-ask')))){
         setPoolListCollapsed(true);
+        setSimilarFolded(true);
       }
     });
   }
