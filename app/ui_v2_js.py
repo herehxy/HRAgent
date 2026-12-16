@@ -2303,8 +2303,11 @@ function openDetail(d){
   } else if(!d._projLoaded && !d._projLoading){
     projectInvalidate(_pkey);
   }
+  /* 同一候选人的档案刷新（改档/阶段/保存等）不能把右侧 AI 副驾对话清空 */
+  var _cpSnap = (box.dataset.cid === String(d.id)) ? _copilotCaptureState() : null;
   box.innerHTML = fullDetail(d);
   _wrapCockpit(box, d);
+  if(_cpSnap) _copilotRestoreState(_cpSnap);
   ensureHireUnits();
   box.dataset.cid = String(d.id);
   if(switched) box.scrollTop = 0;
@@ -3411,6 +3414,77 @@ function copilotAbort(){
   COPILOT_STATE.action = '';
   COPILOT_STATE.session_id = '';
   COPILOT_STATE.history = [];
+}
+function _copilotCaptureState(){
+  if(!COPILOT_STATE.cid) return null;
+  var box = document.getElementById('copilotResult');
+  if(!box || box.hidden) return null;
+  var ans = document.getElementById('copilotAnswer');
+  var ev = document.getElementById('copilotEvidence');
+  var src = document.getElementById('copilotSource');
+  var input = document.getElementById('copilotInput');
+  var fbu = document.getElementById('copilotFbUp');
+  var fbd = document.getElementById('copilotFbDown');
+  var sim = document.getElementById('cockpitSimilar');
+  return {
+    cid: COPILOT_STATE.cid,
+    answer: COPILOT_STATE.answer || '',
+    partial: COPILOT_STATE.partial || '',
+    meta: COPILOT_STATE.meta || null,
+    action: COPILOT_STATE.action || '',
+    source: COPILOT_STATE.source || '',
+    session_id: COPILOT_STATE.session_id || '',
+    history: (COPILOT_STATE.history || []).slice(),
+    answerHtml: ans ? ans.innerHTML : '',
+    title: (document.getElementById('copilotResultTitle') || {}).textContent || '',
+    evHidden: ev ? ev.hidden : true,
+    evHtml: ev ? ev.innerHTML : '',
+    srcHidden: src ? src.hidden : true,
+    srcText: src ? src.textContent : '',
+    srcClass: src ? src.className : 'copilot-source',
+    srcTitle: src ? src.title : '',
+    acts: (window.__COPILOT_ACTS || []).slice(),
+    input: input ? input.value : '',
+    fbuOn: fbu ? fbu.classList.contains('on') : false,
+    fbdOn: fbd ? fbd.classList.contains('on') : false,
+    similarCollapsed: sim ? sim.classList.contains('collapsed') : false
+  };
+}
+function _copilotRestoreState(snap){
+  if(!snap || Number(snap.cid) !== Number(CUR)) return;
+  COPILOT_STATE.cid = Number(snap.cid);
+  COPILOT_STATE.answer = snap.answer || '';
+  COPILOT_STATE.partial = snap.partial || '';
+  COPILOT_STATE.meta = snap.meta || null;
+  COPILOT_STATE.action = snap.action || '';
+  COPILOT_STATE.source = snap.source || '';
+  COPILOT_STATE.session_id = snap.session_id || '';
+  COPILOT_STATE.history = (snap.history || []).slice();
+  COPILOT_STATE.ctrl = null;
+  var box = document.getElementById('copilotResult');
+  if(!box) return;
+  box.hidden = false;
+  var title = document.getElementById('copilotResultTitle');
+  if(title) title.textContent = snap.title || 'AI 副驾';
+  var ans = document.getElementById('copilotAnswer');
+  if(ans) ans.innerHTML = snap.answerHtml || '';
+  var ev = document.getElementById('copilotEvidence');
+  if(ev){ ev.hidden = !!snap.evHidden; ev.innerHTML = snap.evHtml || ''; }
+  var src = document.getElementById('copilotSource');
+  if(src){
+    src.hidden = !!snap.srcHidden;
+    src.textContent = snap.srcText || '';
+    src.className = snap.srcClass || 'copilot-source';
+    src.title = snap.srcTitle || '';
+  }
+  _copilotRenderActions(snap.acts || []);
+  var inp = document.getElementById('copilotInput');
+  if(inp) inp.value = snap.input || '';
+  var fbu = document.getElementById('copilotFbUp');
+  if(fbu) fbu.classList.toggle('on', !!snap.fbuOn);
+  var fbd = document.getElementById('copilotFbDown');
+  if(fbd) fbd.classList.toggle('on', !!snap.fbdOn);
+  setSimilarFolded(!!snap.similarCollapsed);
 }
 function _copilotRenderActions(items){
   var box = document.getElementById('copilotResult');
