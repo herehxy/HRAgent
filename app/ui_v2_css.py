@@ -8230,6 +8230,27 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 }
 .mail-inbox-grid .mag-item{margin-bottom:0;display:flex;flex-direction:column}
 .mail-inbox-grid .mag-actions{margin-top:auto;padding-top:10px}
+/* 防止发件编辑器工具栏和正文被顶部元素挤压 */
+.mail-send-pane .medit{
+  display:flex!important;flex-direction:column!important;min-height:0!important;
+  overflow-y:auto!important;padding:18px 26px 22px!important;
+}
+.mail-send-pane .medit > *{flex-shrink:0}
+.mail-send-pane .medit #mBody{flex:1 0 260px!important;min-height:260px!important}
+.mail-ai-bar{margin:0 0 10px!important;padding:7px 10px!important}
+.mail-ai-note{margin-top:6px}
+.mail-ai-note-in{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:5px 8px;border-radius:7px;background:var(--surface);border:1px solid var(--line-soft);
+  font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-2);
+}
+.mail-ai-note-txt{flex:1;min-width:180px;line-height:1.45}
+.mail-ai-wfold{position:relative}
+.mail-ai-wfold summary{
+  cursor:pointer;list-style:none;color:#b45309;font-weight:600;
+  background:#fffbeb;border:1px solid #fde68a;border-radius:999px;padding:1px 8px;
+}
+.mail-ai-wfold[open] .mail-ai-warn{margin-top:4px}
 @media (max-width:1100px){
   .mail-send-pane{grid-template-columns:1fr;overflow-y:auto}
   .mail-inbox-grid{grid-template-columns:1fr}

@@ -7099,7 +7099,6 @@ function renderMail(){
         '<div id="mVars">' + rvars + '</div>' +
         '<div class="mail-card-foot">' +
           '<button type="button" class="btn primary" onclick="genDraft()">生成草稿</button>' +
-          '<button type="button" class="btn" id="btnMailAi" onclick="aiDraftMail()" title="让 AI 根据候选人档案起草或润色当前邮件（不会发送）">AI 草拟</button>' +
           '<button type="button" class="btn" onclick="clearMailVars()">清空参数</button>' +
           '<span class="hint">仅生成右侧草稿，不会发送</span>' +
         '</div>' +
@@ -7129,12 +7128,12 @@ function renderMail(){
       '</div>' +
       '<div class="mail-ai-bar" id="mailAiBar">' +
         '<div class="mail-ai-bar-top">' +
-          '<span class="mail-ai-badge">AI 发信建议</span>' +
-          '<input id="mAiGoal" type="text" placeholder="可选：补充写信意图（留空则结合简历、阶段与历史来信/发信自动建议）…" ' +
+          '<span class="mail-ai-badge">AI 发信</span>' +
+          '<input id="mAiGoal" type="text" placeholder="可选：输入写信意图（有匹配模板直接套用填参，无模板则由 AI 起草）…" ' +
             'onkeydown="if(event.key===\'Enter\'&&!event.isComposing){aiDraftMail()}">' +
-          '<button type="button" class="btn sm primary" id="btnMailAiTop" onclick="aiDraftMail()">生成建议</button>' +
+          '<button type="button" class="btn sm primary" id="btnMailAiTop" onclick="aiDraftMail()">智能填充</button>' +
         '</div>' +
-        '<div class="mail-ai-card" id="mailAiCard" hidden></div>' +
+        '<div class="mail-ai-note" id="mailAiCard" hidden></div>' +
       '</div>' +
       '<div class="mrow"><label>主题</label>' +
         '<input id="mSubject" placeholder="输入邮件主题，或选择左侧模板点击「生成草稿」…" ' +
@@ -15769,7 +15768,7 @@ async function mailAgentBatch(){
   await loadMailAgentInbox();
 }
 
-/* ---------- 邮件 Agent：全量上下文 AI 发信建议（只给建议与草稿，绝不自动发送） ---------- */
+/* ---------- 邮件 Agent：模板优先 + AI 补位自动填充（不占编辑器空间，绝不自动发送） ---------- */
 window.MAIL_AI_SUGGEST = null;
 function resetMailAiPanel(){
   window.MAIL_AI_SUGGEST = null;
@@ -15778,9 +15777,48 @@ function resetMailAiPanel(){
   var goal = document.getElementById('mAiGoal');
   if(goal) goal.value = '';
 }
+function _matchBestTemplate(goalText, stage){
+  var list = MAIL_TPL || [];
+  if(!list.length) return null;
+  var g = String(goalText || '') + ' ' + String(stage || '');
+  var rules = [
+    {re: /拒|不录用|感谢信|遗憾/, kws: ['感谢', '不录用', '婉拒', '未通过']},
+    {re: /录用|offer|签约|入职/i, kws: ['录用', 'offer', '签约', '入职']},
+    {re: /面试|初筛通过|待面试|约面|邀约/, kws: ['面试', '邀约', '邀请']}
+  ];
+  /* 明确是改期/答疑/补材料回复类时，不硬套标准通知模板，交给 AI 起草 */
+  if(/改期|改时间|推迟|回复来信|咨询|补材料|补充/.test(String(goalText || ''))) return null;
+  for(var i = 0; i < rules.length; i++){
+    if(rules[i].re.test(g)){
+      for(var j = 0; j < list.length; j++){
+        var nm = String((list[j].name || '') + ' ' + (list[j].scene || '')).toLowerCase();
+        for(var k = 0; k < rules[i].kws.length; k++){
+          if(nm.indexOf(rules[i].kws[k].toLowerCase()) >= 0) return list[j];
+        }
+      }
+    }
+  }
+  return null;
+}
+function _renderMailAiNote(summaryText, warnings){
+  var card = document.getElementById('mailAiCard');
+  if(!card) return;
+  warnings = (warnings || []).filter(Boolean);
+  card.hidden = false;
+  var wHtml = warnings.length
+    ? '<details class="mail-ai-wfold"><summary>⚠ ' + warnings.length + ' 条提醒</summary>' +
+        warnings.map(function(w){ return '<div class="mail-ai-warn">' + esc(w) + '</div>'; }).join('') +
+      '</details>' : '';
+  card.innerHTML =
+    '<div class="mail-ai-note-in">' +
+      '<span class="mail-ai-note-txt">' + esc(summaryText) + '</span>' +
+      wHtml +
+      '<button type="button" class="ov-dismiss" onclick="resetMailAiPanel()" title="收起">×</button>' +
+    '</div>';
+}
 function applyMailAiSuggest(bodyOnly){
   var r = window.MAIL_AI_SUGGEST;
-  if(!r){ toast('请先生成 AI 发信建议', 'warn'); return; }
+  if(!r) return;
   var subjEl = document.getElementById('mSubject');
   var bodyEl = document.getElementById('mBody');
   if(!bodyOnly && subjEl && r.subject) subjEl.value = r.subject;
@@ -15790,82 +15828,59 @@ function applyMailAiSuggest(bodyOnly){
   var sent = document.getElementById('mailSentBox');
   if(sent) sent.innerHTML = '';
   M_RESULT = null;
-  toast(bodyOnly ? '已填入建议正文，请核对后手动发送' : '已填入建议主题与正文，请核对后手动发送', 'ok');
 }
 async function aiDraftMail(){
   if(!M_CID){ toast('先在左侧选择收件人（候选人）'); return; }
-  var btn = document.getElementById('btnMailAi');
   var btnTop = document.getElementById('btnMailAiTop');
-  var card = document.getElementById('mailAiCard');
   var goalEl = document.getElementById('mAiGoal');
   var tplEl = document.getElementById('mTpl');
   var subjEl = document.getElementById('mSubject');
   var bodyEl = document.getElementById('mBody');
-  var subj = subjEl ? String(subjEl.value || '') : '';
-  var body = bodyEl ? String(bodyEl.innerText || '') : '';
   var goal = goalEl ? String(goalEl.value || '').trim() : '';
-  var tid = (tplEl && tplEl.value) ? Number(tplEl.value) : null;
-  var mode = (body.trim() ? 'polish' : 'draft');
-  if(btn){ btn.disabled = true; btn.textContent = 'AI 分析中…'; }
-  if(btnTop){ btnTop.disabled = true; btnTop.textContent = '分析中…'; }
-  if(card){
-    card.hidden = false;
-    card.innerHTML = '<div class="hint">正在综合候选人简历、当前阶段及全部历史来信/发信生成建议…</div>';
-  }
+  var stage = (M_CAND && M_CAND.stage) ? String(M_CAND.stage) : '';
+  if(btnTop){ btnTop.disabled = true; btnTop.textContent = '填充中…'; }
   try{
+    /* 1) 有合适模板且不是特殊回复意图：直接选中模板、自动带入档案信息并渲染进编辑器 */
+    var matchedTpl = null;
+    if(!(/改期|改时间|推迟|回复来信|咨询|补材料|补充/.test(goal))){
+      if(tplEl && tplEl.value){
+        matchedTpl = (MAIL_TPL || []).filter(function(t){ return String(t.id) === String(tplEl.value); })[0] || null;
+      }else{
+        matchedTpl = _matchBestTemplate(goal, stage);
+      }
+    }
+    if(matchedTpl && tplEl && !goal){
+      tplEl.value = String(matchedTpl.id);
+      renderMailVars();
+      if(M_CAND) autofillInterviewVars(M_CAND);
+      await genDraft();
+      _renderMailAiNote('已自动套用模板「' + matchedTpl.name + '」并填充候选人信息（可继续编辑后手动发送）', []);
+      toast('已套用模板「' + matchedTpl.name + '」并自动填参', 'ok');
+      return;
+    }
+    /* 2) 无匹配模板或有自定义沟通意图：调用全量上下文 AI 起草并直接填入编辑器 */
+    var subj = subjEl ? String(subjEl.value || '') : '';
+    var body = bodyEl ? String(bodyEl.innerText || '') : '';
+    var tid = (tplEl && tplEl.value) ? Number(tplEl.value) : null;
+    var mode = (body.trim() && !goal ? 'polish' : 'draft');
     var r = await api('/api/mail/ai-draft', {method:'POST',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({candidate_id: Number(M_CID), subject: subj, body: body,
                             instruction: goal, mode: mode, template_id: tid})});
-    if(r && r.__err){
-      if(card) card.innerHTML = '<div class="hint">' + esc(r.__err) + '</div>';
-      toast(r.__err, 'danger');
-      return;
-    }
-    if(!r || !r.ok){
-      var em = (r && r.error) || 'AI 发信建议生成失败';
-      if(card) card.innerHTML = '<div class="hint">' + esc(em) + '</div>';
-      toast(em, 'danger');
-      return;
-    }
+    if(r && r.__err){ toast(r.__err, 'danger'); return; }
+    if(!r || !r.ok){ toast((r && r.error) || 'AI 起草失败', 'danger'); return; }
     window.MAIL_AI_SUGGEST = r;
-    if(!card){
-      applyMailAiSuggest(false);
-      return;
-    }
+    applyMailAiSuggest(false);
     var cs = r.context_summary || {};
-    var ctxBits = [];
-    if(cs.stage) ctxBits.push('阶段：' + cs.stage);
-    if(cs.job) ctxBits.push('岗位：' + cs.job);
-    if(cs.has_resume) ctxBits.push('已读简历');
-    ctxBits.push('来信 ' + Number(cs.inbound_count || 0) + ' 封');
-    ctxBits.push('发信 ' + Number(cs.outbound_count || 0) + ' 封');
-    var warnsHtml = (r.warnings || []).length
-      ? '<div class="mail-ai-warns">' + (r.warnings || []).map(function(w){
-          return '<div class="mail-ai-warn">⚠ ' + esc(w) + '</div>';
-        }).join('') + '</div>' : '';
-    card.innerHTML =
-      '<div class="mail-ai-head">' +
-        '<div><b>' + esc(r.recommended_goal || 'AI 发信建议') + '</b>' +
-          '<span class="mail-ai-src">' + (r.source === 'model' ? '模型建议' : '规则建议') + '</span></div>' +
-        '<button type="button" class="ov-dismiss" onclick="resetMailAiPanel()">收起</button>' +
-      '</div>' +
-      '<div class="mail-ai-ctx">' + ctxBits.map(function(x){ return '<span>' + esc(x) + '</span>'; }).join('') + '</div>' +
-      (r.reasoning ? '<div class="mail-ai-reason">' + esc(r.reasoning) + '</div>' : '') +
-      warnsHtml +
-      '<div class="mail-ai-prev">' +
-        '<div class="mail-ai-prev-s"><b>建议主题：</b>' + esc(r.subject || '（沿用当前主题）') + '</div>' +
-        '<pre class="mail-ai-prev-b">' + esc(r.body || '') + '</pre>' +
-      '</div>' +
-      '<div class="mail-ai-acts">' +
-        '<button type="button" class="btn sm primary" onclick="applyMailAiSuggest(false)">一键填入主题和正文</button>' +
-        '<button type="button" class="btn sm" onclick="applyMailAiSuggest(true)">仅填入正文</button>' +
-        '<span class="hint">仅填入编辑器，绝不自动发送</span>' +
-      '</div>';
-    toast('已生成发信建议，确认后可一键填入', 'ok');
+    var tag = (r.source === 'model' ? 'AI 已结合' : '已按规则结合') +
+      '档案' + (cs.has_resume ? '、简历' : '') +
+      (cs.inbound_count ? ('、' + cs.inbound_count + ' 封来信') : '') +
+      (cs.outbound_count ? ('、' + cs.outbound_count + ' 封发信') : '') +
+      '填充草稿（' + (r.recommended_goal || '请核对后发送') + '）';
+    _renderMailAiNote(tag, r.warnings || []);
+    toast('已自动填入建议草稿，请核对后手动发送', 'ok');
   }finally{
-    if(btn){ btn.disabled = false; btn.textContent = 'AI 草拟'; }
-    if(btnTop){ btnTop.disabled = false; btnTop.textContent = '生成建议'; }
+    if(btnTop){ btnTop.disabled = false; btnTop.textContent = '智能填充'; }
   }
 }
 
