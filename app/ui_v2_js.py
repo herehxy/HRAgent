@@ -2325,9 +2325,10 @@ function openDetail(d){
   loadAudit(d.id);
   CUR_SNAP = formSnapshot(d);
   refreshSaveState();
-  /* 换人了 → 右栏整体淡入一次（唯一一处"整块入场"）。
-     不做逐段 stagger：那是装饰，不是反馈。 */
-  box.classList.remove('swap'); void box.offsetWidth; box.classList.add('swap');
+  /* 换人了 → 右栏整体淡入一次；同一候选人的字段/阶段刷新不播放整块动画。 */
+  if(switched){
+    box.classList.remove('swap'); void box.offsetWidth; box.classList.add('swap');
+  }
   killAutofill();
 }
 function projectSectionHtml(p){
@@ -4101,32 +4102,36 @@ var rv = document.getElementById('btnReview');
   }
 }
 
-/* 刷新详情时保留当前页签和滚动位置：改档/改阶段/改结论不应该把 HR 甩回概览。 */
+/* 刷新详情时保留当前页签和滚动位置：改档/改阶段/改结论等按钮动作只更新当前档案，
+   不再重建整页（不走骨架屏、不重绘左侧列表、不触发整块入场动画）。 */
 async function refreshDetailKeepCockpit(){
   var tabEl = document.querySelector('.cockpit-tab.on');
   var tab = tabEl ? tabEl.getAttribute('data-cockpit-tab') : '';
   var box = document.getElementById('detail');
   var scroll = box ? box.scrollTop : 0;
-  await load();
-  if(MODE === 'compare' && CUR && COMPARE_IDS.length){
-    /* 对比模式刷新当前人：只更新 COMPARE_DATA[CUR] 并重绘，
-       不能走 pick()——pick() 会清空 COMPARE_IDS，把其他对比标签全部关掉。 */
-    var _cd = await api('/api/candidates/' + CUR);
-    if(_cd && !_cd.__err){
-      COMPARE_DATA[CUR] = _cd;
-      openPinnedProfile(CUR);
-    }else{
-      toast('对比档案刷新失败，请稍后重试', 'warn');
-    }
-  }else if(CUR){
-    await pick(CUR);
-    if(CUR_DETAIL && Number(CUR_DETAIL.id) === Number(CUR)){
-      syncListCandidate(CUR, {
-        tier_final: CUR_DETAIL.tier_final,
-        tier_effective: CUR_DETAIL.tier_effective,
-        stage: CUR_DETAIL.stage
-      });
-    }
+  var cid = Number(CUR || 0);
+  if(!cid) return;
+  var fresh = await api('/api/candidates/' + cid);
+  if(Number(CUR) !== cid) return;
+  if(!fresh || fresh.__err){
+    toast('档案刷新失败：' + ((fresh && fresh.__err) || '请稍后重试'), 'danger');
+    return;
+  }
+  CUR_DETAIL = fresh;
+  syncListCandidate(cid, {
+    tier_final: fresh.tier_final,
+    tier_effective: fresh.tier_effective,
+    stage: fresh.stage,
+    outcome: fresh.outcome,
+    status: fresh.status,
+    name: fresh.name
+  });
+  if(MODE === 'compare' && COMPARE_IDS.length){
+    /* 对比模式：只更新当前对比卡片，不能清空其他对比标签 */
+    COMPARE_DATA[cid] = fresh;
+    openPinnedProfile(cid);
+  }else{
+    openDetail(fresh);
   }
   if(tab){
     var t = Array.prototype.slice.call(document.querySelectorAll('.cockpit-tab'))
@@ -4201,7 +4206,6 @@ async function setTier(aid, tier){
     if(_sideTier) _sideTier.textContent = tier + ' 档';
     syncListCandidate(CUR_DETAIL.id, {tier_final: tier, tier_effective: tier});
   }
-  await load();
   pulse(document.querySelector('.tier-sec .seg button.on'));
   toast('档位已改为 ' + tier);
 }
