@@ -203,6 +203,17 @@ class ImapTlsTest(unittest.TestCase):
                                    ssl.create_default_context())
 
 
+class ResumeAgeTest(unittest.TestCase):
+    def test_age_extracted_from_resume_text(self):
+        from datetime import datetime
+        from app.pipeline import extract as ex
+        today = datetime(2026, 12, 16)
+        self.assertEqual(ex.resume_age("出生年月：1990.05", today=today), 36)
+        self.assertEqual(ex.resume_age("1992年3月出生", today=datetime(2026, 1, 1)), 33)
+        self.assertEqual(ex.resume_age("年龄：35岁", today=today), 35)
+        self.assertIsNone(ex.resume_age("2016.09-2020.06 本科 计算机", today=today))
+
+
 class LlmPayloadTest(unittest.TestCase):
     def test_chat_sends_max_tokens_and_chat_json_bad_content_returns_none(self):
         cfg = {"base_url": "http://x", "model": "m", "api_key": "k", "max_tokens": 1234}

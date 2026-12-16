@@ -3140,8 +3140,12 @@ def candidate_detail(conn: sqlite3.Connection, cid: int) -> dict | None:
         _missing.append("年限")
     if not skills:
         _missing.append("技能")
+    _raw_text = (resume_docs[0].get("raw_text") if resume_docs else "") or ""
+    _age = extract_mod.resume_age(_raw_text, c.get("birth_year"))
     return {
         **c,
+        # 年龄从简历原文读取（现有库 birth_year 多为空时实时计算，不改库）
+        "age": _age,
         "applications": apps,
         "documents": docs,
         # 每次投递（含同一份简历的重复投递）的时间线；documents 仍只保留一份原件
@@ -3193,7 +3197,7 @@ def candidate_detail(conn: sqlite3.Connection, cid: int) -> dict | None:
         "risks": latest.get("risks") or [],
         "hits": latest.get("hits") or [],
         "miss": latest.get("miss") or [],
-        "raw_text": (resume_docs[0].get("raw_text") if resume_docs else "") or "",
+        "raw_text": _raw_text,
         "file_name": resume_docs[0].get("file_name") if resume_docs else None,
         # 注意：守卫必须在**取值之前**。此前写成
         # `docs[0].get("archived_path") or (docs[0].get("file_path") if docs else None)`

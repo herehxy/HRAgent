@@ -419,6 +419,57 @@ def _find_gender(text: str) -> str | None:
     return None
 
 
+# ---- 年龄（从简历原文读取，只用于档案头部展示，不参与评分/筛选） ----
+_BIRTH_LABEL_RE = re.compile(
+    r"(?:出生(?:年份|年月|日期)?|生日)\s*[:：]?\s*((?:19|20)\d{2})"
+    r"(?:\s*[年.\-/]\s*(\d{1,2}))?")
+_BIRTH_SUFFIX_RE = re.compile(
+    r"((?:19|20)\d{2})\s*年\s*(?:(\d{1,2})\s*月)?\s*(?:出生|生人?)")
+_AGE_LABEL_RE = re.compile(r"(?:年龄|岁数|年\s*龄)\s*[:：]?\s*(\d{1,2})\s*岁?")
+_AGE_SUFFIX_RE = re.compile(
+    r"(?<![\d:：.\-/])(\d{1,2})\s*岁(?!\s*(?:以下|以上|以内|左右))")
+
+
+def resume_age(text: str | None, birth_year: int | None = None,
+               today: datetime | None = None) -> int | None:
+    """从简历原文/出生年份计算年龄；取不到或超出合理范围返回 None。
+
+    仅用于档案展示；不写入评分、筛选或身份键。
+    """
+    today = today or datetime.now()
+    age: int | None = None
+    by = None
+    month = 0
+    if birth_year is not None:
+        try:
+            by = int(birth_year)
+        except (TypeError, ValueError):
+            by = None
+    if by is None and text:
+        m = _BIRTH_LABEL_RE.search(text) or _BIRTH_SUFFIX_RE.search(text)
+        if m:
+            try:
+                by = int(m.group(1))
+                month = int(m.group(2) or 0)
+            except (TypeError, ValueError):
+                by = None
+                month = 0
+    if by is not None:
+        age = today.year - by
+        if month and 1 <= month <= 12 and today.month < month:
+            age -= 1
+    if age is None and text:
+        m = _AGE_LABEL_RE.search(text) or _AGE_SUFFIX_RE.search(text)
+        if m:
+            try:
+                age = int(m.group(1))
+            except (TypeError, ValueError):
+                age = None
+    if age is not None and 15 <= age <= 75:
+        return age
+    return None
+
+
 #: 院校名（中文写法）。抽成常量供 `_find_school` 与 `_find_first_degree_school` 共用 ——
 #: 两处各写一份的话，改一处（比如加上「分校」「校区」）另一处就悄悄漏了。
 _SCHOOL_RE = re.compile(r"([\u4e00-\u9fa5]{2,15}(?:大学|学院|研究院|研究所|职业技术学院))")

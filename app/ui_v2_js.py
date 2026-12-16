@@ -2978,6 +2978,9 @@ function fullDetail(d){
        四六级已挪到「荣誉 / 论文 / 专利」那一块：它是**资质**，不属于身份信息。 */
     '<div class="dmeta">' +
       '<span class="dfacts">' +
+        (d.age
+          ? '<span class="chipl agechip" title="年龄来自简历">' + esc(String(d.age)) +
+            '岁</span><i class="fdsep"></i>' : '') +
         edSel('edGender', [['', '性别'], ['男', '男'], ['女', '女']],
               (d.gender || '').trim(), 54) +
         '<i class="fdsep"></i>' +
@@ -2986,9 +2989,6 @@ function fullDetail(d){
               'onclick="openAssignJob(' + d.id + ')">' + esc(app0.job_title) + '</button>'
           : '<button class="chipl jchip none" title="点击指定岗位" ' +
               'onclick="openAssignJob(' + d.id + ')">未归岗 · 指定</button>') +
-        ((d.status_display || app0.status_display)
-          ? '<i class="fdsep"></i><span class="chipl">' +
-              esc(d.status_display || app0.status_display) + '</span>' : '') +
       '</span>' +
       '<i class="vsep"></i>' +
       '<span class="dcontact">' +
@@ -3004,9 +3004,8 @@ function fullDetail(d){
        才知道走到哪一步。放在联系方式下面那行正好原本是空的。 */
     (function(){
       var tags = '';
-      if(d.application_id && stage){
-        tags += '<span class="chipl stagechip" title="当前阶段">' + esc(stage) + '</span>';
-      }
+      /* 当前阶段已由姓名行右侧阶段下拉与下方流程进度条展示，
+         这里不再重复显示阶段标签，避免同一屏出现两次。 */
       tags += signStatusChip(d) + outcomeChip(d.outcome || '', stage);
       /* 录用函已发（系统内发出会自动记日期；线下发的可以手填）—— 有就挂个标，
          免得"到底发没发"要去翻审计。 */
