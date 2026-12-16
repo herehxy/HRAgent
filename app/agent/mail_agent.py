@@ -274,7 +274,7 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
                     if _mname:
                         out["candidate_name"] = _mname
                     out["matched"] = True
-            should = (_mid and out.get("intent") in HIGH_VALUE_INTENTS) if auto else bool(_mid)
+            should = bool(_mid and out.get("intent") in HIGH_VALUE_INTENTS)
             if should:
                 cls = {"intent_label": out["intent_label"], "action": out["todo"].get("action") or "",
                        "summary": out["summary"], "due_date": out["todo"].get("due_date") or ""}
@@ -291,7 +291,20 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
     from_addr = str(row["from_addr"] or "")
     subject = str(row["subject"] or "")
     cls = classify_fields(subject, body, from_addr)
-    cand_id, matched_name = _match_candidate(conn, cls.get("candidate_name") or "", from_addr)
+    _name_q = cls.get("candidate_name") or ""
+    cand_id, matched_name = _match_candidate(conn, _name_q, from_addr)
+    if not cand_id:
+        # 标准化投递主题里通常带姓名（应聘方向+学历+学校+专业+姓名+性别），
+        # 正文没写“我是 XXX”时用它再匹配一次，提高可点击档案的比例。
+        try:
+            from ..pipeline import subject_meta as _sm
+            _sn = str(((_sm.parse(subject) or {}).get("fields") or {}).get("name") or "").strip()
+        except Exception:                                  # noqa: BLE001
+            _sn = ""
+        if _sn and _sn != _name_q:
+            cand_id, matched_name = _match_candidate(conn, _sn, from_addr)
+            if cand_id and not cls.get("candidate_name"):
+                cls["candidate_name"] = _sn
     cand_name = matched_name or cls.get("candidate_name") or ""
     todo = {"action": cls["action"], "due_date": cls["due_date"], "materials": cls["materials"]}
     stamp = db.now()
@@ -309,14 +322,13 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
          json.dumps(todo, ensure_ascii=False), cls["source"],
          cand_id, cand_name, 0, stamp, stamp))
     proposal_id = 0
-    if create_todo and cand_id:
-        if (not auto) or cls["intent"] in HIGH_VALUE_INTENTS:
-            proposal_id = _propose_todo(conn, mid, cls, cand_id, cand_name,
-                                        operator=operator, role=role)
-            if proposal_id:
-                conn.execute(
-                    "UPDATE mail_agent_analysis SET proposal_id=?, updated_at=? WHERE message_id=?",
-                    (proposal_id, stamp, mid))
+    if create_todo and cand_id and cls["intent"] in HIGH_VALUE_INTENTS:
+        proposal_id = _propose_todo(conn, mid, cls, cand_id, cand_name,
+                                    operator=operator, role=role)
+        if proposal_id:
+            conn.execute(
+                "UPDATE mail_agent_analysis SET proposal_id=?, updated_at=? WHERE message_id=?",
+                (proposal_id, stamp, mid))
     conn.commit()
     return {"ok": True, "message_id": mid, "subject": subject, "from_addr": from_addr,
             "received_at": row["received_at"] or "", "intent": cls["intent"],

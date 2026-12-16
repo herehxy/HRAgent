@@ -295,10 +295,9 @@ class MailAiAndTodoTest(unittest.TestCase):
             conn.execute("UPDATE applications SET applied_at='2026-09-01 10:00:00', stage_changed_at='2026-09-01 10:00:00' WHERE id=?", (aid2,))
             conn.commit()
             out = brief.build(conn, stuck_days=7, use_llm=False)
-            self.assertEqual(out["brief_version"], 5)
+            self.assertEqual(out["brief_version"], 6)
             cats = {p["category"]: p for p in out["priorities"]}
-            self.assertIn("tier_a", cats)
-            self.assertEqual(cats["tier_a"]["priority"], "high")
+            self.assertNotIn("tier_a", cats)   # 首页不再展示 A 档推荐提醒
             self.assertIn("new_backlog", cats)
             self.assertEqual(cats["new_backlog"]["priority"], "normal")
         finally:

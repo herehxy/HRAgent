@@ -17,7 +17,7 @@ from .. import db
 
 #: 摘要结构版本。凡是"字段含义/措辞"变动（例如分类标签与重要度分级）都要 +1，
 #: 服务端据此判断"库里那份是不是旧结构"，旧的就重算，避免页面一直显示旧措辞。
-BRIEF_VERSION = 5
+BRIEF_VERSION = 6
 
 #: 待办分类元信息：分类键 → (显示标签, 默认优先级, 默认动作类型)
 CATEGORY_META = {
@@ -37,7 +37,8 @@ _BRIEF_SYSTEM = (
     "2) **标题里必须写出具体是谁**（用数据里的真实姓名，1-3 个，多个用顿号），"
     "不要写『1 位候选人』『某候选人』这类没有信息量的说法；\n"
     "3) 优先考虑：影响面大（涉及多人/整批）、有明确截止压力、"
-    "拖久了会造成损失（如高分候选人流失、投递久了失联）的事项；\n"
+    "拖久了会造成损失（如关键流程停滞、投递久了失联）的事项；\n"
+    "3.1) 首页不展示「A 档推荐 / 高分优先推进」类提醒，不要生成此类待办；\n"
     "4) priorities 最多 5 条，按该做的先后排序；"
     "能覆盖几类待办就列几条，不硬凑；\n"
     "5) 每条说清『做什么』和『为什么现在做』，不要复述统计数字；\n"
@@ -119,23 +120,7 @@ def _rule_priorities(workload: dict) -> list[dict]:
                 "count": len(grp),
             })
 
-    if c.get("high_score"):
-        _hs = items.get("high_score") or []
-        who = _who(_hs)
-        out.append({
-            "category": "tier_a",
-            "category_label": "A 档优先",
-            "priority": "high",
-            "action_type": "tier_a",
-            "title": (f"优先推进「{who}」（A 档匹配）" if who
-                      else f"优先推进 {c['high_score']} 位 A 档候选人"),
-            "why": "系统判定高匹配但尚未确认/推进，拖久了人才容易流失",
-            "action": "筛选 A 档候选人，快速查看并推进初筛",
-            "names": [i.get("name") for i in _hs if i.get("name")][:8],
-            "candidate_ids": _cids(_hs),
-            "count": c["high_score"],
-        })
-
+    # 首页不再生成「A 档优先 / 推荐推进」提醒（A 档数量仍保留在概览统计中）。
     if c.get("pending_job"):
         _pj = items.get("pending_job") or []
         who = _who(_pj)
@@ -187,7 +172,7 @@ def _rule_priorities(workload: dict) -> list[dict]:
             "count": c["new_backlog"],
         })
 
-    if c.get("pending_confirm") and not c.get("high_score"):
+    if c.get("pending_confirm"):
         _pc = items.get("pending_confirm") or []
         who = _who(_pc)
         out.append({
@@ -223,11 +208,13 @@ def _enrich_llm_priorities(raw_list: list[dict], workload: dict) -> list[dict]:
             continue
         text = " ".join(str(p.get(k) or "") for k in ("title", "why", "action"))
         cat = str(p.get("category") or "").strip()
+        # 首页不需要 A 档位推荐提醒：无论模型是否输出，直接过滤掉。
+        if cat == "tier_a" or (cat not in CATEGORY_META
+                               and any(k in text for k in ("A档", "A 档", "高分", "高匹配"))):
+            continue
         if cat not in CATEGORY_META:
             if any(k in text for k in ("面试", "Offer", "offer", "签约", "初筛通过", "停滞", "管道")):
                 cat = "interview_flow"
-            elif any(k in text for k in ("A档", "A 档", "高分", "高匹配", "定档", "档位")):
-                cat = "tier_a"
             elif any(k in text for k in ("岗位", "归岗")):
                 cat = "pending_job"
             elif any(k in text for k in ("缺失", "补齐", "补信息", "联系方式", "字段")):
@@ -260,12 +247,12 @@ def _llm_priorities(workload: dict) -> dict | None:
         return [{k: it.get(k) for k in keys}
                 for it in (items or [])[:limit]]
 
+    stats = dict(workload.get("counts") or {})
+    stats.pop("high_score", None)
     payload = {
         "日期": f"{datetime.now():%Y-%m-%d}",
-        "统计": workload["counts"],
+        "统计": stats,
         "停滞判定天数": workload["stuck_days"],
-        "建议档A未确认": _brief(workload["items"]["high_score"],
-                        ["name", "score", "tier_suggested", "job_title"]),
         "停滞投递": _brief(workload["items"]["stuck"],
                        ["name", "stage", "since", "job_title"]),
         "信息缺失": _brief(workload["items"]["needs_review"], ["name", "since"]),
@@ -285,7 +272,8 @@ def _llm_priorities(workload: dict) -> dict | None:
 def build(conn, stuck_days: int = 7, use_llm: bool = True) -> dict:
     """生成今日摘要（不落库；调用方决定是否保存）。"""
     workload = db.pending_workload(conn, stuck_days=stuck_days)
-    stats = workload["counts"]
+    stats = dict(workload["counts"])
+    stats.pop("high_score", None)       # A 档推荐提醒不在首页待办中展示
     total = sum(stats.values())
 
     llm_out = _llm_priorities(workload) if use_llm else None

@@ -7857,11 +7857,6 @@ def api_proposals(status: str | None = None, x_tp_token: str | None = Header(def
     require(s, "read")
     conn = db.connect(DB_PATH)
     try:
-        _dismissed = db.dismiss_auto_stage_proposals(conn)
-        if _dismissed:
-            db.add_audit(conn, "proposal", "*", "dismiss_auto_stage", "",
-                         f"过滤 {_dismissed} 条阶段推进类系统提醒提案（保留在历史记录中）",
-                         "system", "system")
         items = db.list_proposals(conn, status=status, limit=100)
         # 界面上要把提案里的姓名做成"点击跳档案"的链接。提案表只存
         # `summary`（人看的文字）和 `args`（执行参数），没有统一的
@@ -8383,36 +8378,25 @@ def api_settings_set(req: SettingsReq,
         if _eff_u == "minute" and _eff_e < 5:
             raise HTTPException(status_code=422, detail="按分钟自动收取的最小间隔为 5 分钟")
         if getattr(req, "auto_insight_on_ingest", None) is not None:
-            db.set_setting(conn, AUTO_INSIGHT_KEY, bool(req.auto_insight_on_ingest))
+            db.set_setting(conn, AUTO_INSIGHT_KEY, bool(req.auto_insight_on_ingest), commit=False)
         if getattr(req, "pipeline_overdue_days", None) is not None:
-            # v1.25.7：投递管道超期阈值（标红口径）——1~365 天
             _od = int(req.pipeline_overdue_days)
-            if not (1 <= _od <= 365):
-                raise HTTPException(status_code=422, detail="超期天数应在 1-365 之间")
-            db.set_setting(conn, "pipeline_overdue_days", _od)
+            db.set_setting(conn, "pipeline_overdue_days", _od, commit=False)
         if getattr(req, "ingest_concurrency", None) is not None:
             _ic = int(req.ingest_concurrency)
-            if not (1 <= _ic <= 4):
-                raise HTTPException(status_code=422, detail="入库并发应在 1-4 之间")
-            db.set_setting(conn, "ingest_concurrency", _ic)
+            db.set_setting(conn, "ingest_concurrency", _ic, commit=False)
         if getattr(req, "analysis_concurrency", None) is not None:
             _ac = int(req.analysis_concurrency)
-            if not (1 <= _ac <= 6):
-                raise HTTPException(status_code=422, detail="分析并发应在 1-6 之间")
-            db.set_setting(conn, "analysis_concurrency", _ac)
+            db.set_setting(conn, "analysis_concurrency", _ac, commit=False)
         if getattr(req, "auto_ingest_mail", None) is not None:
-            db.set_setting(conn, AUTO_MAIL_KEY, bool(req.auto_ingest_mail))
+            db.set_setting(conn, AUTO_MAIL_KEY, bool(req.auto_ingest_mail), commit=False)
         if getattr(req, "auto_ingest_every", None) is not None:
             _ae = int(req.auto_ingest_every)
-            if not (1 <= _ae <= 999):
-                raise HTTPException(status_code=422, detail="自动收取间隔应在 1-999 之间")
-            db.set_setting(conn, AUTO_MAIL_EVERY_KEY, _ae)
+            db.set_setting(conn, AUTO_MAIL_EVERY_KEY, _ae, commit=False)
         if getattr(req, "auto_ingest_unit", None) is not None:
             _au = str(req.auto_ingest_unit or "").strip()
-            if _au not in ("minute", "hour", "day"):
-                raise HTTPException(status_code=422,
-                                    detail="自动收取单位只能是 minute / hour / day")
-            db.set_setting(conn, AUTO_MAIL_UNIT_KEY, _au)
+            db.set_setting(conn, AUTO_MAIL_UNIT_KEY, _au, commit=False)
+        conn.commit()
         after = _settings(conn)
         _ai_before = bool(before.get("auto_insight_on_ingest"))
         _ai_after = bool(after.get("auto_insight_on_ingest"))
@@ -9585,6 +9569,37 @@ def _backfill_insights(limit: int = 50) -> int:
 
 
 @app.on_event("startup")
+def _startup_housekeeping() -> None:
+    """启动时一次性清理历史低价值提案，并在后台刷新邮件规则缓存（不在 GET 中写库）。"""
+    try:
+        conn = db.connect(DB_PATH)
+        try:
+            n1 = db.dismiss_auto_stage_proposals(conn)
+            n2 = db.dismiss_routine_mail_proposals(conn)
+            if n1 or n2:
+                db.add_audit(conn, "proposal", "*", "startup_cleanup", "",
+                             f"启动清理历史低价值提案：阶段推进 {n1} 条、普通邮件 {n2} 条",
+                             "system", "system")
+        finally:
+            conn.close()
+    except Exception as exc:                           # noqa: BLE001
+        print(f"[startup] 提案清理失败：{exc}", file=sys.stderr)
+
+    def _refresh_mail_rules() -> None:
+        try:
+            conn = db.connect(DB_PATH)
+            try:
+                mail_agent_mod.refresh_rule_rows(conn)
+            finally:
+                conn.close()
+        except Exception as exc:                       # noqa: BLE001
+            print(f"[startup] 邮件规则缓存刷新失败：{exc}", file=sys.stderr)
+
+    threading.Thread(target=_refresh_mail_rules, name="mail-rule-refresh",
+                     daemon=True).start()
+
+
+@app.on_event("startup")
 def _startup_daily_task() -> None:
     """每日业务巡检：补存量分析 + 生成今日摘要 + 产出主动提案。
 
@@ -10078,7 +10093,6 @@ def api_mail_agent_inbox(limit: int = 20, important_only: bool = False,
     lim = max(1, min(int(limit or 20), 100))
     conn = db.connect(DB_PATH)
     try:
-        mail_agent_mod.refresh_rule_rows(conn)
         total_row = conn.execute(
             "SELECT COUNT(*) AS n FROM email_messages WHERE COALESCE(message_id,'') != ''").fetchone()
         total_all = int(total_row["n"] or 0) if total_row else 0
@@ -10139,7 +10153,7 @@ def api_mail_agent_inbox(limit: int = 20, important_only: bool = False,
 def api_mail_agent_message(message_id: str = Query(default=""),
                            x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                            x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
-    """查看单封收件的完整原文（供收件箱「查看全文」使用）。"""
+    """查看单封收件的完整原文（供收件箱「查看原件」使用）。"""
     s = _session(x_tp_token, x_tp_role)
     require(s, "chat")
     mid = str(message_id or "").strip()
@@ -10148,11 +10162,26 @@ def api_mail_agent_message(message_id: str = Query(default=""),
     conn = db.connect(DB_PATH)
     try:
         row = conn.execute(
-            "SELECT message_id, from_addr, subject, received_at, body_text, has_attachment "
-            "FROM email_messages WHERE message_id = ? LIMIT 1", (mid,)
+            """SELECT message_id, from_addr, subject, received_at, body_text, body_html,
+                      has_attachment, attachment_skipped_json
+               FROM email_messages WHERE message_id = ? LIMIT 1""", (mid,)
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="未找到该邮件记录")
+        html = ""
+        if row["body_html"]:
+            try:
+                html = mail_template_mod.sanitize_email_html(str(row["body_html"]))
+            except Exception:                              # noqa: BLE001
+                html = ""
+        attachments: list[str] = []
+        try:
+            raw_atts = json.loads(row["attachment_skipped_json"] or "[]")
+            if isinstance(raw_atts, list):
+                attachments = [str(x.get("filename") or x.get("name") or "") for x in raw_atts
+                               if isinstance(x, dict) and (x.get("filename") or x.get("name"))]
+        except Exception:                                  # noqa: BLE001
+            attachments = []
         return {
             "ok": True,
             "message_id": row["message_id"],
@@ -10160,6 +10189,8 @@ def api_mail_agent_message(message_id: str = Query(default=""),
             "subject": row["subject"] or "",
             "received_at": row["received_at"] or "",
             "body_text": row["body_text"] or "",
+            "body_html": html,
+            "attachments": attachments,
             "has_attachment": bool(row["has_attachment"]),
         }
     finally:
@@ -10358,7 +10389,7 @@ def _mail_ai_rule_fallback(cand: dict, app0: dict, job_title: str,
         subject = f"录用与签约跟进｜{job_title or '招聘岗位'} - {name}"
         body = (
             f"{name}您好：\n\n"
-            f"很高兴通知您通过我单位{job_txt}岗位的相关评估。现就后续录用及签约事宜与您沟通：【待填：Offer/签约细节与截止时间】。\n\n"
+            f"很高兴通知您通过我单位{job_txt}岗位的相关评估。现就「{ins_txt}」与您沟通：【待填：Offer/签约细节与截止时间】。\n\n"
             "如有任何疑问，欢迎随时回复邮件联系。"
         )
     elif ins_txt and not re.search(r"面试|邀约|约面|复试|终面", ins_txt):

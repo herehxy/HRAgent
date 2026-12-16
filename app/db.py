@@ -5317,6 +5317,30 @@ def dismiss_auto_stage_proposals(conn: sqlite3.Connection) -> int:
     return int(cur.rowcount or 0)
 
 
+def dismiss_routine_mail_proposals(conn: sqlite3.Connection) -> int:
+    """过滤历史遗留的「普通投递/通知邮件」待办提案（只有需要处理的邮件才生成待办）。"""
+    cur = conn.execute(
+        """UPDATE proposals
+           SET status='已忽略', decided_by='system', decided_at=?,
+               result='普通投递/通知邮件无需待办'
+           WHERE status='待确认' AND tool='add_note'
+             AND dedup_key LIKE 'mail_todo:%'
+             AND (
+               summary LIKE '%· 投递简历%' OR summary LIKE '%· 通知%'
+               OR EXISTS (
+                 SELECT 1 FROM mail_agent_analysis a
+                 WHERE ('mail_todo:' || a.message_id) = proposals.dedup_key
+                   AND a.intent IN ('application', 'notification')
+               )
+             )""",
+        (now(),))
+    conn.execute(
+        "UPDATE mail_agent_analysis SET proposal_id=0 "
+        "WHERE intent IN ('application', 'notification') AND COALESCE(proposal_id, 0) != 0")
+    conn.commit()
+    return int(cur.rowcount or 0)
+
+
 def recent_proposal_exists(conn: sqlite3.Connection, dedup_key: str, days: int = 7) -> bool:
     """去重窗口：同一 dedup_key 在 N 天内出现过（不论是否已处理）就不再重复提。"""
     if not dedup_key:
@@ -7280,12 +7304,13 @@ def get_setting(conn: sqlite3.Connection, key: str, default=None):
         return row["v"]
 
 
-def set_setting(conn: sqlite3.Connection, key: str, value) -> None:
+def set_setting(conn: sqlite3.Connection, key: str, value, *, commit: bool = True) -> None:
     conn.execute(
         "INSERT INTO settings (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
         (key, json.dumps(value, ensure_ascii=False)),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 # ============================================================
