@@ -8412,4 +8412,103 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 .cp-a pre{max-width:100%;overflow:auto}
 .cp-a table{max-width:100%}
 
+
+
+/* 76. 档案头部「人员基本信息」区域统一规范：按钮/标签/字段同高同圆角同字号 */
+.dhead.profile-head{
+  padding:16px 18px 14px!important;container-type:inline-size;
+}
+.dhead.profile-head .dmain{
+  flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;
+}
+.dhead.profile-head .namerow{
+  gap:8px!important;align-items:center!important;min-width:0;flex-wrap:wrap!important;
+}
+.dhead.profile-head .dname{white-space:nowrap;flex:0 0 auto}
+.dhead.profile-head .dhead-flow{
+  margin-left:auto;display:flex;align-items:center;gap:8px!important;
+}
+.dhead.profile-head .dhead-act{
+  gap:8px!important;align-items:center!important;
+}
+.dhead.profile-head .dhead-act .dact{
+  display:flex;align-items:center;gap:8px!important;flex-wrap:wrap;margin:0;
+}
+.dhead.profile-head .dhead-act .btn,
+.dhead.profile-head .dhead-act .stagesel{
+  height:32px!important;min-height:32px!important;line-height:1!important;
+  padding:0 12px!important;border-radius:8px!important;
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:4px!important;
+  font-size:calc(13px * var(--ui-fs, 1))!important;font-weight:500!important;
+  box-sizing:border-box!important;vertical-align:middle;
+}
+.dhead.profile-head .dhead-act .btn.primary,
+.dhead.profile-head .dhead-act .btn.review-pending,
+.dhead.profile-head .dhead-act .btn.btn-green{
+  font-weight:600!important;
+}
+/* 宽屏右侧副驾已有「重新分析」入口，头部兜底按钮保持按断点显隐 */
+.dhead.profile-head .dhead-act .btn.ai-fallback{display:none!important}
+@media (max-width:1399px){
+  .dhead.profile-head .dhead-act .btn.ai-fallback{display:inline-flex!important}
+}
+.dhead.profile-head .dhead-flow .stagesel{
+  min-width:104px!important;max-width:136px!important;
+}
+.dhead.profile-head .dhead-flow .btn{min-width:72px}
+.dhead.profile-head .dhead-flow{min-width:0}
+.dhead.profile-head .dhead-quick{width:100%;margin-left:0}
+.dhead.profile-head .dhead-quick .dact{
+  display:flex!important;flex-wrap:wrap!important;gap:8px!important;width:100%;
+  justify-content:flex-start!important;
+}
+.dhead.profile-head .dhead-quick .btn{
+  flex:0 1 calc(50% - 4px);min-width:0!important;width:auto;
+}
+.dhead.profile-head .dhead-quick .dact[data-count="1"] .btn{
+  flex:1 1 100%;width:auto;min-width:0!important;
+}
+@container (min-width:480px){
+  .dhead.profile-head .dhead-quick .dact[data-count="2"] .btn,
+  .dhead.profile-head .dhead-quick .dact[data-count="3"] .btn{
+    flex:1 1 0;width:auto;min-width:0!important;
+  }
+}
+@container (min-width:700px){
+  .dhead.profile-head .dhead-flow{margin-left:auto}
+  .dhead.profile-head .dhead-quick{
+    width:auto;margin-left:auto;flex:0 0 auto;
+  }
+  .dhead.profile-head .dhead-quick .dact{
+    width:auto;flex-wrap:nowrap!important;justify-content:flex-end!important;
+  }
+  .dhead.profile-head .dhead-quick .dact .btn{
+    flex:0 0 auto;width:104px;min-width:104px!important;
+  }
+}
+.dhead.profile-head .dmeta{
+  gap:8px 12px!important;align-items:center!important;
+}
+.dhead.profile-head .dmeta .edv{
+  height:32px!important;min-height:32px!important;line-height:1!important;
+  padding:0 12px!important;border-radius:999px!important;
+  display:inline-flex!important;align-items:center!important;
+  font-size:calc(14px * var(--ui-fs, 1))!important;
+  box-sizing:border-box!important;
+}
+.dhead.profile-head .dmeta .chipl,
+#detail .dhead.profile-head .dmeta.dmeta2 .chipl{
+  height:32px!important;line-height:1!important;
+  padding:0 12px!important;border-radius:8px!important;
+  display:inline-flex!important;align-items:center!important;
+  font-size:calc(13px * var(--ui-fs, 1))!important;
+  margin:0!important;box-sizing:border-box!important;
+}
+.dhead.profile-head .dmeta.dmeta2{
+  margin-top:4px!important;gap:8px 12px!important;
+}
+.dhead.profile-head .dmeta2-tags{
+  gap:8px!important;align-items:center!important;
+}
+
 """

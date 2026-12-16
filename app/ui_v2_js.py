@@ -2925,19 +2925,22 @@ function fullDetail(d){
   var headFlow = '<div class="dhead-act dhead-flow">' + flowAct + '</div>';
 
   /* 第三行右侧的身份快捷动作（复制信息 / 推进初筛 / 复核 / 写邮件）。 */
-  var headQuick = '<div class="dhead-act dhead-quick"><div class="dact dact-quick">' +
-    '<button class="btn ghost" onclick="copyBasicInfo()" ' +
-      'title="复制姓名 / 性别 / 电话 / 邮箱为纯文本">复制信息</button>' +
-    (d.application_id && stage === (STAGE_CFG.default_stage || '新投递')
-      ? '<button class="btn primary sm" id="btnAdv">推进初筛通过</button>' : '') +
-    (d.application_id
-      ? '<button class="btn ' + (isReviewed ? 'reviewed' : 'review-pending') + '" id="btnReview" '
+  var quickBtns = [];
+  quickBtns.push('<button class="btn ghost" onclick="copyBasicInfo()" ' +
+      'title="复制姓名 / 性别 / 电话 / 邮箱为纯文本">复制信息</button>');
+  if(d.application_id && stage === (STAGE_CFG.default_stage || '新投递')){
+    quickBtns.push('<button class="btn primary" id="btnAdv">推进初筛通过</button>');
+  }
+  if(d.application_id){
+    quickBtns.push('<button class="btn ' + (isReviewed ? 'reviewed' : 'review-pending') + '" id="btnReview" '
         + 'data-undo="' + (isReviewed ? '1' : '0') + '" '
         + 'title="' + (isReviewed ? '已复核 · 点击撤销复核' : '标记这个人的档案已经复核过') + '">'
-        + (isReviewed ? '✓ 已复核' : '标记已复核') + '</button>' : '') +
-    '<button class="btn btn-green" onclick="mailFor(' + d.id + ')" ' +
-      'title="跳到写邮件页，自动带出这个人的收件人、姓名与档案里填过的面试信息">✉ 写邮件</button>' +
-    '</div></div>';
+        + (isReviewed ? '✓ 已复核' : '标记已复核') + '</button>');
+  }
+  quickBtns.push('<button class="btn btn-green" onclick="mailFor(' + d.id + ')" ' +
+      'title="跳到写邮件页，自动带出这个人的收件人、姓名与档案里填过的面试信息">写邮件</button>');
+  var headQuick = '<div class="dhead-act dhead-quick"><div class="dact dact-quick" data-count="' +
+    quickBtns.length + '">' + quickBtns.join('') + '</div></div>';
 
   /* 面试时间的固定候选：按候选人学历生成 30/50 分钟时段，再合并系统字典。
      当前值不在候选里就落到「手动输入」，不会丢掉档案里已有的原文。 */
