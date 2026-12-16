@@ -17,11 +17,9 @@ from . import auth, db, recruit as recruit_mod, stages as stages_mod
 def _tiers() -> dict:
     """读 config/tiers.json（动作层要用；不 import server 以免循环依赖）。"""
     import json as _json
-    import os as _os
-    _p = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
-                       "config", "tiers.json")
+    from . import paths as _paths
     try:
-        with open(_p, encoding="utf-8") as _f:
+        with open(_paths.cfg("tiers.json"), encoding="utf-8") as _f:
             return _json.load(_f)
     except (OSError, ValueError):
         return {}
@@ -51,6 +49,9 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
 
         tool = p["tool"]
         args = db.open_sensitive_args(p.get("args") or {})
+        _pre_err = _check_pre_image(conn, args)
+        if _pre_err:
+            return {"ok": False, "error": _pre_err}
         result: dict = {"ok": True, "proposal_id": proposal_id, "tool": tool}
 
         if tool == "set_stage":
@@ -276,11 +277,25 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
         elif tool == "save_mail_config":
             if not auth.can(role, "settings"):
                 return _denied(conn, p, operator, role, "settings")
-            cfg = dict(args.get("config") or {})
-            _write_repo_config("mailbox.json", cfg)
-            _audit_config(conn, "mail", cfg, operator, role)
-            result["after"] = {"changed_keys": sorted(
-                k for k in cfg if k.lower() != "password")}
+            from . import mailbox as _mb
+            raw = dict(args.get("config") or {})
+            smtp = dict(raw.get("smtp") or {}) if isinstance(raw.get("smtp"), dict) else {}
+            if not smtp:
+                # 兼容旧提案：历史上工具把 user/host/port/ssl 拍平放在顶层
+                for k in ("user", "host", "port", "ssl", "from_name", "reply_to"):
+                    if raw.get(k) is not None:
+                        smtp[k] = raw[k]
+            smtp.pop("password", None)
+            pw = str(args.get("password") or raw.get("password") or "")
+            # 统一走 mailbox.save_config（深合并 smtp 子对象、剥离密码字段），
+            # 授权码单独写入 smtp.secret（0600），绝不进 mailbox.json。
+            _mb.save_config({"smtp": smtp})
+            if pw:
+                _mb.write_smtp_secret(pw)
+            _audit_config(conn, "mail", {"smtp": smtp, **({"password": "***"} if pw else {})},
+                          operator, role)
+            changed_keys = sorted(smtp.keys()) + (["password"] if pw else [])
+            result["after"] = {"changed_keys": changed_keys}
 
         elif tool == "save_mailbox_config":
             if not auth.can(role, "settings"):
@@ -412,6 +427,45 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
                          "；".join(f"{k}={v}" for k, v in st.items()), operator, role)
             result["after"] = {"changed": sorted(st)}
 
+        elif tool == "save_model_config":
+            if not auth.can(role, "settings"):
+                return _denied(conn, p, operator, role, "settings")
+            from .agent import llm as _llm
+            cfg = dict(args.get("config") or {})
+            try:
+                r = _llm.save_cfg(
+                    base_url=cfg.get("base_url") or None,
+                    model=cfg.get("model") or None,
+                    api_key=cfg.get("api_key") or None,
+                    enabled=cfg.get("enabled") if isinstance(cfg.get("enabled"), bool) else None,
+                    context_window=cfg.get("context_window")
+                    if cfg.get("context_window") not in (None, "") else None,
+                    thinking=cfg.get("thinking") if isinstance(cfg.get("thinking"), bool) else None,
+                )
+            except (ValueError, OSError) as exc:
+                return {"ok": False, "error": f"保存模型配置失败：{exc}"}
+            safe_cfg = {k: v for k, v in cfg.items()
+                        if str(k).lower() not in ("api_key", "apikey", "key", "token")}
+            if cfg.get("api_key"):
+                safe_cfg["api_key"] = "***"
+            _audit_config(conn, "model", safe_cfg, operator, role)
+            result["after"] = {"changed": r.get("changed") or []}
+
+        elif tool == "remember_preference":
+            if not auth.can(role, "propose"):
+                return _denied(conn, p, operator, role, "propose")
+            text = str(args.get("text") or "").strip()[:500]
+            if not text:
+                return {"ok": False, "error": "要记住的内容为空"}
+            items = db.get_user_memory(conn, operator)
+            if text not in items:
+                items.append(text)
+            items = items[-20:]
+            db.set_user_memory(conn, operator, items)
+            db.add_audit(conn, "settings", f"user_memory:{operator}", "update",
+                         "", f"HR 确认助手记住：{text[:200]}", operator, role)
+            result["after"] = {"saved": text, "count": len(items)}
+
         elif tool == "update_interview_dict":
             if not auth.can(role, "settings"):
                 return _denied(conn, p, operator, role, "settings")
@@ -423,8 +477,8 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             result["after"] = {"changed_keys": sorted(patch)}
 
         elif tool == "update_candidate_fields":
-            if not auth.can(role, "chat"):
-                return _denied(conn, p, operator, role, "chat")
+            if not auth.can(role, "edit_candidate"):
+                return _denied(conn, p, operator, role, "edit_candidate")
             cid = int(args["candidate_id"])
             fields = dict(args.get("fields") or {})
             if not fields:
@@ -479,8 +533,8 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             result["after"] = {"candidate_id": cid, "changed": sorted(changed)}
 
         elif tool == "reanalyze_candidate":
-            if not auth.can(role, "chat"):
-                return _denied(conn, p, operator, role, "chat")
+            if not auth.can(role, "ingest"):
+                return _denied(conn, p, operator, role, "ingest")
             r = _reanalyze_one(conn, int(args["candidate_id"]), operator, role)
             if not r.get("ok"):
                 return {"ok": False, "error": r.get("error")}
@@ -488,8 +542,8 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
                                "note": r.get("note")}
 
         elif tool == "reanalyze_batch":
-            if not auth.can(role, "chat"):
-                return _denied(conn, p, operator, role, "chat")
+            if not auth.can(role, "ingest"):
+                return _denied(conn, p, operator, role, "ingest")
             r = _reanalyze_many(conn, [int(x) for x in (args.get("candidate_ids") or [])],
                                 int(args.get("limit") or 50), operator, role)
             result["after"] = {"done": r.get("done"), "failed": r.get("failed")}
@@ -561,27 +615,31 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
         elif tool == "remove_source_files":
             if not auth.can(role, "ingest"):
                 return _denied(conn, p, operator, role, "ingest")
-            r = _move_source_files([str(x) for x in (args.get("names") or [])],
-                                   to_trash=True)
+            from . import source_files as _sf
+            r = _sf.remove_sources(db_path, [str(x) for x in (args.get("names") or [])],
+                                   operator, role)
+            if r.get("error"):
+                return {"ok": False, "error": r["error"]}
             result["after"] = r
 
         elif tool == "restore_source_files":
             if not auth.can(role, "ingest"):
                 return _denied(conn, p, operator, role, "ingest")
-            r = _move_source_files([str(x) for x in (args.get("names") or [])],
-                                   to_trash=False)
+            from . import source_files as _sf
+            r = _sf.restore_sources(db_path, [str(x) for x in (args.get("names") or [])],
+                                    operator, role)
             result["after"] = r
 
         elif tool == "rebuild_brief":
-            if not auth.can(role, "read"):
-                return _denied(conn, p, operator, role, "read")
+            if not auth.can(role, "propose"):
+                return _denied(conn, p, operator, role, "propose")
             from .agent import brief as _brief
             payload = _brief.build_and_save(conn, use_llm=bool(args.get("use_llm")))
             result["after"] = {"headline": payload.get("headline")}
 
         elif tool == "clear_chat_history":
-            if not auth.can(role, "chat"):
-                return _denied(conn, p, operator, role, "chat")
+            if not auth.can(role, "settings"):
+                return _denied(conn, p, operator, role, "settings")
             n = 0
             try:
                 cur = conn.execute("DELETE FROM agent_chat WHERE session_id = ?",
@@ -886,8 +944,8 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             result["after"] = r
 
         elif tool == "manage_avatar":
-            if not auth.can(role, "chat"):
-                return _denied(conn, p, operator, role, "chat")
+            if not auth.can(role, "settings"):
+                return _denied(conn, p, operator, role, "settings")
             import base64
             import io
             import os as _os
@@ -969,13 +1027,13 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             result["after"] = {"job_id": jid, "changed": sorted(patch)}
 
         elif tool == "restore_chat_history":
-            if not auth.can(role, "chat"):
-                return _denied(conn, p, operator, role, "chat")
+            if not auth.can(role, "propose"):
+                return _denied(conn, p, operator, role, "propose")
             result["after"] = db.restore_chat(conn, operator=operator, role=role)
 
         elif tool == "truncate_chat":
-            if not auth.can(role, "chat"):
-                return _denied(conn, p, operator, role, "chat")
+            if not auth.can(role, "propose"):
+                return _denied(conn, p, operator, role, "propose")
             out = db.truncate_conversation(
                 conn, str(args["conversation_id"]), operator,
                 int(args["before_run_id"]), actor=operator, role=role)
@@ -984,8 +1042,8 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             result["after"] = out
 
         elif tool == "manage_conversation":
-            if not auth.can(role, "chat"):
-                return _denied(conn, p, operator, role, "chat")
+            if not auth.can(role, "propose"):
+                return _denied(conn, p, operator, role, "propose")
             action = str(args.get("action") or "").strip().lower()
             cid = str(args.get("conversation_id") or "").strip()
             if action == "rename":
@@ -1075,18 +1133,47 @@ def _denied(conn, proposal, operator, role, perm) -> dict:
 # 这些是"确认之后怎么真的落库"的实现。放在 actions.py 而不是 server.py，
 # 因为 actions 是**唯一**允许写库的路径（模型拿不到直接写库的口子）。
 
-def _repo_path(*rel: str) -> str:
-    """仓库根下的路径。actions 不 import server（会循环依赖），自己按 __file__ 推。"""
-    import os as _os
-    return _os.path.join(_os.path.dirname(_os.path.dirname(
-        _os.path.abspath(__file__))), *rel)
+def _check_pre_image(conn, args: dict) -> str | None:
+    """执行前对比提案创建时快照；目标数据已变化则拒绝执行，避免覆盖新改动。"""
+    pre = args.get("_pre_image") if isinstance(args, dict) else None
+    if not isinstance(pre, dict):
+        return None
+    table = str(pre.get("table") or "")
+    if table not in ("applications", "candidates", "jobs"):
+        return None
+    try:
+        rid = int(pre.get("id"))
+    except (TypeError, ValueError):
+        return None
+    vals = pre.get("values") or {}
+    if not isinstance(vals, dict) or not vals:
+        return None
+    cols = [k for k in vals if str(k).isalpha() or str(k).replace("_", "").isalnum()]
+    if len(cols) != len(vals) or not cols:
+        return None
+    row = conn.execute(
+        f"SELECT {','.join(cols)} FROM {table} WHERE id = ?", (rid,)).fetchone()
+    if not row:
+        return "提案对应的记录已不存在，本次未执行"
+    for k in cols:
+        cur_v = row[k] if row[k] is not None else ""
+        old_v = vals.get(k) if vals.get(k) is not None else ""
+        if str(cur_v) != str(old_v):
+            return ("提案创建后相关数据已被修改，继续执行会覆盖新的改动；"
+                    "本次未执行，请刷新后重新发起提案。")
+    return None
 
 
 def _write_repo_config(name: str, cfg: dict) -> None:
-    """整体写一个 config/*.json（保留原有其它键）。"""
+    """整体写一个 config/*.json（保留原有其它键）。
+
+    路径统一走 `paths.cfg()`（尊重 `TP_USER_HOME` / `TP_CONFIG_DIR`），
+    不再按 `__file__` 上溯 —— 打包安装后那样会写进 `_internal/config`。
+    """
     import json as _json
     import os as _os
-    p = _repo_path("config", name)
+    from . import paths as _paths
+    p = _paths.cfg(name)
     _os.makedirs(_os.path.dirname(p), exist_ok=True)
     cur = {}
     try:
@@ -1166,8 +1253,9 @@ def _reanalyze_many(conn, ids: list[int], limit: int, operator: str, role: str) 
 
 def _jd_default() -> dict:
     import json as _json
+    from . import paths as _paths
     try:
-        with open(_repo_path("config", "jd.json"), encoding="utf-8") as fh:
+        with open(_paths.cfg("jd.json"), encoding="utf-8") as fh:
             return _json.load(fh) or {}
     except (OSError, ValueError):
         return {}

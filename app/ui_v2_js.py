@@ -176,9 +176,17 @@ async function fileUrl(url, kind, opts){
   if(opts) for(var k in opts){
     if(Object.prototype.hasOwnProperty.call(opts, k)) body[k] = opts[k];
   }
-  var r = await api('/api/files/sign', {method:'POST',
-    headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
-  return (r && r.url) ? r.url : url;
+  try{
+    var r = await api('/api/files/sign', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+    if(r && !r.__err && r.url) return r.url;
+    var msg = (r && (r.__err || r.error || r.detail)) || '获取文件访问票据失败';
+    toast('文件打开失败：' + String(msg), 'danger');
+    return null;
+  }catch(e){
+    toast('文件打开失败：' + String((e && e.message) || e), 'danger');
+    return null;
+  }
 }
 
 function esc(s){
@@ -1584,11 +1592,7 @@ function dismissOvTodo(idx){
   var list = window.OV_TODOS || [];
   var item = list[idx];
   if(!item) return;
-  try{
-    var m = briefDismissedMap();
-    m[String(item.title || '')] = 1;
-    localStorage.setItem('tp_brief_dismiss_' + todayStamp(), JSON.stringify(m));
-  }catch(e){}
+  dismissBrief(String(item.title || ''));
   list.splice(idx, 1);
   renderOverviewTodoCenter();
   toast('已忽略（今日生效）');
@@ -2388,6 +2392,7 @@ async function openMailAtt(sid, idx, inline){
   try{
     var u = await fileUrl('/api/mail/sends/' + Number(sid) + '/attachment?i=' + Number(idx),
                           'mail_send', {id: sid, index: idx, inline: inline ? 1 : 0});
+    if(!u){ if(w) try{ w.close(); }catch(_e){} return; }
     if(w) w.location.href = u; else window.location.href = u;
   }catch(e){
     if(w) try{ w.close(); }catch(_e){}
@@ -3600,6 +3605,11 @@ async function copilotRun(cid, action, question){
   if(srcEl){ srcEl.hidden = true; srcEl.textContent = ''; srcEl.className = 'copilot-source'; }
   var input = document.getElementById('copilotInput');
   if(input && action === 'custom') input.value = '';
+  /* 客户端生成/复用会话 ID，停止按钮才能在后端取消正在进行的模型/工具调用 */
+  if(!COPILOT_STATE.session_id){
+    COPILOT_STATE.session_id = 'copilot-' + cid + '-' + Date.now().toString(36)
+      + Math.random().toString(36).slice(2, 8);
+  }
   var body = {
     action: action || 'custom',
     question: question || '',
@@ -3696,6 +3706,15 @@ async function copilotRun(cid, action, question){
 }
 function copilotStop(){
   var box = document.getElementById('copilotResult');
+  var _stopCid = COPILOT_STATE.cid, _stopSid = COPILOT_STATE.session_id;
+  if(_stopCid && _stopSid){
+    try{
+      fetch('/api/agent/candidate/' + _stopCid + '/copilot/stop', {
+        method: 'POST', headers: hdr({'Content-Type': 'application/json'}),
+        body: JSON.stringify({session_id: _stopSid})
+      }).catch(function(){});
+    }catch(e){}
+  }
   if(COPILOT_STATE.ctrl){ try{ COPILOT_STATE.ctrl.abort(); }catch(e){} }
   COPILOT_STATE.ctrl = null;
   COPILOT_STATE.seq += 1;
@@ -4207,7 +4226,23 @@ var rv = document.getElementById('btnReview');
 
 /* 刷新详情时保留当前页签和滚动位置：改档/改阶段/改结论等按钮动作只更新当前档案，
    不再重建整页（不走骨架屏、不重绘左侧列表、不触发整块入场动画）。 */
-async function refreshDetailKeepCockpit(){
+function _detailFormDirty(){
+  try{
+    var diff = formDiff();
+    return !!(Object.keys(diff.基本信息).length ||
+              Object.keys(diff.面试与录用).length ||
+              diff.备注 !== null);
+  }catch(e){ return false; }
+}
+async function refreshDetailKeepCockpit(opts){
+  opts = opts || {};
+  if(!opts.force && _detailFormDirty()){
+    var _ok = await askConfirm({
+      title: '有未保存的修改',
+      body: '当前档案有尚未保存的修改，继续刷新会丢弃这些修改。',
+      okText: '丢弃并继续', cancelText: '返回保存'});
+    if(!_ok) return;
+  }
   var tabEl = document.querySelector('.cockpit-tab.on');
   var tab = tabEl ? tabEl.getAttribute('data-cockpit-tab') : '';
   var box = document.getElementById('detail');
@@ -4466,7 +4501,7 @@ function dictItemsRow(key, label, items){
   }[key] || [];
   var presetHtml = (!list.length && presets.length)
     ? '<div class="dict-presets"><span>快速添加：</span>' + presets.map(function(p){
-        return '<button type="button" class="dict-preset" onclick="dictAddPreset(\'' + key + '\',\'' + esc(p) + '\')">+ ' + esc(p) + '</button>';
+        return '<button type="button" class="dict-preset" onclick="dictAddPreset(' + jq(key) + ',' + jq(p) + ')">+ ' + esc(p) + '</button>';
       }).join('') + '</div>'
     : '';
   return '<div class="dict-card">' +
@@ -4571,6 +4606,9 @@ var __progTimer = null;
 /* 进度弹窗代际：关窗/开新窗时递增。在途 tick 回来后若代际已变，
    不能再清掉新弹窗的 timer，也不能调用旧阶段的 onDone。 */
 var PROG_GEN = 0;
+/* 后台任务（收取/发信）进行中允许点击空白或 × 隐藏进度窗：
+   轮询停止，任务继续在服务端运行；对应按钮保持「进行中（点此看进度）」，
+   点击即可重新挂回进度窗并恢复轮询。 */
 var __ingestTask = null;   /* {taskId, label, source, phase:'fetch'|'insight'} */
 var __ingesting = false;
 var INGEST_BLOCKED = null;  /* {uid, message_id} */
@@ -4664,7 +4702,7 @@ function progressModal(taskId, opts){
       (o.stoppable
         ? '<div class="prog-foot">' +
             '<span class="hint">读完当前文件后停下，已处理内容会保留</span>' +
-            '<button type="button" class="btn danger" id="progStopBtn" onclick="progressStop(\'' + esc(taskId) + '\')">停止任务</button>' +
+            '<button type="button" class="btn danger" id="progStopBtn" onclick="progressStop(' + jq(taskId) + ')">停止任务</button>' +
           '</div>'
         : '') +
     '</div>');
@@ -4837,7 +4875,6 @@ async function restoreIngestState(){
 }
 /* 读取阶段结束（正常/停止/出错都到这里） */
 function ingestFetchDone(label, fr){
-  setIngestBusy(false);
   /* ⚠️ **两阶段接力**（2026-10-21 修复）：收取阶段完成后，report 里带
      `insight_task_id`，界面原地切到「逐条分析」再轮询一次。
      但**第二次回来的 r 是分析任务的进度，它没有 report** ——
@@ -4850,6 +4887,7 @@ function ingestFetchDone(label, fr){
   var rep = Object.assign({}, prev, (fr && fr.report) || {});
   if(fr && fr.status === 'error'){
     __ingestTask = null; __ingesting = false;
+    setIngestBusy(false);
     var _body = esc(fr.message || '收取失败');
     if(rep.blocked_uid || rep.blocked_message_id){
       INGEST_BLOCKED = {uid: rep.blocked_uid || '', message_id: rep.blocked_message_id || ''};
@@ -4870,6 +4908,7 @@ function ingestFetchDone(label, fr){
     /* 分析阶段接力：同一个弹窗原地切换，不关不弹、不闪 */
     __ingestTask = {taskId: rep.insight_task_id, label: label,
                     source: (__ingestTask || {}).source || null, phase: 'insight', rep: rep};
+    setIngestBusy(true);
     ingestReopen();
     return;
   }
@@ -5679,7 +5718,7 @@ async function saveAll(cid, aid){
     var _fresh = await api('/api/candidates/' + cid);
     if(_fresh && !_fresh.__err){ COMPARE_DATA[cid] = _fresh; openPinnedProfile(cid); }
   }else if(Number(CUR) === Number(cid)){
-    await refreshDetailKeepCockpit();
+    await refreshDetailKeepCockpit({force: true});
   }else{
     await load(); if(CUR) await pick(CUR);
   }
@@ -5690,6 +5729,7 @@ async function openDoc(id, inline){
   var w = inline ? window.open('', '_blank') : null;
   var url = await fileUrl('/api/documents/' + id + '/file' + (inline ? '?inline=1' : ''),
                           'document', {id: Number(id), inline: !!inline});
+  if(!url){ if(w) try{ w.close(); }catch(_e){} return; }
   if(!inline){
     var a = document.createElement('a');
     a.href = url; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
@@ -5726,7 +5766,7 @@ async function openDoc(id, inline){
     }
   }
   try{
-    var r = await fetch(url);
+    var r = await fetch(url, {headers: hdr()});
     if(!r.ok){
       var msg = 'HTTP ' + r.status;
       try{ var j = await r.json(); msg = j.detail || j.error || msg; }catch(e){}
@@ -6571,7 +6611,7 @@ function renderNlChips(){
   box.innerHTML = '<span class="nlchips-lead">已解析为</span>' +
     NL_LABELS.map(function(l){
       return '<span class="nlchip"><span>' + esc(l.label) + '</span>' +
-        '<button type="button" onclick="removeNlFilter(\'' + esc(l.key) + '\')" ' +
+        '<button type="button" onclick="removeNlFilter(' + jq(l.key) + ')" ' +
           'title="移除这个条件" aria-label="移除 ' + esc(l.label) + '">×</button></span>';
     }).join('') +
     '<button type="button" class="nlchips-clear" onclick="clearNlFilters()">清除条件</button>';
@@ -6627,7 +6667,7 @@ function renderNlEmptyHint(){
   empty.innerHTML = '<div>没有同时满足全部条件的候选人</div>' +
     '<div class="nlrelax">当前条件较窄，可以点一下放宽：</div>' +
     '<div class="nlrelax-btns">' + NL_LABELS.map(function(l){
-      return '<button type="button" class="btn sm" onclick="removeNlFilter(\'' + esc(l.key) + '\')">' +
+      return '<button type="button" class="btn sm" onclick="removeNlFilter(' + jq(l.key) + ')">' +
         '移除「' + esc(l.label) + '」</button>';
     }).join('') + '</div>';
 }
@@ -6663,6 +6703,10 @@ var MAIL_CANDS = [], MAIL_FULL = [];
 var MAIL_BOOTED = false, MAIL_CANDS_LOADED = false, MAIL_CANDS_LOADING = false;
 var M_CID = null, M_AID = null, M_TO = '', M_SMTP = {}, M_CAND = null;
 var DRAFT_SEQ = 0;
+var AI_DRAFT_SEQ = 0;
+/* 收件人变化/重置 AI 面板时递增：进行中的 AI 起草结果回来后发现代次变了就丢弃，
+   避免候选人 A 的草稿覆盖到候选人 B 的编辑器。 */
+function invalidateAiDraft(){ AI_DRAFT_SEQ++; }
 var M_OUTBOX = [];          /* 临时上传的附件 {outbox_id, filename, size} */
 var M_RESULT = null;        /* 发送结果（成功凭据或失败原因） */
 var M_SENDING = false;
@@ -6694,9 +6738,11 @@ function setView(v, fromHash){
   }
   VIEW = v;
   if(!fromHash){
-    var want = '#' + v;
-    if(location.hash !== want){
-      try{ history.replaceState(null, '', want); }catch(e){ location.hash = want; }
+    /* 保留当前查询串（人才库筛选条件），只改 hash ——
+       否则切到别的视图再回人才库后刷新，筛选条件会全部丢失。 */
+    var want = location.pathname + location.search + '#' + v;
+    if((location.pathname + location.search + location.hash) !== want){
+      try{ history.replaceState(null, '', want); }catch(e){ location.hash = '#' + v; }
     }
   }
   document.body.className = 'v-' + v;
@@ -6818,8 +6864,9 @@ function setMailSending(on){
   M_SENDING = !!on;
   var b = document.getElementById('btnMailSend');
   if(b){
-    b.disabled = M_SENDING;
-    b.textContent = M_SENDING ? '发送中…' : '确认发送';
+    /* 发送中不锁死按钮：进度弹窗被隐藏后，点按钮可重新打开进度窗口。 */
+    b.disabled = false;
+    b.textContent = M_SENDING ? '发送中…（点此看进度）' : '确认发送';
   }
 }
 function finishMailSent(r){
@@ -6835,6 +6882,7 @@ function finishMailSent(r){
   });
   M_MAIL_SENT_IDS = [];
   setMailRequestId('');
+  clearMailDraftLocal();
   M_MAIL_ACTIVE_TASK = '';
   setMailSending(false);
   renderOutbox();
@@ -6938,6 +6986,94 @@ async function resumeMailTask(){
   }
   return true;
 }
+/* ---------- 未发送邮件草稿：刷新/误关标签页不再全部丢失 ---------- */
+var MAIL_DRAFT_KEY = 'tp_mail_draft_v1';
+var __mailDraftTimer = null;
+var MAIL_DRAFT_DISABLED = false;
+function _mailDraftHasContent(){
+  var s = document.getElementById('mSubject');
+  var b = document.getElementById('mBody');
+  var g = document.getElementById('mAiGoal');
+  var subj = s ? String(s.value || '').trim() : '';
+  var body = b ? String(b.innerText || '').trim() : '';
+  var goal = g ? String(g.value || '').trim() : '';
+  return !!(subj || body || goal);
+}
+function clearMailDraftLocal(){
+  if(__mailDraftTimer){ clearTimeout(__mailDraftTimer); __mailDraftTimer = null; }
+  MAIL_DRAFT_DISABLED = true;
+  try{ sessionStorage.removeItem(MAIL_DRAFT_KEY); }catch(e){}
+}
+function saveMailDraftLocal(){
+  if(!document.getElementById('mSubject') && !document.getElementById('mBody')) return;
+  try{
+    if(!_mailDraftHasContent()){ sessionStorage.removeItem(MAIL_DRAFT_KEY); return; }
+    var s = document.getElementById('mSubject');
+    var b = document.getElementById('mBody');
+    var g = document.getElementById('mAiGoal');
+    var manual = document.getElementById('mToManual');
+    sessionStorage.setItem(MAIL_DRAFT_KEY, JSON.stringify({
+      subject: s ? String(s.value || '') : '',
+      body_html: b ? b.innerHTML : '',
+      goal: g ? String(g.value || '') : '',
+      cid: M_CID || 0,
+      to_manual: manual ? String(manual.value || '') : '',
+      ts: Date.now()
+    }));
+  }catch(e){}
+}
+function scheduleSaveMailDraft(){
+  MAIL_DRAFT_DISABLED = false;
+  if(__mailDraftTimer) clearTimeout(__mailDraftTimer);
+  __mailDraftTimer = setTimeout(function(){ __mailDraftTimer = null; saveMailDraftLocal(); }, 350);
+}
+function _applyMailDraftText(d){
+  var s = document.getElementById('mSubject');
+  var b = document.getElementById('mBody');
+  var g = document.getElementById('mAiGoal');
+  if(s) s.value = d.subject || '';
+  if(b) b.innerHTML = d.body_html || '';
+  if(g) g.value = d.goal || '';
+  try{ if(b) onEditorInput('mBody'); }catch(e){}
+}
+async function restoreMailDraftLocal(){
+  var raw = '', d = null;
+  try{ raw = sessionStorage.getItem(MAIL_DRAFT_KEY) || ''; }catch(e){}
+  if(!raw) return false;
+  try{ d = JSON.parse(raw); }catch(e){ d = null; }
+  if(!d || !d.ts || (Date.now() - d.ts) > 7 * 24 * 3600 * 1000){ clearMailDraftLocal(); return false; }
+  var cid = Number(d.cid || 0);
+  if(cid){
+    /* 候选人名单可能还在后台加载（MAIL_FULL 为空），直接按 id 取档案恢复收件人 */
+    try{
+      await pickCand(cid);
+      _applyMailDraftText(d);
+    }catch(e){ _applyMailDraftText(d); }
+  }else{
+    _applyMailDraftText(d);
+    var manual = document.getElementById('mToManual');
+    if(manual && d.to_manual) manual.value = d.to_manual;
+  }
+  if(_mailDraftHasContent()){ MAIL_DRAFT_DISABLED = false; toast('已恢复上次未发送的邮件草稿', 'ok'); }
+  return true;
+}
+function bindMailDraftPersistence(){
+  ['mSubject', 'mAiGoal', 'mBody'].forEach(function(id){
+    var el = document.getElementById(id);
+    if(el && !el.dataset.draftBound){
+      el.dataset.draftBound = '1';
+      el.addEventListener('input', scheduleSaveMailDraft);
+    }
+  });
+}
+window.addEventListener('beforeunload', function(ev){
+  if(!MAIL_DRAFT_DISABLED && _mailDraftHasContent()){
+    try{ saveMailDraftLocal(); }catch(e){}
+    ev.preventDefault();
+    ev.returnValue = '邮件草稿尚未发送，确定离开？';
+    return ev.returnValue;
+  }
+});
 /* ⚠️ 这里原本是 `async function initMail(){`，一次批量替换把 async 吃掉了，
    变成"async 挂在插入块前面、真正的 initMail 变成普通函数" → 里面的 await 报语法错、整页死。 */
 async function initMail(){
@@ -6962,7 +7098,9 @@ async function initMail(){
   renderMail();
   MAIL_BOOTED = true;
   setMailSending(M_SENDING);
+  bindMailDraftPersistence();
   loadMailCandidates();      /* 候选人名单后台加载，不挡页面 */
+  restoreMailDraftLocal();   /* 恢复上次未发送的草稿（含收件人） */
   resumeMailTask();
 }
 function loadMailCandidates(force){
@@ -7057,6 +7195,7 @@ function filterCand(clearSel){
   if(clearSel){
     /* 输入内容一旦变化，就必须解除“已选候选人”绑定。
        否则先选 A、再输入 B，发送时仍会用 A 的邮箱和 application_id。 */
+    invalidateAiDraft();
     M_CID = null; M_AID = null; M_CAND = null; M_TO = '';
     clearAutoVars();
     var toBox = document.getElementById('mTo');
@@ -7095,6 +7234,7 @@ function candKey(ev){
 }
 async function pickCand(cid){
   var seq = ++CAND_SEQ;
+  invalidateAiDraft();
   document.getElementById('mCandDrop').classList.remove('on');
   var d = await api('/api/candidates/' + cid);
   /* 收件人链路同样要防旧响应：慢网络下最终收件人必须是**最后点的那个人**。 */
@@ -7117,6 +7257,7 @@ async function pickCand(cid){
 }
 /* 清空收件人：连同**自动带出的**面试信息一起清掉（HR 手填的保留）。 */
 function clearRecipient(){
+  invalidateAiDraft();
   clearAutoVars();
   M_CID = null; M_AID = null; M_CAND = null; M_TO = '';
   document.getElementById('mCandInput').value = '';
@@ -7237,7 +7378,7 @@ function renderMail(){
   var rvars = mailVarsHtml();
   var chips = [].concat(MAIL_VARS.builtin || [], MAIL_VARS.runtime || []).map(function(v){
     return '<button type="button" class="mvar-chip" title="' + esc((v.desc || v.key) + '（点击插入）') +
-      '" onclick="insertMailVar(\'' + esc(v.key) + '\')">{' + esc(v.key) + '}</button>';
+      '" onclick="insertMailVar(' + jq(v.key) + ')">{' + esc(v.key) + '}</button>';
   }).join('');
 
   var smtpBadge = M_SMTP.user
@@ -8558,11 +8699,16 @@ async function cfgGroupEdit(gid, act){
     b.style.display = (a === 'edit') ? (editing ? 'none' : '') : (editing ? '' : 'none');
   });
   if(act === 'save'){
-    /* 必须等保存请求真正落库后再重画：固定 400ms 时慢盘/锁等待下
-       会读到旧值，看起来像“保存被回滚”。 */
-    if(gid === 'settings'){ await saveSettings(); }
+    /* 自动保存后不再整页重绘：只更新显示值，保留焦点与其它字段的半输入内容。 */
+    if(gid === 'settings'){ await saveSettings(); await loadSettings(); }
     else { await sysAct(gid); }
-    await initSys();
+    Array.prototype.forEach.call(sec.querySelectorAll('.crow .cur'), function(cur){
+      var ed = cur.parentNode && cur.parentNode.querySelector('.ced');
+      if(!ed || ed.type === 'checkbox' || ed.type === 'password') return;
+      var val = String(ed.value || '').trim();
+      cur.textContent = val || '未设置';
+      cur.classList.toggle('none', !val);
+    });
   }
 }
 function cfgInput(id, val, ph, type, w){
@@ -11960,12 +12106,12 @@ function renderConvList(){
       '<button type="button" class="cc-open" aria-current="' +
         (active ? 'true' : 'false') + '" ' +
         'title="' + esc(title) + '" ' +
-        'onclick="closeChatConv();openConversation(\'' + esc(c.id) + '\')">' +
+        'onclick="closeChatConv();openConversation(' + jq(c.id) + ')">' +
         '<span class="cc-title">' + esc(title) + '</span>' +
         '<span class="cc-meta">' + meta + '</span>' +
       '</button>' +
       '<button type="button" class="cc-more" title="更多操作" aria-label="更多操作" ' +
-        'onclick="openConvMenu(event,\'' + esc(c.id) + '\')">⋯</button></div>';
+        'onclick="openConvMenu(event,' + jq(c.id) + ')">⋯</button></div>';
   }).join('');
   if(!q && convs.length > CONV_FOLD_LIMIT){
     var more = convs.length - CONV_FOLD_LIMIT;
@@ -14894,6 +15040,7 @@ function waitFor(cond, timeout){
   });
 }
 async function mailReplyFor(cid, goal, replyMid){
+  invalidateAiDraft();
   await mailFor(cid, {skipAutoTpl: true});
   window.MAIL_REPLY_MID = replyMid ? String(replyMid) : '';
   var g = document.getElementById('mAiGoal');
@@ -15488,6 +15635,7 @@ async function openSourceFile(name, inline){
   var w = inline ? window.open('', '_blank') : null;
   var url = await fileUrl('/api/sources/file?inline=' + (inline ? 1 : 0) +
     '&name=' + encodeURIComponent(name), 'source', {name: name, inline: !!inline});
+  if(!url){ if(w) try{ w.close(); }catch(_e){} return; }
   if(inline){
     if(w) w.location = url; else window.open(url, '_blank');
   }else{ var a=document.createElement('a'); a.href=url; a.download='';
@@ -15705,6 +15853,7 @@ async function outboxOpen(oid, name){
   var url = await fileUrl('/api/mail/outbox/' + encodeURIComponent(oid)
     + '?name=' + encodeURIComponent(name || ''), 'outbox',
     {id: oid, name: name || ''});
+  if(!url){ if(w) try{ w.close(); }catch(_e){} return; }
   if(w) w.location = url; else window.open(url, '_blank');
 }
 /* 附件汇总。原来是**空函数占位**：界面上除了几行文件名没有任何说明，
@@ -16026,6 +16175,7 @@ async function mailAgentBatch(){
 window.MAIL_AI_SUGGEST = null;
 window.MAIL_REPLY_MID = '';
 function resetMailAiPanel(){
+  invalidateAiDraft();
   window.MAIL_AI_SUGGEST = null;
   window.MAIL_REPLY_MID = '';
   var card = document.getElementById('mailAiCard');
@@ -16104,6 +16254,12 @@ async function aiDraftMail(){
   var bodyEl = document.getElementById('mBody');
   var goal = goalEl ? String(goalEl.value || '').trim() : '';
   var stage = (M_CAND && M_CAND.stage) ? String(M_CAND.stage) : '';
+  var aiSeq = ++AI_DRAFT_SEQ;
+  var cid0 = M_CID, reply0 = window.MAIL_REPLY_MID || '';
+  function _aiDraftStale(){
+    return aiSeq !== AI_DRAFT_SEQ || String(cid0) !== String(M_CID)
+      || !M_CID || String(reply0 || '') !== String(window.MAIL_REPLY_MID || '');
+  }
   if(btnTop){ btnTop.disabled = true; btnTop.textContent = 'AI 思考中…'; }
   try{
     /* 1) 非回复具体来信时：无意图优先套用当前/阶段匹配模板；简短纯模板意图（如“发Offer”“婉拒”）自动切换对应模板并填参 */
@@ -16126,6 +16282,7 @@ async function aiDraftMail(){
       renderMailVars();
       if(M_CAND) autofillInterviewVars(M_CAND);
       await genDraft();
+      if(_aiDraftStale()) return;
       _renderMailAiNote(
         (goal ? ('已匹配模板「' + matchedTpl.name + '」') : ('已套用模板「' + matchedTpl.name + '」')) + '并自动带入候选人档案信息，可继续编辑后手动发送',
         [], '模板直出'
@@ -16150,6 +16307,7 @@ async function aiDraftMail(){
         template_id: polishMode ? tid : null,
         reply_message_id: window.MAIL_REPLY_MID || null
       })});
+    if(_aiDraftStale()) return;
     if(r && r.__err){ toast(r.__err, 'danger'); return; }
     if(!r || !r.ok){ toast((r && r.error) || 'AI 起草失败', 'danger'); return; }
     window.MAIL_AI_SUGGEST = r;
@@ -16164,7 +16322,7 @@ async function aiDraftMail(){
     _renderMailAiNote(tag, r.warnings || [], mLabel);
     toast('已自动填入建议草稿，请核对后手动发送', 'ok');
   }finally{
-    if(btnTop){ btnTop.disabled = false; btnTop.textContent = '✦ AI 生成'; }
+    if(aiSeq === AI_DRAFT_SEQ && btnTop){ btnTop.disabled = false; btnTop.textContent = '✦ AI 生成'; }
   }
 }
 
@@ -16711,7 +16869,11 @@ async function checkSmtp(){
   }
 }
 async function sendMail(){
-  if(M_SENDING){ toast('邮件正在发送，请勿重复提交', 'warn'); return; }
+  if(M_SENDING){
+    if(M_MAIL_ACTIVE_TASK){ resumeMailTask(); }
+    else { toast('邮件正在发送，请勿重复提交', 'warn'); }
+    return;
+  }
   var manual = document.getElementById('mToManual');
   var to = manual ? (manual.value || '').trim() : M_TO;
   var subject = (document.getElementById('mSubject').value || '').trim();

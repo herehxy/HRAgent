@@ -62,9 +62,10 @@ def _stage_days(since: str | None) -> int:
 
 
 def _propose_if_new(conn, *, tool: str, args: dict, summary: str, risk: str,
-                    dedup_key: str, session_id: str, result: dict) -> None:
+                    dedup_key: str, session_id: str, result: dict,
+                    dedup_days: int = DEDUP_DAYS) -> None:
     """带去重窗口的建提案。命中窗口就跳过并计数，不报错。"""
-    if db.recent_proposal_exists(conn, dedup_key, DEDUP_DAYS):
+    if db.recent_proposal_exists(conn, dedup_key, dedup_days):
         result["skipped"] += 1
         return
     pid = db.create_proposal(conn, session_id, tool, args, summary, risk,
@@ -103,8 +104,8 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
                LEFT JOIN jobs j ON j.id = a.job_id
                WHERE COALESCE(c.archived_at,'')='' AND a.stage='待面试'
                  AND substr(COALESCE(a.interview_date,''),1,10) IN (?,?)
-               ORDER BY a.interview_date ASC, a.id ASC LIMIT ?""",
-            (_d0, _d1, max_per_run)).fetchall()
+               ORDER BY a.interview_date ASC, a.id ASC""",
+            (_d0, _d1)).fetchall()
         for it in _up:
             if not _room():
                 break
@@ -135,8 +136,8 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
                       OR (a.stage='待入职' AND COALESCE(a.onboard_deadline,'')='')
                       OR (a.stage='已发放offer' AND COALESCE(a.sign_status,'')=''
                           AND COALESCE(a.offer_sent_at,'') != '' AND a.offer_sent_at <= ?))
-               ORDER BY a.id ASC LIMIT ?""",
-            ((datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d"), max_per_run)).fetchall()
+               ORDER BY a.id ASC""",
+            ((datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d"),)).fetchall()
         for it in _risk:
             if not _room():
                 break
@@ -157,7 +158,7 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
                 summary=f"{nm}：{reason}",
                 risk="中" if st in ("毁约", "拒签") else "低",
                 dedup_key=f"offer_risk:app#{it['id']}:{st or it['stage']}",
-                session_id=session_id, result=result)
+                session_id=session_id, result=result, dedup_days=3650)
     except Exception as exc:  # noqa: BLE001
         print(f"[proactive] Offer 风险规则跳过：{type(exc).__name__}: {exc}")
 
@@ -168,7 +169,7 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
                FROM applications a JOIN candidates c ON c.id = a.candidate_id
                WHERE COALESCE(c.archived_at,'')='' AND a.stage != '已结束'
                  AND COALESCE(c.phone_enc,'')='' AND COALESCE(c.email_enc,'')=''
-               ORDER BY a.id ASC LIMIT ?""", (max_per_run,)).fetchall()
+               ORDER BY a.id ASC""").fetchall()
         for it in _dq:
             if not _room():
                 break
@@ -179,7 +180,7 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
                       "note": "【资料补齐】档案缺少电话和邮箱，建议从简历原文或来源邮件补充联系方式。"},
                 summary=f"{nm} 缺少电话和邮箱，建议补充联系方式",
                 risk="低", dedup_key=f"missing_contact:app#{it['id']}",
-                session_id=session_id, result=result)
+                session_id=session_id, result=result, dedup_days=3650)
     except Exception as exc:  # noqa: BLE001
         print(f"[proactive] 数据质量规则跳过：{type(exc).__name__}: {exc}")
 

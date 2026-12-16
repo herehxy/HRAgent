@@ -767,7 +767,8 @@ class AgentResumeAndMemoryTest(unittest.TestCase):
                 ctx = ToolCtx(db_path=dbp, session_id="mem", operator="HR", role="hr")
                 out = json.loads(tools.execute(
                     "remember_preference", {"text": "默认导出用 xlsx"}, ctx))
-                self.assertEqual(out["count"], 1)
+                # 长期偏好由助手自动沉淀，不需要 HR 确认；它只作偏好参考，不改候选人
+                self.assertEqual(out.get("count"), 1)
                 self.assertEqual(db.get_user_memory(conn, "HR"), ["默认导出用 xlsx"])
             finally:
                 _close_physical(conn)

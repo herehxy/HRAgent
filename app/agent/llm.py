@@ -283,6 +283,17 @@ def _merge_system_messages(messages: list[dict]) -> list[dict]:
     return [{"role": "system", "content": "\n\n".join(parts)}] + rest
 
 
+def _output_limit(cfg: dict) -> int:
+    """本次请求允许的最大输出 token 数（与 context governance 预留口径一致）。"""
+    try:
+        n = int(cfg.get("max_tokens") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        n = 4096
+    return max(256, min(n, 32768))
+
+
 def chat(messages: list[dict], tools: list[dict] | None = None, cfg: dict | None = None,
          tool_choice: str | None = None) -> dict:
     """返回 assistant message（dict）。可能含 tool_calls。
@@ -305,6 +316,7 @@ def chat(messages: list[dict], tools: list[dict] | None = None, cfg: dict | None
         "model": cfg.get("model", "qwen2.5:14b"),
         "messages": _merge_system_messages(messages),
         "temperature": cfg.get("temperature", 0),
+        "max_tokens": _output_limit(cfg),
     }
     if tools:
         payload["tools"] = tools
@@ -342,6 +354,7 @@ def chat_stream(messages: list[dict], tools: list[dict] | None = None,
         "model": cfg.get("model", "qwen2.5:14b"),
         "messages": _merge_system_messages(messages),
         "temperature": cfg.get("temperature", 0),
+        "max_tokens": _output_limit(cfg),
         "stream": True,
         # 让兼容端点把 token 用量作为最后一块 SSE 发回来；不支持该参数的
         # 端点通常会忽略它，不影响正常流式输出。
@@ -455,13 +468,29 @@ def chat_json(system: str, user: str, cfg: dict | None = None) -> dict | None:
     payload = {
         "model": cfg.get("model"),
         "temperature": cfg.get("temperature", 0),
+        "max_tokens": _output_limit(cfg),
         "response_format": {"type": "json_object"},
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     }
-    body = _post("/chat/completions", _apply_provider_quirks(payload, cfg), cfg)
-    content = body["choices"][0]["message"]["content"].strip()
-    content = re.sub(r"^```(?:json)?|```$", "", content).strip()
-    return json.loads(content)
+    try:
+        body = _post("/chat/completions", _apply_provider_quirks(payload, cfg), cfg)
+        content = body["choices"][0]["message"].get("content") or ""
+        content = str(content).strip()
+        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content).strip()
+        try:
+            v = json.loads(content)
+            return v if isinstance(v, dict) else None
+        except ValueError:
+            i, j = content.find("{"), content.rfind("}")
+            if i >= 0 and j > i:
+                try:
+                    v = json.loads(content[i:j + 1])
+                    return v if isinstance(v, dict) else None
+                except ValueError:
+                    return None
+            return None
+    except Exception:                                        # noqa: BLE001
+        return None
 
 
 def list_models(cfg: dict | None = None) -> list[str]:

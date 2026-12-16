@@ -15,7 +15,7 @@ import threading
 from datetime import datetime
 from email.utils import parseaddr
 
-from .. import crypto, db
+from .. import auth, crypto, db
 
 _AUTO_CLASSIFY_LOCK = threading.Lock()
 
@@ -31,6 +31,23 @@ MAIL_INTENT_LABELS = {
 
 #: 需要 HR 处理、值得生成待办的高价值意图
 HIGH_VALUE_INTENTS = ("supplement", "reschedule", "offer_accept", "offer_decline", "inquiry")
+
+
+def _recent_reply_text(body: str) -> str:
+    """去掉被引用/转发的历史内容，只看本次回复的正文。
+
+    截止日期等提取若扫全量文本，引用历史里的旧日期会被误当成新截止日。
+    """
+    lines = []
+    for ln in str(body or "").splitlines():
+        s = ln.strip()
+        if s.startswith(">"):
+            break
+        if re.match(r"^(-{2,}\s*(原始邮件|Original Message)|在.{1,60}写道[:：]|"
+                    r"发件人[:：]|From:)", s, re.I):
+            break
+        lines.append(ln)
+    return "\n".join(lines) or str(body or "")
 
 
 def _rule_classify(subject: str, body: str, from_addr: str = "") -> dict:
@@ -80,11 +97,13 @@ def _rule_classify(subject: str, body: str, from_addr: str = "") -> dict:
     if m:
         name = m.group(1)
     due = ""
-    dm = re.search(r"(20\d{2})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})", text)
+    recent = _recent_reply_text(body)
+    recent_text = (subject or "") + "\n" + recent
+    dm = re.search(r"(20\d{2})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})", recent_text)
     if dm:
         due = f"{dm.group(1)}-{int(dm.group(2)):02d}-{int(dm.group(3)):02d}"
     else:
-        dm2 = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日", text)
+        dm2 = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日", recent_text)
         if dm2:
             due = f"{datetime.now():%Y}-{int(dm2.group(1)):02d}-{int(dm2.group(2)):02d}"
     materials = [x for x in ("成绩单", "身份证", "推荐表", "三方协议", "体检报告", "学历证明", "获奖证书")
@@ -127,14 +146,30 @@ def classify_fields(subject: str, body: str, from_addr: str = "") -> dict:
             intent = str(r.get("intent") or "").strip()
             if intent not in MAIL_INTENT_LABELS:
                 intent = rule["intent"]
+            _mdue = str(r.get("due_date") or "").strip()[:30]
+            if _mdue:
+                try:
+                    datetime.strptime(_mdue, "%Y-%m-%d")
+                except ValueError:
+                    _mdue = rule["due_date"]
+            else:
+                _mdue = rule["due_date"]
+            _mraw = r.get("materials")
+            if isinstance(_mraw, list):
+                _materials = [str(x).strip()[:30] for x in _mraw if str(x).strip()][:8]
+            elif isinstance(_mraw, str) and _mraw.strip():
+                _materials = [x.strip()[:30] for x in re.split(r"[,，、;；\n]", _mraw)
+                              if x.strip()][:8]
+            else:
+                _materials = list(rule.get("materials") or [])
             out = {
                 "intent": intent,
                 "intent_label": MAIL_INTENT_LABELS[intent],
                 "summary": str(r.get("summary") or rule["summary"]).strip()[:300],
                 "candidate_name": str(r.get("candidate_name") or rule["candidate_name"] or "").strip()[:20],
                 "action": str(r.get("action") or rule["action"]).strip()[:200],
-                "due_date": str(r.get("due_date") or rule["due_date"] or "").strip()[:30],
-                "materials": [str(x).strip()[:30] for x in (r.get("materials") or []) if str(x).strip()][:8],
+                "due_date": _mdue,
+                "materials": _materials,
                 "source": "model",
             }
             if out["summary"]:
@@ -154,47 +189,67 @@ def _extract_email_addr(from_addr: str) -> str:
 
 
 def _match_candidate(conn, name: str, from_addr: str = "") -> tuple[int, str]:
-    """优先按发件人邮箱盲索引/历史来源邮件匹配候选人，再回退姓名精确匹配。"""
+    """优先按发件人邮箱盲索引/历史来源邮件匹配候选人，再回退姓名精确匹配。
+
+    匹配必须**精确且唯一**：邮箱只做完整地址精确比较（不再用 LIKE 子串），
+    同名候选人多于一个时不自动归属，避免把邮件挂到错误档案。
+    """
     em = _extract_email_addr(from_addr)
     if em:
         try:
             bidx = crypto.blind_index(em)
             if bidx:
-                hit = conn.execute(
+                hits = conn.execute(
                     "SELECT id, name FROM candidates WHERE email_bidx = ? AND COALESCE(archived_at,'')='' "
-                    "ORDER BY id DESC LIMIT 1",
+                    "ORDER BY id DESC LIMIT 2",
                     (bidx,),
-                ).fetchone()
-                if hit:
-                    return int(hit["id"]), str(hit["name"] or name or "")
+                ).fetchall()
+                if len(hits) == 1:
+                    return int(hits[0]["id"]), str(hits[0]["name"] or name or "")
+                if len(hits) > 1:
+                    return 0, ""
         except Exception:                                    # noqa: BLE001
             pass
         try:
-            hit2 = conn.execute(
-                """SELECT c.id, c.name
+            rows = conn.execute(
+                """SELECT c.id, c.name, em.from_addr
                    FROM documents d
                    JOIN email_messages em ON em.message_id = d.source_message_id
                    JOIN candidates c ON c.id = d.candidate_id
                    WHERE LOWER(COALESCE(em.from_addr, '')) LIKE ?
                      AND COALESCE(c.archived_at, '') = ''
-                   ORDER BY d.id DESC LIMIT 1""",
+                   ORDER BY d.id DESC LIMIT 50""",
                 (f"%{em}%",),
-            ).fetchone()
-            if hit2:
-                return int(hit2["id"]), str(hit2["name"] or name or "")
+            ).fetchall()
+            # SQLite 侧仍用 LIKE 粗筛，但在 Python 里按完整邮箱精确比较
+            cands: dict[int, str] = {}
+            for r in rows:
+                if _extract_email_addr(r["from_addr"] or "") == em:
+                    cands[int(r["id"])] = str(r["name"] or "")
+            if len(cands) == 1:
+                cid, cname = next(iter(cands.items()))
+                return cid, cname or str(name or "")
+            if len(cands) > 1:
+                return 0, ""
         except Exception:                                    # noqa: BLE001
             pass
     name = str(name or "").strip()
     if not name:
         return 0, ""
-    hit = conn.execute(
-        "SELECT id, name FROM candidates WHERE name = ? AND COALESCE(archived_at,'')='' LIMIT 1",
-        (name,)).fetchone()
-    return (int(hit["id"]), str(hit["name"] or name)) if hit else (0, name)
+    hits = conn.execute(
+        "SELECT id, name FROM candidates WHERE name = ? AND COALESCE(archived_at,'')='' "
+        "ORDER BY id LIMIT 2",
+        (name,)).fetchall()
+    if len(hits) == 1:
+        return int(hits[0]["id"]), str(hits[0]["name"] or name)
+    return 0, name
 
 
 def _propose_todo(conn, mid: str, cls: dict, cand_id: int, cand_name: str,
                   operator: str = "system", role: str = "system") -> int:
+    # 自动分类线程用 system；任何真实用户角色都必须具备 propose 权限
+    if role != "system" and not auth.can(role, "propose"):
+        return 0
     dkey = f"mail_todo:{mid}"
     # 防重：同邮件已存在未决或近期去重窗口内的提案时，不再重复创建
     existing = conn.execute(
@@ -261,7 +316,8 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
             "candidate_id": int(cached["candidate_id"] or 0),
             "proposal_id": int(cached["proposal_id"] or 0),
             "todo": {"action": todo.get("action") or "", "due_date": todo.get("due_date") or "",
-                     "materials": todo.get("materials") or []},
+                     "materials": todo.get("materials")
+                     if isinstance(todo.get("materials"), list) else []},
             "matched": bool(cached["candidate_id"]),
             "high_value": cached["intent"] in HIGH_VALUE_INTENTS,
         }
@@ -317,7 +373,8 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
              intent=excluded.intent, intent_label=excluded.intent_label,
              summary=excluded.summary, todo_json=excluded.todo_json,
              source=excluded.source, candidate_id=excluded.candidate_id,
-             candidate_name=excluded.candidate_name, updated_at=excluded.updated_at""",
+             candidate_name=excluded.candidate_name, proposal_id=0,
+             updated_at=excluded.updated_at""",
         (mid, cls["intent"], cls["intent_label"], cls["summary"],
          json.dumps(todo, ensure_ascii=False), cls["source"],
          cand_id, cand_name, 0, stamp, stamp))

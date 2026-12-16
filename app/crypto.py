@@ -55,10 +55,35 @@ def _key_path() -> str:
 
 
 _CACHE: dict[str, bytes] = {}
+_KEY_LOCK = None
+
+
+def _get_lock():
+    global _KEY_LOCK
+    if _KEY_LOCK is None:
+        import threading
+        _KEY_LOCK = threading.Lock()
+    return _KEY_LOCK
+
+
+def _read_key_file(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read().strip()
+        raw = base64.b64decode(data, validate=True)
+        if len(raw) == _KEY_BYTES:
+            return raw
+    except Exception:                                        # noqa: BLE001
+        pass
+    return None
 
 
 def get_key(create: bool = True) -> bytes | None:
-    """返回 32 字节主密钥；不可用返回 None。"""
+    """返回 32 字节主密钥；不可用返回 None。
+
+    创建流程加进程内锁并原子落盘（临时文件 + 硬链接/O_EXCL），
+    避免并发首启生成两把不同密钥、或崩溃留下半截文件。
+    """
     env = os.environ.get(_ENV_KEY)
     if env:
         try:
@@ -73,34 +98,77 @@ def get_key(create: bool = True) -> bytes | None:
         return hashlib.sha256(env.encode()).digest()
 
     path = _key_path()
-    if path in _CACHE:
-        return _CACHE[path]
-    if os.path.exists(path):
+    with _get_lock():
+        if path in _CACHE:
+            return _CACHE[path]
+        if os.path.exists(path):
+            raw = _read_key_file(path)
+            if raw is None:
+                import logging
+                logging.getLogger("hragent.crypto").error(
+                    "主密钥文件损坏或长度不正确，拒绝重新生成：%s", path)
+                return None
+            _CACHE[path] = raw
+            return raw
+        if not create:
+            return None
+        raw = secrets.token_bytes(_KEY_BYTES)
+        tmp = ""
         try:
-            with open(path, "rb") as fh:
-                raw = base64.b64decode(fh.read().strip())
-            if len(raw) == _KEY_BYTES:
-                _CACHE[path] = raw
-                return raw
-        except Exception:
-            pass
-        return None
-    if not create:
-        return None
-    raw = secrets.token_bytes(_KEY_BYTES)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(base64.b64encode(raw).decode())
-        try:
-            os.chmod(path, 0o600)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            data = base64.b64encode(raw)
+            tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, data)
+                try:
+                    os.fsync(fd)
+                except OSError:
+                    pass
+            finally:
+                os.close(fd)
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            try:
+                # 硬链接在目标已存在时原子失败，跨进程也只有一把胜出
+                os.link(tmp, path)
+            except FileExistsError:
+                existing = _read_key_file(path)
+                if existing is None:
+                    return None
+                _CACHE[path] = existing
+                return existing
+            except OSError:
+                # 文件系统不支持硬链接：退化为 O_EXCL 直接创建
+                try:
+                    fd2 = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    existing = _read_key_file(path)
+                    if existing is None:
+                        return None
+                    _CACHE[path] = existing
+                    return existing
+                try:
+                    os.write(fd2, data)
+                    try:
+                        os.fsync(fd2)
+                    except OSError:
+                        pass
+                finally:
+                    os.close(fd2)
         except OSError:
-            pass
-    except OSError:
-        # 密钥目录不可写（Program Files / 受限账户）：不抛异常，返回 None 走 plain: 降级。
-        return None
-    _CACHE[path] = raw
-    return raw
+            # 密钥目录不可写（Program Files / 受限账户）：不抛异常，返回 None 走 plain: 降级。
+            return None
+        finally:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        _CACHE[path] = raw
+        return raw
 
 
 def protection() -> dict:

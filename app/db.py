@@ -5188,6 +5188,56 @@ def candidate_mail_history(conn: sqlite3.Connection, cid: int,
 # 提案（写入类工具的前置确认）
 # ============================================================
 
+#: 修改类提案的「创建时快照」字段：HR 隔很久才确认时，若期间数据已被改动，
+#: 执行前对比快照避免旧提案覆盖新改动。
+_PREIMAGE_SPEC = {
+    "set_tier": ("applications", "application_id",
+                 ("tier_final", "note")),
+    "set_sign_status": ("applications", "application_id",
+                        ("sign_status", "hire_unit", "onboard_deadline", "signed_at")),
+    "set_interview_info": ("applications", "application_id",
+                           ("interview_unit", "interview_date", "interview_slot",
+                            "interview_mode", "interview_place", "hire_unit",
+                            "signed_at", "onboard_deadline", "onboard_status",
+                            "offer_sent_at", "stage", "outcome")),
+    "set_archive": ("candidates", "candidate_id", ("archived_at",)),
+    "assign_job": ("applications", "application_id", ("job_id",)),
+    "set_job_active": ("jobs", "job_id", ("active",)),
+    "update_job_jd": ("jobs", "job_id", ("jd_json",)),
+}
+
+
+def _capture_pre_image(conn, tool: str, args: dict) -> dict | None:
+    if not isinstance(args, dict):
+        return None
+    try:
+        if tool == "update_candidate_fields":
+            table, idkey = "candidates", "candidate_id"
+            want = [str(k) for k in (args.get("fields") or {}).keys()]
+            cols_info = conn.execute("PRAGMA table_info(candidates)").fetchall()
+            valid = {str(r[1]) for r in cols_info}
+            fields = tuple(sorted((set(want) & valid) | {"updated_at"}))
+        else:
+            spec = _PREIMAGE_SPEC.get(tool)
+            if not spec:
+                return None
+            table, idkey, fields = spec
+        rid = int(args.get(idkey))
+    except (TypeError, ValueError):
+        return None
+    if not fields:
+        return None
+    try:
+        row = conn.execute(
+            f"SELECT {','.join(fields)} FROM {table} WHERE id = ?", (rid,)).fetchone()
+    except Exception:                                        # noqa: BLE001
+        return None
+    if not row:
+        return None
+    return {"table": table, "id": rid,
+            "values": {k: (row[k] if row[k] is not None else "") for k in fields}}
+
+
 def create_proposal(conn: sqlite3.Connection, session_id: str, tool: str, args: dict,
                     summary: str, risk: str = "中",
                     source: str = "hr_asked", dedup_key: str | None = None) -> int:
@@ -5212,6 +5262,11 @@ def create_proposal(conn: sqlite3.Connection, session_id: str, tool: str, args: 
                                 (_aid,)).fetchone()
             if _row:
                 args = {**args, "expected_stage": _row["stage"] or ""}
+    # 其它修改类提案也记录创建时快照，避免旧提案覆盖期间的新改动。
+    if isinstance(args, dict) and "_pre_image" not in args:
+        _pre = _capture_pre_image(conn, tool, args)
+        if _pre:
+            args = {**args, "_pre_image": _pre}
     # 查重与插入必须在同一个写事务里，否则两个并发请求会同时看到“没有”
     # 然后各插一条完全相同的待确认提案，HR 批量确认时同一操作执行两次。
     begin_immediate(conn)
@@ -5288,6 +5343,8 @@ def _mask_sensitive_args(args: dict) -> dict:
     """把敏感键（含已加密的 enc:...）掩码为「已设置」，供前端展示。"""
     out: dict = {}
     for k, v in (args or {}).items():
+        if k == "_pre_image":
+            continue
         if str(k).lower() in _SENSITIVE_ARG_KEYS and v not in (None, ""):
             out[k] = "（已设置）"
         elif isinstance(v, dict):

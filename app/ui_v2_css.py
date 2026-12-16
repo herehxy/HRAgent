@@ -145,7 +145,7 @@ button{cursor:pointer}
 }
 /* 勾选式多选下拉：外观与普通 .sel 一致，点开是带复选框的浮层 */
 .msel{position:relative;flex:none}
-.msel > .msbtn{cursor:pointer;text-align:left;min-width:118px;max-width:210px;
+.msel > .msbtn{cursor:pointer;text-align:left;min-width:0;max-width:210px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;
   font-size:calc(13px * var(--ui-fs, 1));color:var(--ink-2)}
 .msel > .msbtn.active{color:var(--accent-ink);border-color:var(--accent-line);
@@ -7880,7 +7880,7 @@ body.readonly .dhead-act .btn.primary{display:none!important}
     opacity:0;visibility:hidden;pointer-events:none;
     border-right:0!important;padding:0!important;
   }
-  body.copilot-expand #btnListToggle{display:inline-flex!important}
+  body.copilot-expand #btnListToggle{display:inline-flex!important;position:absolute!important;right:16px;top:10px;z-index:36}
 }
 
 
@@ -8257,6 +8257,12 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   background:linear-gradient(135deg,rgba(37,99,235,0.16) 0%,rgba(99,102,241,0.14) 55%,rgba(14,165,233,0.12) 100%)!important;
   border-color:rgba(129,140,248,0.35)!important;
 }
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]) .mail-ai-bar{
+    background:linear-gradient(135deg,rgba(37,99,235,0.16) 0%,rgba(99,102,241,0.14) 55%,rgba(14,165,233,0.12) 100%)!important;
+    border-color:rgba(129,140,248,0.35)!important;
+  }
+}
 .mail-ai-badge{
   display:inline-flex!important;align-items:center;gap:5px;
   padding:4px 10px!important;border-radius:999px!important;
@@ -8266,7 +8272,8 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 }
 .mail-ai-bar-top input{
   height:34px!important;padding:0 12px!important;border-radius:9px!important;
-  border:1px solid #c7d7fe!important;background:rgba(255,255,255,0.94)!important;
+  border:1px solid var(--line)!important;background:var(--surface)!important;
+  color:var(--ink)!important;
   transition:border-color .15s,box-shadow .15s;
 }
 .mail-ai-bar-top input:focus{
@@ -8288,23 +8295,23 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;
 }
 .mail-ai-chips-lbl{
-  font-size:calc(11px * var(--ui-fs, 1));font-weight:600;color:#6366f1;margin-right:2px;
+  font-size:calc(11px * var(--ui-fs, 1));font-weight:600;color:var(--accent-ink);margin-right:2px;
 }
 .mail-ai-chip{
   padding:2px 9px;border-radius:999px;cursor:pointer;
-  border:1px solid #dbe4ff;background:rgba(255,255,255,0.86);color:#374151;
+  border:1px solid var(--line);background:var(--surface);color:var(--ink-2);
   font-size:calc(11.5px * var(--ui-fs, 1));line-height:1.5;
   transition:all .12s ease;
 }
 .mail-ai-chip:hover{
-  background:#eef2ff;border-color:#818cf8;color:#4338ca;
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
 }
 .mail-ai-note{margin-top:8px}
 .mail-ai-note-in{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   padding:6px 10px;border-radius:8px;
-  background:rgba(255,255,255,0.88);
-  border:1px solid #dbe4ff;border-left:3px solid #4f46e5;
+  background:var(--surface);
+  border:1px solid var(--line);border-left:3px solid var(--accent);
   font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-2);
 }
 .mail-ai-dot{
@@ -8313,14 +8320,14 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 }
 .mail-ai-mode-tag{
   flex:none;padding:1px 7px;border-radius:999px;
-  background:#eef2ff;color:#4338ca;font-weight:600;
+  background:var(--accent-soft);color:var(--accent-ink);font-weight:600;
   font-size:calc(11px * var(--ui-fs, 1));
 }
 .mail-ai-note-txt{flex:1;min-width:180px;line-height:1.45;color:var(--ink)}
 .mail-ai-wfold{position:relative}
 .mail-ai-wfold summary{
-  cursor:pointer;list-style:none;color:#b45309;font-weight:600;
-  background:#fffbeb;border:1px solid #fde68a;border-radius:999px;padding:1px 8px;
+  cursor:pointer;list-style:none;color:var(--warn-ink);font-weight:600;
+  background:var(--warn-soft);border:1px solid var(--warn-line);border-radius:999px;padding:1px 8px;
 }
 .mail-ai-wfold[open] .mail-ai-warn{margin-top:4px}
 .mag-full-meta{

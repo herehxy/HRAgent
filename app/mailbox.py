@@ -219,6 +219,40 @@ def write_smtp_secret(password: str, path: str | None = None) -> None:
         pass  # 某些挂载不支持 chmod，不强求
 
 
+_IMAP4_ERROR = imaplib.IMAP4.error
+
+
+def _imap_open(host: str, port: int, ssl_on: bool, timeout: int, ctx):
+    """建立 IMAP 连接。非 SSL 端口强制 STARTTLS 成功后才允许登录（fail closed）。"""
+    if ssl_on:
+        return imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=timeout)
+    conn = imaplib.IMAP4(host, port, timeout=timeout)
+    try:
+        r = conn.starttls(ssl_context=ctx)
+        typ = r[0] if isinstance(r, tuple) else "OK"
+        if typ != "OK":
+            raise _IMAP4_ERROR(f"STARTTLS 被拒绝：{r}")
+    except _IMAP4_ERROR as exc:
+        try:
+            conn.logout()
+        except Exception:                                    # noqa: BLE001
+            pass
+        if "STARTTLS 被拒绝" in str(exc):
+            raise
+        raise _IMAP4_ERROR(
+            "服务器不支持 STARTTLS，已拒绝明文登录（请改用 SSL 端口如 993，"
+            "或在邮箱服务端开启 STARTTLS）") from exc
+    except Exception as exc:
+        try:
+            conn.logout()
+        except Exception:                                    # noqa: BLE001
+            pass
+        raise _IMAP4_ERROR(
+            "服务器不支持 STARTTLS，已拒绝明文登录（请改用 SSL 端口如 993，"
+            "或在邮箱服务端开启 STARTTLS）") from exc
+    return conn
+
+
 def test_imap(host: str, port: int, ssl_on: bool, user: str, password: str,
               folder: str = "INBOX", timeout: int = 15) -> dict:
     """测试 IMAP 连接与登录。**绝不回显密码**，只返回 ok/error。"""
@@ -230,11 +264,8 @@ def test_imap(host: str, port: int, ssl_on: bool, user: str, password: str,
     try:
         ctx = ssl.create_default_context()
         _timeout = max(3, int(timeout or 15))
-        if ssl_on:
-            conn = imaplib.IMAP4_SSL(host, int(port or 993), ssl_context=ctx,
-                                     timeout=_timeout)
-        else:
-            conn = imaplib.IMAP4(host, int(port or 143), timeout=_timeout)
+        conn = _imap_open(host, int(port or (993 if ssl_on else 143)),
+                          ssl_on, _timeout, ctx)
     except Exception as exc:
         return {"ok": False, "error": f"连接失败：{type(exc).__name__}: {exc}"}
     try:
@@ -291,12 +322,8 @@ def preview_imap(host: str, port: int, ssl_on: bool, user: str, password: str,
         return {"ok": False, "error": "未填写授权码/密码"}
     try:
         _timeout = max(3, int(timeout or 20))
-        if ssl_on:
-            conn = imaplib.IMAP4_SSL(host, int(port or 993),
-                                     ssl_context=ssl.create_default_context(),
-                                     timeout=_timeout)
-        else:
-            conn = imaplib.IMAP4(host, int(port or 143), timeout=_timeout)
+        conn = _imap_open(host, int(port or (993 if ssl_on else 143)),
+                          ssl_on, _timeout, ssl.create_default_context())
     except Exception as exc:
         return {"ok": False, "error": f"连接失败：{type(exc).__name__}: {exc}"}
     try:
@@ -934,12 +961,8 @@ def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
         host=ic.get("host"), port=int(ic.get("port", 993)),
         ssl=bool(ic.get("ssl", True)), folder=ic.get("folder", "INBOX"),
         cursor=cursor or "(无)"))
-    if ic.get("ssl", True):
-        conn = imaplib.IMAP4_SSL(ic["host"], int(ic.get("port", 993)),
-                                 ssl_context=ctx, timeout=imap_timeout)
-    else:
-        conn = imaplib.IMAP4(ic["host"], int(ic.get("port", 143)),
-                             timeout=imap_timeout)
+    conn = _imap_open(ic["host"], int(ic.get("port", 993 if ic.get("ssl", True) else 143)),
+                      bool(ic.get("ssl", True)), imap_timeout, ctx)
     try:
         conn.login(ic.get("user", ""), password)
         _LOG.info("IMAP 登录成功", extra=log_fields(user=ic.get("user")))
@@ -1097,12 +1120,8 @@ def fetch_imap_body(cfg: dict, uid: str, folder: str | None = None) -> dict | No
     imap_timeout = max(5, int(ic.get("timeout") or 30))
     conn = None
     try:
-        if ic.get("ssl", True):
-            conn = imaplib.IMAP4_SSL(ic["host"], int(ic.get("port", 993)),
-                                     ssl_context=ctx, timeout=imap_timeout)
-        else:
-            conn = imaplib.IMAP4(ic["host"], int(ic.get("port", 143)),
-                                 timeout=imap_timeout)
+        conn = _imap_open(ic["host"], int(ic.get("port", 993 if ic.get("ssl", True) else 143)),
+                          bool(ic.get("ssl", True)), imap_timeout, ctx)
         conn.login(ic.get("user", ""), password)
         conn.select(folder or ic.get("folder", "INBOX"), readonly=True)
         uidvalidity = ""

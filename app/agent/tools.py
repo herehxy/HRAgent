@@ -379,8 +379,9 @@ TOOL_SPECS = [
            "limit": {"type": "integer", "description": "最多返回行数，默认 100，最多 200"}},
           ["sql"]),
     _spec("remember_preference",
-          "记住一条**跨会话**的长期偏好/约定（如常用岗位、默认单位、输出习惯）。"
-          "只有用户明确说“记住/以后都这样”时才调用。",
+          "记住一条**跨会话**的长期偏好/约定（如常用筛选口径、默认岗位/单位、"
+          "导出格式、邮件语气、输出习惯）。当 HR 明确表达“记住/以后都/默认/习惯这样做”"
+          "等长期偏好时调用；只沉淀偏好，不会也不能直接修改候选人档案或放宽权限。",
           {"text": {"type": "string", "description": "要记住的一句话"}},
           ["text"]),
     _spec("scan_duplicate_candidates",
@@ -2116,16 +2117,14 @@ def _removed_files_snapshot() -> dict:
 def _read_settings_safe() -> dict:
     """读系统设置与策略。**密钥类一律脱敏。**"""
     import os as _os
-    base = _os.path.dirname(_os.path.dirname(_os.path.dirname(
-        _os.path.abspath(__file__))))
     out: dict = {}
-    pol = _read_json_or(_os.path.join(base, "config", "policy.json"), {})
+    pol = _read_json_or(_repo_config_path("policy.json"), {})
     if isinstance(pol, dict):
         out["policy"] = pol
-    tiers = _read_json_or(_os.path.join(base, "config", "tiers.json"), {})
+    tiers = _read_json_or(_repo_config_path("tiers.json"), {})
     if isinstance(tiers, dict):
         out["tiers"] = tiers
-    mb = _read_json_or(_os.path.join(base, "config", "mailbox.json"), {})
+    mb = _read_json_or(_repo_config_path("mailbox.json"), {})
     if isinstance(mb, dict):
         out["mailbox"] = {k: v for k, v in mb.items()
                           if k.lower() not in ("password", "pass", "secret",
@@ -2160,18 +2159,10 @@ def _jd_tiers() -> tuple[dict, dict]:
     """取当前生效的 JD 与档位配置（与接口层同一套口径）。
 
     **不 import server**（会造成循环依赖：server → tools → server），
-    所以自己读 config 下的两个文件；路径算法与 server 一致（仓库根/config）。
+    所以自己读 config 下的两个文件；路径统一走 `paths.CONFIG_DIR`。
     """
-    import json as _json
-    import os as _os
-    _base = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
-    def _rd(_n):
-        try:
-            with open(_os.path.join(_base, "config", _n), encoding="utf-8") as _f:
-                return _json.load(_f)
-        except (OSError, ValueError):
-            return {}
-    return _rd("jd.json"), _rd("tiers.json")
+    return (_read_json_or(_repo_config_path("jd.json"), {}),
+            _read_json_or(_repo_config_path("tiers.json"), {}))
 
 
 def _jd_from_args(args: dict) -> dict:
@@ -2739,12 +2730,15 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                 return _err("要记住的内容为空")
             items = db.get_user_memory(conn, ctx.operator)
             if text not in items:
+                if len(items) >= 20:
+                    return _err("长期偏好已满（最多 20 条），请先在设置里清理旧条目")
                 items.append(text)
             db.set_user_memory(conn, ctx.operator, items)
             db.add_audit(conn, "settings", f"user_memory:{ctx.operator}", "update",
-                         "", f"助手记住：{text[:200]}", ctx.operator, ctx.role)
+                         "", f"助手记住长期偏好：{text[:200]}", ctx.operator, ctx.role)
             return _ok({"saved": text, "count": len(items),
-                        "note": "已写入跨会话长期偏好；以后每轮都会带上。"})
+                        "note": "已写入跨会话长期偏好；以后每轮作为偏好参考带上。"
+                                "它只影响建议与默认习惯，不会直接修改候选人。"})
 
         if name == "scan_duplicate_candidates":
             by = str(args.get("by") or "all").lower()
@@ -3457,22 +3451,31 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                             ("：" + (mid or uid)[:40]), risk="中")
 
         if name == "save_mail_config":
-            from .. import mail_send as _ms
-            cur = (_ms.load_cfg() if hasattr(_ms, "load_cfg") else {}) or _read_mail_cfg(ctx)
-            new = dict(cur or {})
+            full = _read_mail_cfg(ctx) or {}
+            smtp_cur = full.get("smtp") if isinstance(full.get("smtp"), dict) else None
+            if smtp_cur is None:
+                # 兼容老配置：发信配置曾直接存在 mailbox.json 顶层
+                smtp_cur = {k: full.get(k) for k in ("user", "host", "port", "ssl",
+                                                      "from_name", "reply_to")
+                            if full.get(k) is not None}
+            cur = dict(smtp_cur or {})
+            new = dict(cur)
             for k in ("user", "host", "port", "ssl"):
                 if args.get(k) is not None:
                     new[k] = args[k]
-            if args.get("password"):
-                new["password"] = args["password"]
-            changed = [k for k in ("user", "host", "port", "ssl", "password")
-                       if str((cur or {}).get(k)) != str(new.get(k))]
+            pw = str(args.get("password") or "")
+            changed = [k for k in ("user", "host", "port", "ssl")
+                       if str(cur.get(k)) != str(new.get(k))]
+            if pw:
+                changed.append("password")
             if not changed:
                 return _err("没有要修改的配置项")
             shown = {k: ("（已设置，新值不回显）" if k == "password" else new.get(k))
                      for k in changed}
-            return _propose(conn, ctx, "save_mail_config",
-                            {"config": new},
+            payload = {"config": {"smtp": new}}
+            if pw:
+                payload["password"] = pw
+            return _propose(conn, ctx, "save_mail_config", payload,
                             "修改发信配置：" + "、".join(
                                 f"{k}={v}" for k, v in shown.items()),
                             risk="高")

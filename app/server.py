@@ -941,6 +941,10 @@ def api_login_hint(request: Request) -> dict:
     """
     conn = db.connect(DB_PATH)
     try:
+        try:
+            auth.ensure_seed_users(conn)
+        except Exception as exc:                         # noqa: BLE001
+            print(f"[login-hint] 初始化种子账号失败：{exc}", file=sys.stderr)
         users = db.list_users(conn)
         if not users:
             return {"first_run": True, "username": "",
@@ -958,9 +962,10 @@ def api_login_hint(request: Request) -> dict:
                     and _verify(auth.DEFAULT_PASSWORD, full["password_hash"], full["salt"])):
                 return {
                     "first_run": True,
-                    "username": u["username"],
-                    "hint": (f"首次使用\n账号：{u['username']}\n"
-                             "密码：请查看首次部署日志或联系管理员\n"
+                    "username": "",
+                    "hint": ("首次使用\n"
+                             "初始密码请查看首次登录密码文件"
+                             "（数据目录 data/首次登录密码.txt）或首次部署日志\n"
                              "（登录后必须修改初始密码）"),
                 }
         return {"first_run": False, "username": "", "hint": ""}
@@ -1248,6 +1253,11 @@ def api_user_password(username: str, req: PasswordReq,
                                                user["password_hash"], user["salt"]):
                 raise HTTPException(status_code=403, detail="原密码不正确")
         db.set_user_password(conn, username, req.new_password)
+        if is_self and username == "admin":
+            try:
+                auth.clear_initial_password_file()
+            except Exception:                            # noqa: BLE001
+                pass
         kicked = db.delete_user_sessions(conn, username)
         db.add_audit(conn, "user", username, "set_password", "",
                      f"{s['username']} 修改了账号「{username}」的密码"
@@ -1586,7 +1596,7 @@ async def api_chat_upload(request: Request, name: str = Query(...),
                           x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     """聊天附件：**只解析，不入库**。是否加入人才库由 HR 点「入库」决定。"""
     s = _session(x_tp_token, x_tp_role)
-    require(s, "read")
+    require(s, "propose")
     declared = (request.headers.get("content-length") or "").strip()
     if declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413,
@@ -1658,7 +1668,7 @@ def api_chat_attachment_delete(token: str,
                                x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                                x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     s = _session(x_tp_token, x_tp_role)
-    require(s, "read")
+    require(s, "propose")
     folder = _chat_upload_dir(token)
     if folder and os.path.isdir(folder):
         shutil.rmtree(folder, ignore_errors=True)
@@ -1829,7 +1839,7 @@ def api_interview_dict_save(req: dict = Body(...),
     """保存面试字典。**只接受白名单里的几个键**，别的一律忽略——
     免得这个口��被用来往配置文件里塞别的东西。"""
     s = _session(x_tp_token, x_tp_role)
-    require(s, "ingest")
+    require(s, "settings")
     cur = _load_interview_dict()
     for key in ("modes", "slots", "rooms", "units"):
         if isinstance(req.get(key), list):
@@ -5851,26 +5861,12 @@ MAX_BUNDLE_FILES = 200
 MAX_BUNDLE_BYTES = 500 * 1024 * 1024     # 打包上限 500MB，避免一次拉爆内存
 
 def _source_file_path(name: str) -> str:
-    """把界面上的"来源文件名"解析成磁盘绝对路径，并做三重防护。
-
-    1. 只认**纯文件名**（任何路径分隔符、`..`、隐藏文件一律拒绝）——不做路径穿越；
-    2. 只认白名单后缀（与导入解析支持的类型一致）；
-    3. 解析后的真实路径必须就在配置的来源目录里（防符号链接跳出去）。
-    """
-    raw = (name or "").strip()
-    base = os.path.basename(raw)
-    if not raw or base != raw or base.startswith(".") or "/" in raw or "\\" in raw:
-        raise HTTPException(status_code=400, detail="文件名不合法")
-    if not base.lower().endswith(tuple(parse_mod.SUPPORTED)):
-        raise HTTPException(status_code=400, detail=f"不支持预览/下载该类型：{base}")
-    cfg = mb.load_config()
-    folder = os.path.realpath(mb.resolve_dir(cfg.get("folder_dir") or RESUME_DIR))
-    real = os.path.realpath(os.path.join(folder, base))
-    if os.path.dirname(real) != folder:
-        raise HTTPException(status_code=403, detail="文件不在允许的来源目录内，已拒绝")
-    if not _paths.lp_isfile(real):
-        raise HTTPException(status_code=404, detail=f"文件不存在：{base}")
-    return real
+    """把界面上的"来源文件名"解析成磁盘绝对路径（共享实现见 source_files.py）。"""
+    from . import source_files as _sf
+    try:
+        return _sf.source_file_path(name)
+    except _sf.SourceFileError as exc:
+        raise HTTPException(status_code=exc.code, detail=str(exc)) from exc
 
 
 def _unique_name(name: str, used: set[str]) -> str:
@@ -6200,54 +6196,9 @@ def api_sources_remove(req: SourceNamesReq,
         raise HTTPException(status_code=400, detail="没有选择任何文件")
     if len(names) > MAX_BUNDLE_FILES:
         raise HTTPException(status_code=400, detail=f"一次最多处理 {MAX_BUNDLE_FILES} 份")
-
-    folder = _removed_month_dir()
-    os.makedirs(folder, exist_ok=True)
-    moved: list[dict] = []
-    skipped: list[dict] = []
-
-    for nm in names:
-        try:
-            real = _source_file_path(nm)
-        except HTTPException as exc:
-            skipped.append({"name": nm, "why": str(exc.detail)})
-            continue
-        base = os.path.basename(real)
-        conn = db.connect(DB_PATH)
-        try:
-            pinned = _pin_archive(conn, real, s["username"], s["role"])
-        except OSError as exc:
-            skipped.append({"name": base, "why": f"补归档失败，未移动：{exc}"})
-            continue
-        finally:
-            conn.close()
-        dest = _free_path(folder, base)
-        try:
-            shutil.move(real, dest)
-        except OSError as exc:
-            # 移动失败必须回话说清楚：补归档那一步已经改了台账，但文件还在原处，
-            # 两边都还在、不影响使用，只是这次删除没成功。
-            skipped.append({"name": base, "why": f"移入回收目录失败：{exc}"})
-            continue
-        rel = _rel_or_abs(dest)
-        conn = db.connect(DB_PATH)
-        try:
-            db.add_audit(conn, "source_file", base, "remove", base,
-                         f"移入回收目录 {rel}"
-                         + (f"（原指向来源目录的 {len(pinned)} 条台账已先补归档）" if pinned else ""),
-                         s["username"], s["role"])
-        finally:
-            conn.close()
-        moved.append({"name": base, "removed_to": rel, "pinned_documents": pinned})
-
-    if moved:
-        # 台账口径要跟着变：这些文件已不在来源目录，清单不该还列着它们
-        _remember_remove(moved, s.get("username") or "hr")
-    return {"moved": moved, "skipped": skipped,
-            "recycle_dir": _rel_or_abs(folder),
-            "note": ("已移入回收目录，可随时恢复。原件区（data/archive）只增不改，"
-                     "已入库的附件下载不受影响。"
-                     if moved else "没有任何文件被移动。")}
+    from . import source_files as _sf
+    return _sf.remove_sources(DB_PATH, names, s["username"], s["role"],
+                              max_files=MAX_BUNDLE_FILES)
 
 
 def _remember_remove(moved: list[dict], operator: str) -> None:
@@ -6305,45 +6256,8 @@ def api_sources_restore(req: SourceNamesReq,
     names = [n for n in (req.names or []) if (n or "").strip()]
     if not names:
         raise HTTPException(status_code=400, detail="没有选择任何文件")
-    cfg = mb.load_config()
-    dest_dir = os.path.realpath(mb.resolve_dir(cfg.get("folder_dir") or RESUME_DIR))
-
-    restored: list[dict] = []
-    skipped: list[dict] = []
-    for nm in names:
-        base = os.path.basename((nm or "").strip())
-        if base != (nm or "").strip() or base.startswith(".") or not base:
-            skipped.append({"name": nm, "why": "文件名不合法"})
-            continue
-        found = None
-        if os.path.isdir(REMOVED_DIR):
-            for month in sorted(os.listdir(REMOVED_DIR), reverse=True):
-                cand = os.path.join(REMOVED_DIR, month, base)
-                if _paths.lp_isfile(cand):
-                    found = cand
-                    break
-        if not found:
-            skipped.append({"name": base, "why": "回收目录里没有这份文件"})
-            continue
-        target = os.path.join(dest_dir, base)
-        if _paths.lp_exists(target):
-            skipped.append({"name": base, "why": "来源文件夹已有同名文件，未覆盖"})
-            continue
-        try:
-            os.makedirs(dest_dir, exist_ok=True)
-            shutil.move(found, target)
-        except OSError as exc:
-            skipped.append({"name": base, "why": f"恢复失败：{exc}"})
-            continue
-        conn = db.connect(DB_PATH)
-        try:
-            db.add_audit(conn, "source_file", base, "restore", "", f"恢复到 {dest_dir}",
-                         s["username"], s["role"])
-        finally:
-            conn.close()
-        restored.append({"name": base, "restored_to": os.path.join(dest_dir, base)})
-    return {"restored": restored, "skipped": skipped,
-            "note": "已恢复到来源文件夹；如需重新入库，到「导入与来源」点一次导入即可。"}
+    from . import source_files as _sf
+    return _sf.restore_sources(DB_PATH, names, s["username"], s["role"])
 
 
 @app.get("/api/emails")
@@ -6538,21 +6452,52 @@ class FocusReq(BaseModel):
 #: 若服务端不互斥，同一个问题会跑两遍模型/工具，历史出现两份回答。
 _CHAT_RUN_LOCK = threading.Lock()
 _CHAT_RUN_ACTIVE: set[str] = set()
+_CHAT_RUN_CANCELS: dict[str, threading.Event] = {}
+_CHAT_RUN_IDS: dict[str, str] = {}
 
 
-def _chat_acquire(session_id: str) -> None:
+def _chat_acquire(session_id: str, cancel: threading.Event | None = None,
+                  wait_cancelled: float = 2.0) -> None:
     sid = str(session_id or "")
-    with _CHAT_RUN_LOCK:
-        if sid in _CHAT_RUN_ACTIVE:
-            raise HTTPException(
-                status_code=409,
-                detail="同一会话正在生成回答，请等待完成或先停止；不要重复提交")
-        _CHAT_RUN_ACTIVE.add(sid)
+    deadline = time.time() + max(0.0, wait_cancelled)
+    while True:
+        with _CHAT_RUN_LOCK:
+            if sid not in _CHAT_RUN_ACTIVE:
+                _CHAT_RUN_ACTIVE.add(sid)
+                if cancel is not None:
+                    _CHAT_RUN_CANCELS[sid] = cancel
+                return
+            old = _CHAT_RUN_CANCELS.get(sid)
+            was_cancelled = bool(old is not None and old.is_set())
+        if was_cancelled and time.time() < deadline:
+            time.sleep(0.02)
+            continue
+        raise HTTPException(
+            status_code=409,
+            detail="同一会话正在生成回答，请等待完成或先停止；不要重复提交")
 
 
 def _chat_release(session_id: str) -> None:
+    sid = str(session_id or "")
     with _CHAT_RUN_LOCK:
-        _CHAT_RUN_ACTIVE.discard(str(session_id or ""))
+        _CHAT_RUN_ACTIVE.discard(sid)
+        _CHAT_RUN_CANCELS.pop(sid, None)
+        _CHAT_RUN_IDS.pop(sid, None)
+
+
+def _chat_cancel(session_id: str) -> bool:
+    sid = str(session_id or "")
+    with _CHAT_RUN_LOCK:
+        ev = _CHAT_RUN_CANCELS.get(sid)
+        rid = _CHAT_RUN_IDS.get(sid)
+    if ev is not None:
+        ev.set()
+    if rid:
+        try:
+            _abort_agent_run(rid, "用户停止生成")
+        except Exception:                                  # noqa: BLE001
+            pass
+    return bool(ev is not None)
 
 
 @app.post("/api/agent/chat")
@@ -6965,6 +6910,22 @@ def api_candidate_copilot(cid: int, req: CopilotReq,
             "suggested_actions": _copilot_suggested_actions(meta)}
 
 
+class CopilotStopReq(BaseModel):
+    session_id: str | None = None
+
+
+@app.post("/api/agent/candidate/{cid}/copilot/stop")
+def api_candidate_copilot_stop(cid: int, req: CopilotStopReq,
+                               x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                               x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    """请求停止当前候选人的副驾生成（设置取消标记并标记 agent run 取消）。"""
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "chat")
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(req.session_id or ""))[:64]
+    cancelled = _chat_cancel(sid) if sid else False
+    return {"ok": True, "cancelled": cancelled}
+
+
 @app.post("/api/agent/candidate/{cid}/copilot/stream")
 def api_candidate_copilot_stream(cid: int, req: CopilotReq,
                                  x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
@@ -6972,14 +6933,17 @@ def api_candidate_copilot_stream(cid: int, req: CopilotReq,
     s = _session(x_tp_token, x_tp_role)
     require(s, "chat")
     ctx, prompt, context, meta, action, hist = _copilot_prepare(cid, req, s)
-    _chat_acquire(ctx.session_id)
+    cancel = threading.Event()
+    _chat_acquire(ctx.session_id, cancel)
     try:
         _begin_agent_run(ctx, prompt)
+        with _CHAT_RUN_LOCK:
+            if getattr(ctx, "run_id", None):
+                _CHAT_RUN_IDS[ctx.session_id] = str(ctx.run_id)
     except Exception:
         _chat_release(ctx.session_id)
         raise
     q: queue.Queue = queue.Queue()
-    cancel = threading.Event()
     _live_answer = {"text": ""}
 
     def _emit(ev: dict) -> None:
@@ -7076,7 +7040,7 @@ def api_agent_memory_set(req: AgentMemoryReq,
                          x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                          x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     s = _session(x_tp_token, x_tp_role)
-    require(s, "chat")
+    require(s, "propose")
     items = [str(x).strip()[:300] for x in (req.items or []) if str(x).strip()][-20:]
     conn = db.connect(DB_PATH)
     try:
@@ -9430,34 +9394,51 @@ def _rebuild_brief_async() -> None:
         print(f"[daily] 后台摘要刷新失败：{type(exc).__name__}: {exc}", file=sys.stderr)
 
 
+_BRIEF_REBUILD_LOCK = threading.Lock()
+_BRIEF_REBUILD_AT = 0.0
+
+
+def _trigger_brief_rebuild(force: bool = False) -> None:
+    """后台刷新 LLM 简报；节流 60 秒，避免每次 GET 都起线程/调模型。"""
+    global _BRIEF_REBUILD_AT
+    now = time.time()
+    with _BRIEF_REBUILD_LOCK:
+        if not force and now - _BRIEF_REBUILD_AT < 60:
+            return
+        _BRIEF_REBUILD_AT = now
+    threading.Thread(target=_rebuild_brief_async, name="brief-llm", daemon=True).start()
+
+
 @app.get("/api/brief/today")
 def api_brief_today(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                     x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
-    """今日待办摘要。
+    """今日待办摘要（**只读**，GET 绝不写库）。
 
-    **首屏绝不等待模型**：库里没有今天的摘要时，先用规则版秒回，
-    同时在后台跑一次带模型判断的版本，刷新后即见。
-    否则模型不可达时（连接超时 180 秒）首屏会长时间空白——那比没有摘要更糟。
+    规则版实时计算直接返回；若今日缓存不是最新 LLM 版（或统计快照变了），
+    在后台补一次带模型判断的版本，下次请求即见。
     """
     s = _session(x_tp_token, x_tp_role)
     require(s, "read")
     today = f"{datetime.now():%Y-%m-%d}"
+    need_rebuild = False
     conn = db.connect(DB_PATH)
     try:
         fresh = brief_mod.build(conn, use_llm=False)
         saved = db.get_brief(conn, today)
         sp = (saved.get("payload") or {}) if saved else {}
-        # 实时性保障：只要库内待办统计或人数有变化，就立刻返回最新实时结果，
-        # 仅当今日已有 LLM 缓存且数据快照完全一致时才复用缓存。
         if (sp.get("brief_version") == brief_mod.BRIEF_VERSION
                 and sp.get("source") == "llm"
                 and sp.get("stats") == fresh.get("stats")):
             return {"ok": True, "cached": True, **sp}
-        db.save_brief(conn, today, fresh)
+        # 已有同版本、同数据快照的规则版缓存（上次模型不可用的兜底结果）时不再
+        # 每分钟重复触发模型，等数据变化或版本升级后再重试。
+        need_rebuild = (not saved
+                        or sp.get("brief_version") != brief_mod.BRIEF_VERSION
+                        or sp.get("stats") != fresh.get("stats"))
     finally:
         conn.close()
-    if _brief_use_llm() and not saved:
-        threading.Thread(target=_rebuild_brief_async, name="brief-llm", daemon=True).start()
+    if need_rebuild and _brief_use_llm():
+        _trigger_brief_rebuild()
     return {"ok": True, "cached": False, **fresh}
 
 
@@ -9465,9 +9446,9 @@ def api_brief_today(x_tp_token: str | None = Header(default=None, alias="X-TP-To
 def api_brief_rebuild(use_llm: bool = False,
                       x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                       x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
-    """重算今日摘要。`use_llm=1` 时同步调模型（HR 主动点，愿意等）。"""
+    """重算今日摘要。会写库/可能调模型，因此需要 propose 权限。"""
     s = _session(x_tp_token, x_tp_role)
-    require(s, "read")
+    require(s, "propose")
     conn = db.connect(DB_PATH)
     try:
         payload = brief_mod.build_and_save(conn, use_llm=bool(use_llm) and _brief_use_llm())
@@ -9570,10 +9551,13 @@ def _backfill_insights(limit: int = 50) -> int:
 
 @app.on_event("startup")
 def _startup_housekeeping() -> None:
-    """启动时一次性清理历史低价值提案，并在后台刷新邮件规则缓存（不在 GET 中写库）。"""
+    """启动时准备种子账号、清理历史低价值提案，并在后台刷新邮件规则缓存。"""
     try:
         conn = db.connect(DB_PATH)
         try:
+            created = auth.ensure_seed_users(conn)
+            if created:
+                print(f"[startup] 已初始化管理员账号：{created}")
             n1 = db.dismiss_auto_stage_proposals(conn)
             n2 = db.dismiss_routine_mail_proposals(conn)
             if n1 or n2:
@@ -10202,7 +10186,7 @@ def api_mail_agent_classify(req: MailAgentClassifyReq,
                             x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                             x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     s = _session(x_tp_token, x_tp_role)
-    require(s, "chat")
+    require(s, "propose")
     conn = db.connect(DB_PATH)
     try:
         return mail_agent_mod.classify_one(
@@ -10218,7 +10202,7 @@ def api_mail_agent_classify_batch(req: MailAgentBatchReq,
                                   x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                                   x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     s = _session(x_tp_token, x_tp_role)
-    require(s, "chat")
+    require(s, "propose")
     lim = max(1, min(int(req.limit or 10), 50))
     conn = db.connect(DB_PATH)
     try:
@@ -11050,9 +11034,12 @@ def api_mail_send_detail(sid: int,
         atts.append({"index": i, "filename": a.get("filename"),
                      "size": a.get("size"),
                      "available": bool(a.get("path") and _paths.lp_exists(a["path"]))})
+    # 输出前再清洗一次（纵深防御）：即使历史数据或其它写入路径带了脚本，
+    # 也不会被前端 innerHTML 执行。
+    body_html = mail_template_mod.sanitize_email_html(d.get("body_html") or "")
     return {"ok": True, "id": d["id"], "to": d.get("to_addr"),
             "subject": d.get("subject"), "body_text": d.get("body_text") or "",
-            "body_html": d.get("body_html") or "", "template_name": d.get("template_name"),
+            "body_html": body_html, "template_name": d.get("template_name"),
             "ok_sent": bool(d.get("ok")), "error": d.get("error") or "",
             "created_at": d.get("created_at") or "", "attachments": atts}
 
@@ -11179,7 +11166,8 @@ def _mail_send_sync(req: MailSendReq, s: dict) -> dict:
     面试通知漏附岗位说明比发不出去更糟，HR 不会知道少了什么。
     """
     html_body = (mail_template_mod.sanitize_email_html(req.html) if req.html
-                 else (req.body if mail_template_mod.looks_like_html(req.body)
+                 else (mail_template_mod.sanitize_email_html(req.body)
+                       if mail_template_mod.looks_like_html(req.body)
                        else (mail_template_mod.to_html(req.body)
                              if mail_template_mod.needs_html(req.body) else None)))
     # 纯文本部分：编辑器会给 innerText，但表格会被压成制表符；统一由服务端从 HTML
