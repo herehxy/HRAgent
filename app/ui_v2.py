@@ -85,9 +85,9 @@ _PAGE = r"""<!DOCTYPE html>
   <button data-view="schedule" title="日程安排" aria-label="日程安排">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3.2" y="5" width="17.6" height="15" rx="2"/><path d="M7.5 3.5v3M16.5 3.5v3M3.2 9.5h17.6"/><path d="M7.5 13h.01M12 13h.01M16.5 13h.01M7.5 16.5h.01M12 16.5h.01"/></svg>
     <span>日程安排</span></button>
-  <button data-view="mail" title="写邮件" aria-label="写邮件">
+  <button data-view="mail" title="邮件" aria-label="邮件">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2.2"/><path d="m3.8 7.2 7.1 5.2a2 2 0 0 0 2.2 0l7.1-5.2"/></svg>
-    <span>写邮件</span></button>
+    <span>邮件</span></button>
   <button data-view="recruit" title="招聘进度" aria-label="招聘进度">
     <svg class="ico" viewBox="0 0 24 24"><rect x="3.2" y="4.5" width="17.6" height="15" rx="2"/><path d="M3.2 9.2h17.6M8.4 9.2v10.3M15.6 9.2v10.3"/><path d="M7 6.8h.01M10.2 6.8h.01"/></svg>
     <span>招聘进度</span></button>

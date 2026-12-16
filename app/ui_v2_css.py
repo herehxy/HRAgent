@@ -6255,10 +6255,10 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
 .ov-tag.tag-amber{background:#fef3c7;color:#b45309}
 .ov-tag.tag-blue{background:var(--accent-soft);color:var(--accent-ink)}
 .ov-tag.tag-muted{background:#f1f5f9;color:#475569}
-.ov-tcards{display:grid;grid-template-columns:1fr;gap:10px}
+.ov-tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px}
 .ov-tcard{
   background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--accent);
-  border-radius:10px;padding:12px 14px;
+  border-radius:10px;padding:11px 13px;display:flex;flex-direction:column;
   transition:border-color .14s var(--ease),box-shadow .14s var(--ease);
 }
 .ov-tcard:hover{border-color:var(--accent-line);box-shadow:var(--shadow-card)}
@@ -8127,6 +8127,112 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 .ivrev-chk{
   display:flex;align-items:center;gap:8px;cursor:pointer;
   font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink);
+}
+
+/* 71. AI 副驾区域加宽 + 内部按钮与回答区自适应布局 */
+@media (min-width:1400px){
+  .cockpit-on{
+    grid-template-columns:minmax(0,1fr) clamp(370px, 28vw, 440px)!important;
+    gap:20px!important;
+  }
+}
+.cockpit-on > .cockpit-side{
+  padding:16px 18px 28px!important;
+}
+.cockpit-side-in{gap:14px!important}
+.copilot-head{padding:2px 0 12px!important}
+.copilot-acts{
+  display:grid!important;
+  grid-template-columns:repeat(2, minmax(0, 1fr))!important;
+  gap:8px!important;
+}
+.copilot-act{
+  height:36px!important;border-radius:10px!important;padding:0 10px!important;
+  font-size:calc(12.5px * var(--ui-fs, 1))!important;white-space:nowrap;
+}
+.copilot-result{
+  padding:12px 14px!important;border-radius:12px!important;
+}
+.copilot-answer{
+  max-height:380px!important;font-size:calc(13.5px * var(--ui-fs, 1))!important;line-height:1.68!important;
+}
+.copilot-result-actions{
+  align-items:center!important;gap:6px!important;
+}
+.copilot-result-actions .fb-up{margin-left:auto}
+@media (min-width:1101px){
+  body.copilot-expand .cockpit-on{
+    grid-template-columns:minmax(0,1fr) clamp(480px, 44vw, 660px)!important;
+    gap:22px!important;
+  }
+  body.copilot-expand .copilot-acts{
+    grid-template-columns:repeat(4, minmax(0, 1fr))!important;
+    gap:8px!important;
+  }
+  body.copilot-expand .copilot-act{
+    height:34px!important;padding:0 8px!important;
+    font-size:calc(12.5px * var(--ui-fs, 1))!important;
+  }
+  body.copilot-expand .copilot-answer{
+    max-height:clamp(340px, calc(100vh - 380px), 560px)!important;
+    font-size:calc(14px * var(--ui-fs, 1))!important;line-height:1.72!important;
+  }
+}
+
+/* 72. 邮件页：发件 / 收件双模块顶栏与整页收件箱布局 */
+#mailView.on{
+  display:flex!important;flex-direction:column!important;overflow:hidden!important;
+  background:var(--ground)!important;
+}
+.mail-topbar{
+  flex:none;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
+  padding:10px 24px;background:var(--surface);border-bottom:1px solid var(--line);
+}
+.mail-topbar-l{display:flex;align-items:center;gap:16px}
+.mail-topbar-l .dname{font-size:calc(18px * var(--ui-fs, 1));margin:0}
+.mail-mod-tabs{
+  display:inline-flex;gap:3px;padding:3px;border-radius:10px;
+  background:var(--surface-2);border:1px solid var(--line-soft);
+}
+.mail-mod-tab{
+  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 16px;
+  border:0;border-radius:7px;background:transparent;color:var(--ink-2);
+  font:inherit;font-size:calc(13px * var(--ui-fs, 1));font-weight:500;cursor:pointer;
+  transition:all .14s var(--ease);
+}
+.mail-mod-tab:hover{color:var(--ink)}
+.mail-mod-tab.on{
+  background:var(--surface);color:var(--ink);font-weight:600;
+  box-shadow:0 1px 2px rgba(15,23,42,.08);
+}
+.mail-mod-tab em{
+  font-style:normal;font-size:11px;font-weight:600;
+  min-width:17px;height:17px;line-height:17px;padding:0 5px;border-radius:999px;
+  background:var(--accent);color:#fff;text-align:center;
+}
+.mail-send-pane{
+  flex:1;min-height:0;display:grid;
+  grid-template-columns:minmax(400px,450px) minmax(520px,1fr);
+}
+.mail-send-pane[hidden],.mail-inbox-pane[hidden]{display:none!important}
+.mail-inbox-pane{
+  flex:1;min-height:0;overflow-y:auto;padding:18px 24px 36px;
+}
+.mail-inbox-bar{
+  max-width:1360px;margin:0 auto 14px;
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+}
+.mail-inbox-tabs{display:flex;gap:6px}
+.mail-inbox-acts{display:flex;gap:6px}
+.mail-inbox-list{max-width:1360px;margin:0 auto}
+.mail-inbox-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px;
+}
+.mail-inbox-grid .mag-item{margin-bottom:0;display:flex;flex-direction:column}
+.mail-inbox-grid .mag-actions{margin-top:auto;padding-top:10px}
+@media (max-width:1100px){
+  .mail-send-pane{grid-template-columns:1fr;overflow-y:auto}
+  .mail-inbox-grid{grid-template-columns:1fr}
 }
 
 """

@@ -1475,30 +1475,34 @@ function _ovOpenCandidate(cid, name){
 function _ovTodoCardHtml(item, idx){
   var chips = '';
   if(item.names.length){
-    chips = '<div class="ov-chips">' + item.names.slice(0, 4).map(function(nm, ni){
+    chips = '<div class="ov-chips">' + item.names.slice(0, 6).map(function(nm, ni){
       var cid = item.cids[ni] || 0;
-      return '<button type="button" class="ov-chip" onclick="_ovOpenCandidate(' + cid + ',' +
-        JSON.stringify(nm).replace(/"/g, '&quot;') + ')">' + esc(nm) + '</button>';
-    }).join('') + (item.count > 4 ? '<span class="ov-chip-more">等 ' + item.count + ' 人</span>' : '') + '</div>';
+      return '<button type="button" class="ov-chip" title="打开档案" onclick="_ovOpenCandidate(' + cid + ',' +
+        JSON.stringify(nm).replace(/"/g, '&quot;') + ')">' + esc(nm) + ' ›</button>';
+    }).join('') + (item.count > 6 ? '<span class="ov-chip-more">等 ' + item.count + ' 人</span>' : '') + '</div>';
   }
   var firstCid = item.cids[0] || 0;
-  var firstName = item.names[0] || '';
+  var single = (item.count === 1 || item.names.length === 1) && firstCid > 0;
   var btns = '';
   if(item.actionType === 'pipeline'){
-    btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(null, true)">打开管道</button>' +
-      (firstCid || firstName ? '<button type="button" class="btn sm" onclick="_ovOpenCandidate(' + firstCid + ',' + JSON.stringify(firstName).replace(/"/g, '&quot;') + ')">查看档案</button>' : '') +
-      (firstCid ? '<button type="button" class="btn sm" onclick="mailFor(' + firstCid + ')">写邮件</button>' : '');
+    /* 流程节点按人处理：多人时直接点上方姓名进入档案；仅单人时给出针对该人的快捷动作 */
+    if(single){
+      if(item.stage === '已面试'){
+        btns = '<button type="button" class="btn sm primary" onclick="openInterviewReview(' + firstCid + ')">整理面评</button>' +
+               '<button type="button" class="btn sm" onclick="mailFor(' + firstCid + ')">写邮件</button>';
+      }else if(item.stage === '初筛通过' || item.stage === '待面试'){
+        btns = '<button type="button" class="btn sm primary" onclick="mailFor(' + firstCid + ')">发面试沟通邮件</button>' +
+               '<button type="button" class="btn sm" onclick="getOutline(' + firstCid + ')">面试提纲</button>';
+      }else{
+        btns = '<button type="button" class="btn sm primary" onclick="mailFor(' + firstCid + ')">写邮件跟进</button>';
+      }
+    }
   }else if(item.actionType === 'tier_a'){
-    btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'A\', false)">查看候选人</button>' +
-      (firstCid || firstName ? '<button type="button" class="btn sm" onclick="_ovOpenCandidate(' + firstCid + ',' + JSON.stringify(firstName).replace(/"/g, '&quot;') + ')">首位档案</button>' : '');
-  }else if(item.actionType === 'assign_job'){
-    btns = '<button type="button" class="btn sm primary" onclick="_ovOpenCandidate(' + firstCid + ',' + JSON.stringify(firstName).replace(/"/g, '&quot;') + ')">指定岗位</button>';
+    btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'A\', false)">查看全部 A 档</button>';
   }else if(item.actionType === 'review'){
-    btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'REVIEW\', false)">去补全</button>';
+    btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'REVIEW\', false)">去待复核列表</button>';
   }else if(item.actionType === 'screen_new'){
-    btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'ALL\', false)">去初筛</button>';
-  }else{
-    btns = '<button type="button" class="btn sm primary" onclick="openTodo(' + idx + ')">去处理</button>';
+    btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'ALL\', false)">去集中初筛</button>';
   }
   return '<div class="ov-tcard ' + (item.important ? 'is-high' : 'is-minor') + ' cat-' + esc(item.cat) + '">' +
     '<div class="ov-tcard-top">' +
@@ -1509,7 +1513,7 @@ function _ovTodoCardHtml(item, idx){
     '<div class="ov-tcard-title">' + esc(item.title) + '</div>' +
     (item.why ? '<div class="ov-tcard-why">' + esc(item.why) + '</div>' : '') +
     chips +
-    '<div class="ov-tcard-acts">' + btns + '</div>' +
+    (btns ? '<div class="ov-tcard-acts">' + btns + '</div>' : '') +
   '</div>';
 }
 
@@ -1518,6 +1522,11 @@ function _ovPropCardHtml(p, meta){
   var risk = String(p.risk || '低');
   var dkey = String(p.dedup_key || '');
   var sum = String(p.summary || '');
+  var isNotice = (String(p.tool || '') === 'add_note') &&
+                 (dkey.indexOf('offer_risk:') === 0 || dkey.indexOf('interview_soon:') === 0 ||
+                  dkey.indexOf('mail_todo:') === 0 || dkey.indexOf('missing_contact:') === 0 ||
+                  /签约状态为|将于.*面试|^邮件待办|缺少电话/.test(sum));
+  var isClosedFact = /拒签|毁约/.test(sum);
   var quick = '';
   if(cid){
     if(dkey.indexOf('mail_todo:') === 0 || /^邮件待办/.test(sum)){
@@ -1526,10 +1535,12 @@ function _ovPropCardHtml(p, meta){
     }else if(dkey.indexOf('interview_soon:') === 0 || /将于.*面试/.test(sum)){
       quick += '<button type="button" class="btn sm" onclick="getOutline(' + cid + ')">面试提纲</button>';
       quick += '<button type="button" class="btn sm" onclick="mailReplyFor(' + cid + ',\'发送面试到场提醒\')">提醒邮件</button>';
-    }else if(meta.important){
+    }else if(meta.important && !isClosedFact){
       quick += '<button type="button" class="btn sm" onclick="mailFor(' + cid + ')">写邮件</button>';
     }
   }
+  var okText = isNotice ? '确认知悉' : '同意';
+  var noText = isNotice ? '忽略' : '拒绝';
   return '<div class="ov-pitem ' + (meta.important ? 'is-high' : 'is-minor') + '" id="prop-' + p.id + '">' +
     '<div class="ov-pitem-main">' +
       '<div class="ov-pitem-meta">' +
@@ -1541,8 +1552,8 @@ function _ovPropCardHtml(p, meta){
     '<div class="pacts ov-pitem-acts">' +
       (cid ? '<button type="button" class="btn sm" onclick="openPropCandidate(' + cid + ',event)">档案</button>' : '') +
       quick +
-      '<button type="button" class="btn primary sm" data-d="approve" onclick="decideProp(' + p.id + ',\'approve\',this)">同意</button>' +
-      '<button type="button" class="btn sm" data-d="reject" onclick="decideProp(' + p.id + ',\'reject\',this)">拒绝</button>' +
+      '<button type="button" class="btn primary sm" data-d="approve" onclick="decideProp(' + p.id + ',\'approve\',this)">' + okText + '</button>' +
+      '<button type="button" class="btn sm" data-d="reject" onclick="decideProp(' + p.id + ',\'reject\',this)">' + noText + '</button>' +
     '</div>' +
   '</div>';
 }
@@ -7054,18 +7065,21 @@ function renderMail(){
     : '<div class="mail-smtp-warn"><span>未配置发信账号</span>' +
         '<button type="button" class="btn sm" onclick="openSettings(\'mail\')">立即配置 →</button></div>';
 
+  window.MAIL_TAB = window.MAIL_TAB || 'send';
   document.getElementById('mailView').innerHTML =
-    '<div class="mform">' +
-      '<div class="mail-head">' +
-        '<div class="mail-head-top">' +
-          '<div class="dname" style="display:flex;align-items:center;gap:10px">写邮件' +
-            '<button type="button" class="btn sm" onclick="openMailAgent()" ' +
-              'title="查看收到的邮件记录，AI 自动分类并提取待办">收件分类</button></div>' +
-          smtpBadge +
+    '<div class="mail-topbar">' +
+      '<div class="mail-topbar-l">' +
+        '<div class="dname">邮件</div>' +
+        '<div class="mail-mod-tabs">' +
+          '<button type="button" class="mail-mod-tab' + (window.MAIL_TAB === 'send' ? ' on' : '') + '" data-mtab="send" onclick="setMailTab(\'send\')">发件</button>' +
+          '<button type="button" class="mail-mod-tab' + (window.MAIL_TAB === 'inbox' ? ' on' : '') + '" data-mtab="inbox" onclick="setMailTab(\'inbox\')">收件<em id="mailInboxBadge" hidden></em></button>' +
         '</div>' +
-        '<div class="hint">发送前需确认；未替换的变量会标为【待填：xxx】并自动拦截误发</div>' +
       '</div>' +
+      '<div class="mail-topbar-r">' + smtpBadge + '</div>' +
+    '</div>' +
 
+    '<div class="mail-send-pane" id="mailPaneSend"' + (window.MAIL_TAB === 'inbox' ? ' hidden' : '') + '>' +
+    '<div class="mform">' +
       '<div class="mail-card">' +
         '<div class="mail-card-h"><b>收件人与模板</b>' +
           '<button type="button" class="mail-link" onclick="openSettings(\'mail\')">管理模板 →</button></div>' +
@@ -7145,6 +7159,19 @@ function renderMail(){
         '</div>' +
       '</div>' +
       '<div id="mailSentBox" style="margin-top:10px"></div>' +
+    '</div></div>' +
+    '<div class="mail-inbox-pane" id="mailPaneInbox"' + (window.MAIL_TAB === 'inbox' ? '' : ' hidden') + '>' +
+      '<div class="mail-inbox-bar">' +
+        '<div class="mail-inbox-tabs">' +
+          '<button type="button" class="ov-ftab' + (!MAIL_AGENT_SHOW_ALL ? ' on' : '') + '" id="btnMailInboxImp" onclick="setMailInboxMode(false)">需处理来信</button>' +
+          '<button type="button" class="ov-ftab' + (MAIL_AGENT_SHOW_ALL ? ' on' : '') + '" id="btnMailInboxAll" onclick="setMailInboxMode(true)">全部来信</button>' +
+        '</div>' +
+        '<div class="mail-inbox-acts">' +
+          '<button type="button" class="btn sm primary" onclick="mailAgentBatch()">AI 批量分类</button>' +
+          '<button type="button" class="btn sm" onclick="loadMailAgentInbox()">刷新</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="mail-inbox-list" id="mailAgentBox"><div class="hint" style="padding:20px 0">加载收件记录…</div></div>' +
     '</div>';
 
   document.getElementById('mTpl').addEventListener('change', function(){
@@ -14345,16 +14372,8 @@ function settlePropCard(pid, decision){
   if(row) row.classList.add('done');
 }
 async function decideProp(pid, decision, btn){
-  var q = decision === 'approve'
-    ? '确认执行这条提案吗？\n\n它会真的改档案（写审计）。'
-    : '拒绝这条提案？\n\n拒绝也会写入审计。';
-  /* 用户一点就先标出“选了哪一个”，并把同一提案的另一处按钮一起锁住；
-     取消确认时再恢复，避免点错后卡死。 */
+  /* 单条提案一点即执行，不再弹出割裂的二次确认框（仍写审计并锁按钮防连点）。 */
   markPropPending(pid, decision);
-  var ok = await askConfirm({title: decision === 'approve' ? '同意提案' : '拒绝提案',
-    body: q, danger: decision === 'reject',
-    okText: decision === 'approve' ? '同意并执行' : '拒绝'});
-  if(!ok){ restorePropPending(pid); return; }
   var r;
   try{
     r = await api('/api/proposals/' + pid + '/decide', {method:'POST',
@@ -14706,7 +14725,9 @@ async function refreshAgentPulse(){
 }
 async function mailFor(cid){
   MAIL_JUMP_CID = cid;
+  window.MAIL_TAB = 'send';
   setView('mail');
+  setMailTab('send');
   /* initMail 是异步的，setView 不 await 它 —— 等页面真正画出来再选人 */
   var ready = await waitFor(function(){ return !!document.getElementById('mCandInput'); });
   if(!ready){ toast('写邮件页没打开，请从左侧「写邮件」重试', 'warn'); return; }
@@ -15623,17 +15644,39 @@ function _mailIntentLabel(it){
            inquiry:'咨询', notification:'通知 / 其他'};
   return m[it] || '未分类';
 }
+function setMailTab(tab){
+  window.MAIL_TAB = (tab === 'inbox') ? 'inbox' : 'send';
+  var ps = document.getElementById('mailPaneSend');
+  var pi = document.getElementById('mailPaneInbox');
+  if(ps) ps.hidden = (window.MAIL_TAB !== 'send');
+  if(pi) pi.hidden = (window.MAIL_TAB !== 'inbox');
+  Array.prototype.forEach.call(document.querySelectorAll('.mail-mod-tab'), function(b){
+    b.classList.toggle('on', b.getAttribute('data-mtab') === window.MAIL_TAB);
+  });
+  if(window.MAIL_TAB === 'inbox') loadMailAgentInbox();
+}
+function setMailInboxMode(showAll){
+  MAIL_AGENT_SHOW_ALL = !!showAll;
+  var b1 = document.getElementById('btnMailInboxImp');
+  var b2 = document.getElementById('btnMailInboxAll');
+  if(b1) b1.classList.toggle('on', !MAIL_AGENT_SHOW_ALL);
+  if(b2) b2.classList.toggle('on', MAIL_AGENT_SHOW_ALL);
+  loadMailAgentInbox();
+}
 function _mailAgentItemHtml(x){
   var hasCls = !!x.intent;
   var cls = hasCls ? ('intent-' + esc(x.intent)) : '';
   var todo = x.todo || {};
   var parts = [];
-  if(todo.action) parts.push('下一步：' + esc(todo.action));
+  if(todo.action) parts.push(esc(todo.action));
   if(todo.due_date) parts.push('截止：' + esc(todo.due_date));
   if(todo.materials && todo.materials.length) parts.push('材料：' + esc(todo.materials.join('、')));
-  var todoLine = parts.length ? '<div class="mag-todo">' + parts.join('　·　') + '</div>' : '';
-  var who = x.candidate_name ? ('匹配候选人：' + esc(x.candidate_name) +
-    (x.candidate_id ? '' : '（未在人才库找到同名档案）')) : '';
+  var todoLine = parts.length ? '<div class="mag-todo">' + parts.join(' · ') + '</div>' : '';
+  var cid = Number(x.candidate_id || 0);
+  var who = x.candidate_name
+    ? ('<div class="mag-who">候选人：<b>' + esc(x.candidate_name) + '</b>' + (cid ? '' : '（未在人才库匹配）') + '</div>')
+    : '';
+  var replyGoal = '回复来信《' + String(x.subject || '').slice(0, 40) + '》' + (todo.action ? ('：' + todo.action) : '');
   return '<div class="mag-item" data-mid="' + esc(x.message_id) + '">' +
     '<div class="mag-head">' +
       '<b class="mag-subj" title="' + esc(x.subject || '') + '">' + esc(x.subject || '(无主题)') + '</b>' +
@@ -15642,33 +15685,24 @@ function _mailAgentItemHtml(x){
     '</div>' +
     '<div class="mag-meta">' + esc(x.from_addr || '未知发件人') +
       (x.received_at ? ' · ' + esc(String(x.received_at).slice(0, 16)) : '') +
-      (x.has_attachment ? ' · 带附件' : '') + '</div>' +
+      (x.has_attachment ? ' · 含附件' : '') + '</div>' +
     (hasCls ? '<div class="mag-summary">' + esc(x.summary || '') + '</div>'
             : '<div class="mag-summary hint">' + esc(String(x.snippet || '').slice(0, 140)) + '</div>') +
-    todoLine + (who ? '<div class="mag-who">' + who + '</div>' : '') +
-    (x.source === 'rule' && hasCls ? '<div class="hint">模型不可用，当前为规则分类。</div>' : '') +
+    todoLine + who +
     '<div class="mag-actions">' +
+      (cid ? '<button type="button" class="btn sm primary" onclick="mailReplyFor(' + cid + ',' + JSON.stringify(replyGoal).replace(/"/g, '&quot;') + ')">AI 写回复</button>' : '') +
+      (cid ? '<button type="button" class="btn sm" onclick="_ovOpenCandidate(' + cid + ')">查看档案</button>' : '') +
       (x.proposal_id
-        ? '<span class="mag-done">已生成待办提案 #' + x.proposal_id + '</span>'
-        : '<button type="button" class="btn sm" data-mag-todo="1">' +
-            (x.candidate_id ? '生成待办提案' : '生成待办') + '</button>') +
-      '<button type="button" class="btn sm" data-mag-cls="1">' + (hasCls ? '重新分类' : '分类') + '</button>' +
+        ? '<span class="mag-done">已入待办</span>'
+        : '<button type="button" class="btn sm" data-mag-todo="1">加入待办</button>') +
+      '<button type="button" class="btn sm ghost" data-mag-cls="1">' + (hasCls ? '重分类' : 'AI 分类') + '</button>' +
     '</div>' +
   '</div>';
 }
 async function openMailAgent(){
-  MAIL_AGENT_SHOW_ALL = false;
-  openProgDlg('邮件 Agent · 收件分类',
-    '<div class="mag-wrap" id="mailAgentBox"><div class="hint" style="padding:16px 0">加载收件记录…</div></div>' +
-    '<div class="dbar outline-actions">' +
-      '<button type="button" class="btn primary" onclick="mailAgentBatch()">分类并生成待办</button>' +
-      '<button type="button" class="btn" id="btnMailAgentToggle" onclick="toggleMailAgentAll()">显示全部邮件</button>' +
-      '<button type="button" class="btn" onclick="loadMailAgentInbox()">刷新</button>' +
-      '<button type="button" class="btn" onclick="closeProgDlg()">关闭</button>' +
-    '</div>');
-  var dlg = document.querySelector('#mask .dlg');
-  if(dlg) dlg.classList.add('outline-dlg-modal');
-  await loadMailAgentInbox();
+  setView('mail');
+  var ready = await waitFor(function(){ return !!document.getElementById('mailPaneInbox'); }, 3000);
+  if(ready) setMailTab('inbox');
 }
 function toggleMailAgentAll(){
   MAIL_AGENT_SHOW_ALL = !MAIL_AGENT_SHOW_ALL;
@@ -15680,26 +15714,19 @@ async function loadMailAgentInbox(){
   var r = await api('/api/mail/agent/inbox?limit=20' + (MAIL_AGENT_SHOW_ALL ? '' : '&important_only=1'));
   if(r && r.__err){ box.innerHTML = '<div class="hint">' + esc(r.__err) + '</div>'; return; }
   var items = (r && r.items) || [];
-  var toggle = document.getElementById('btnMailAgentToggle');
-  if(toggle) toggle.textContent = MAIL_AGENT_SHOW_ALL ? '只看重要邮件' : '显示全部邮件';
-  var head = '';
-  if(MAIL_AGENT_SHOW_ALL){
-    head = '显示全部最近 ' + items.length + ' 封邮件（共 ' + (r.total_all || 0) +
-      ' 封）。普通简历投递/通知邮件通常已由导入流程处理，可忽略。';
-  }else{
-    var hid = Number((r && r.hidden_routine) || 0);
-    head = '只显示可能需要处理的邮件 ' + items.length + ' 封' +
-      (hid ? '；已折叠 ' + hid + ' 封普通投递/通知邮件，避免挤压重要事项。' : '。') +
-      '高价值邮件会在同步后自动生成待确认待办提案。';
+  var badge = document.getElementById('mailInboxBadge');
+  if(badge && !MAIL_AGENT_SHOW_ALL){
+    badge.hidden = !items.length;
+    badge.textContent = items.length ? String(items.length) : '';
   }
   if(!items.length){
-    box.innerHTML = '<div class="hint" style="margin-bottom:8px">' + esc(head) + '</div>' +
-      '<div class="hint" style="padding:10px 0">当前没有需要特别处理的邮件。' +
-      (MAIL_AGENT_SHOW_ALL ? '' : '可点下方「显示全部邮件」查看普通收件。') + '</div>';
+    box.innerHTML = '<div class="ov-empty" style="margin-top:8px"><div class="ov-empty-ico">✓</div>' +
+      '<div class="ov-empty-t">' + (MAIL_AGENT_SHOW_ALL ? '暂无收件记录' : '暂无需要特别处理的来信') + '</div>' +
+      (MAIL_AGENT_SHOW_ALL ? '' : '<div class="ov-empty-s">普通简历投递与系统通知已自动归档，可点上方「全部来信」查看</div>') +
+    '</div>';
     return;
   }
-  box.innerHTML = '<div class="hint" style="margin-bottom:8px">' + esc(head) + '</div>' +
-    items.map(_mailAgentItemHtml).join('');
+  box.innerHTML = '<div class="mail-inbox-grid">' + items.map(_mailAgentItemHtml).join('') + '</div>';
   Array.prototype.forEach.call(box.querySelectorAll('.mag-item'), function(el){
     var mid = el.getAttribute('data-mid');
     var bCls = el.querySelector('[data-mag-cls]');

@@ -9460,19 +9460,21 @@ def api_brief_today(x_tp_token: str | None = Header(default=None, alias="X-TP-To
     today = f"{datetime.now():%Y-%m-%d}"
     conn = db.connect(DB_PATH)
     try:
+        fresh = brief_mod.build(conn, use_llm=False)
         saved = db.get_brief(conn, today)
-        # 摘要结构升级（如 v1.10 起 each 条要带具体姓名）：老缓存没有新字段，
-        # 直接返回会出现"页面还是旧措辞"，所以版本不一致就重算一次。
-        if saved and (saved.get("payload") or {}).get("brief_version") == brief_mod.BRIEF_VERSION:
-            return {"ok": True, "cached": True, **(saved.get("payload") or {})}
-        payload = brief_mod.build(conn, use_llm=False)
-        db.save_brief(conn, today, payload)
+        sp = (saved.get("payload") or {}) if saved else {}
+        # 实时性保障：只要库内待办统计或人数有变化，就立刻返回最新实时结果，
+        # 仅当今日已有 LLM 缓存且数据快照完全一致时才复用缓存。
+        if (sp.get("brief_version") == brief_mod.BRIEF_VERSION
+                and sp.get("source") == "llm"
+                and sp.get("stats") == fresh.get("stats")):
+            return {"ok": True, "cached": True, **sp}
+        db.save_brief(conn, today, fresh)
     finally:
         conn.close()
-    if _brief_use_llm():
+    if _brief_use_llm() and not saved:
         threading.Thread(target=_rebuild_brief_async, name="brief-llm", daemon=True).start()
-    return {"ok": True, "cached": False, **payload,
-            "note": "首次生成：先给出规则版，模型判断版稍后刷新可见。"}
+    return {"ok": True, "cached": False, **fresh}
 
 
 @app.post("/api/brief/rebuild")
