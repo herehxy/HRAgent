@@ -59,7 +59,11 @@ def _rule_classify(subject: str, body: str, from_addr: str = "") -> dict:
         ("application", ("简历", "应聘", "投递", "求职", "个人简历")),
         ("inquiry", ("请问", "咨询", "招聘进度", "面试进度", "薪资待遇", "录用结果", "有没有收到")),
     ]
-    if resume_subject:
+    _subj_low = _subj.lower()
+    _subject_intent = next(
+        (key for key, kws in intents if any(k.lower() in _subj_low for k in kws)), None)
+    _reply_prefix = bool(re.match(r"^\s*(?:re|回复|答复|fw|fwd|转发)\s*[:：]", _subj, re.I))
+    if resume_subject and not _reply_prefix and not _subject_intent:
         intent = "application"
     else:
         intent = "notification"
@@ -70,7 +74,9 @@ def _rule_classify(subject: str, body: str, from_addr: str = "") -> dict:
     name = ""
     m = re.search(r"(?:姓名|应聘人|候选人)[:：]\s*([\u4e00-\u9fa5·]{2,5})", text)
     if not m:
-        m = re.search(r"(?:我是|我叫)\s*([\u4e00-\u9fa5·]{2,5})", text)
+        m = re.search(
+            r"(?:我是|我叫)\s*([\u4e00-\u9fa5·]{2,5}?)(?=[，,。；;！!？?\s]|"
+            r"需要|想|的|要|请|关于|这边|来|提交|补充|申请|咨询|$)", text)
     if m:
         name = m.group(1)
     due = ""

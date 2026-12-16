@@ -585,6 +585,7 @@ def api_task_stop(task_id: str,
     with _AGENT_TASK_LOCK:
         _aev = _AGENT_TASK_CANCEL.get(task_id)
     if _aev is not None:
+        require(s, "propose")
         _aev.set()
         return {"ok": True, "message": "已请求停止：处理完当前候选人后停下"}
     require(s, "ingest")
@@ -5214,7 +5215,7 @@ def api_ingest(req: IngestReq | None = Body(default=None),
 
 
 def _run_ingest_task(tid: str, source: str, folder: str | None,
-                     operator: str, use_llm: bool | None) -> None:
+                     operator: str, use_llm: bool | None) -> dict:
     """后台执行"收取/导入"的**抓取阶段**。
 
     口径与旧同步接口严格一致（同一个 ingest_dir / sync_mailbox）；
@@ -5222,6 +5223,7 @@ def _run_ingest_task(tid: str, source: str, folder: str | None,
     分析阶段不在这里跑 —— `spawn_auto_analysis`（在 ingest 内部）会把
     `insight_task_id` 写进报表，前端读取完成后用同一个弹窗接力轮询分析进度。
     """
+    out_report: dict = {}
     try:
         jd, tiers = _jd_tiers()
         _use_llm = use_llm
@@ -5275,15 +5277,18 @@ def _run_ingest_task(tid: str, source: str, folder: str | None,
                 message=("已按你的要求停止：完成当前文件后停下"
                          if report.get("stopped") else "读取完成"),
                 extra={"report": report})
+        out_report = report
     except Exception as exc:                       # noqa: BLE001 —— 后台任务不能让异常静默
         traceback.print_exc()
         ingest_mod.update_progress(tid, status="error",
                                    message=f"导入任务出错：{type(exc).__name__}: {exc}")
+        out_report = {"error": f"{type(exc).__name__}: {exc}"}
     finally:
         _gate_release()
     # 增量索引放到闸门释放后（进度已经显示完成）：不占住入库闸门，
     # 也避免 embedding 服务慢时后续导入/上传被 409 挡住。
     _auto_index()
+    return out_report
 
 
 #: 自动收取的间隔单位 → 秒。最短 5 分钟，避免把邮箱服务器打爆。
@@ -5353,9 +5358,10 @@ def _auto_ingest_loop() -> None:
                                 "last_try_at": now_s, "last_error": "",
                             })
                             err_msg = ""
+                            last_rep: dict = {}
                             try:
-                                _run_ingest_task(tid, "mailbox", None,
-                                                 "system:auto", None)
+                                last_rep = _run_ingest_task(tid, "mailbox", None,
+                                                            "system:auto", None) or {}
                             except Exception as exc:         # noqa: BLE001
                                 traceback.print_exc()
                                 err_msg = f"{type(exc).__name__}: {exc}"
@@ -5364,9 +5370,10 @@ def _auto_ingest_loop() -> None:
                                 conn = db.connect(DB_PATH)
                                 try:
                                     db.set_setting(conn, AUTO_MAIL_LAST_KEY, done_s)
-                                    last_rep = db.get_setting(conn, "last_ingest", {}) or {}
                                 finally:
                                     conn.close()
+                                if not isinstance(last_rep, dict):
+                                    last_rep = {}
                                 rep_err = err_msg or str(last_rep.get("error") or "")
                                 if rep_err:
                                     _set_auto_mail_status({
@@ -7673,6 +7680,7 @@ def api_interview(cid: int, req: FocusReq | None = Body(default=None),
 class InterviewReviewReq(BaseModel):
     notes: str = ""
     save_note: bool = False
+    result: dict | None = None
 
 
 @app.post("/api/candidates/{cid}/interview-review")
@@ -7723,29 +7731,52 @@ def api_interview_review(cid: int, req: InterviewReviewReq,
                    "HR偏好参考": prefs, "面试记录": notes[:5000]}
         out = None
         source = "model"
-        try:
-            r = llm.chat_json(system, json.dumps(payload, ensure_ascii=False))
-            if isinstance(r, dict) and str(r.get("summary") or "").strip():
-                dims = []
-                for dm in (r.get("dimensions") or [])[:4]:
-                    if isinstance(dm, dict) and str(dm.get("name") or "").strip():
-                        dims.append({
-                            "name": str(dm.get("name") or "").strip()[:20],
-                            "level": str(dm.get("level") or "中").strip()[:10],
-                            "comment": str(dm.get("comment") or "").strip()[:120],
-                        })
-                rec_val = str(r.get("recommendation") or "待定").strip()[:20] or "待定"
-                out = {
-                    "summary": str(r.get("summary") or "").strip()[:800],
-                    "dimensions": dims,
-                    "strengths": [str(x).strip()[:200] for x in (r.get("strengths") or []) if str(x).strip()][:8],
-                    "concerns": [str(x).strip()[:200] for x in (r.get("concerns") or []) if str(x).strip()][:8],
-                    "next_step": str(r.get("next_step") or "").strip()[:400],
-                    "recommendation": rec_val,
-                    "mail_goal": str(r.get("mail_goal") or "").strip()[:80],
-                }
-        except Exception:  # noqa: BLE001
-            out = None
+        # 写入提案时优先复用前端已展示的整理结果，避免二次调用模型导致内容不一致。
+        if (req.save_note and isinstance(req.result, dict)
+                and str(req.result.get("summary") or "").strip()):
+            _r0 = req.result
+            _dims = []
+            for dm in (_r0.get("dimensions") or [])[:4]:
+                if isinstance(dm, dict) and str(dm.get("name") or "").strip():
+                    _dims.append({
+                        "name": str(dm.get("name") or "").strip()[:20],
+                        "level": str(dm.get("level") or "中").strip()[:10],
+                        "comment": str(dm.get("comment") or "").strip()[:120],
+                    })
+            out = {
+                "summary": str(_r0.get("summary") or "").strip()[:800],
+                "dimensions": _dims,
+                "strengths": [str(x).strip()[:200] for x in (_r0.get("strengths") or []) if str(x).strip()][:8],
+                "concerns": [str(x).strip()[:200] for x in (_r0.get("concerns") or []) if str(x).strip()][:8],
+                "next_step": str(_r0.get("next_step") or "").strip()[:400],
+                "recommendation": str(_r0.get("recommendation") or "待定").strip()[:20] or "待定",
+                "mail_goal": str(_r0.get("mail_goal") or "").strip()[:80],
+            }
+            source = "rule" if str(_r0.get("source") or "") == "rule" else "model"
+        if out is None:
+            try:
+                r = llm.chat_json(system, json.dumps(payload, ensure_ascii=False))
+                if isinstance(r, dict) and str(r.get("summary") or "").strip():
+                    dims = []
+                    for dm in (r.get("dimensions") or [])[:4]:
+                        if isinstance(dm, dict) and str(dm.get("name") or "").strip():
+                            dims.append({
+                                "name": str(dm.get("name") or "").strip()[:20],
+                                "level": str(dm.get("level") or "中").strip()[:10],
+                                "comment": str(dm.get("comment") or "").strip()[:120],
+                            })
+                    rec_val = str(r.get("recommendation") or "待定").strip()[:20] or "待定"
+                    out = {
+                        "summary": str(r.get("summary") or "").strip()[:800],
+                        "dimensions": dims,
+                        "strengths": [str(x).strip()[:200] for x in (r.get("strengths") or []) if str(x).strip()][:8],
+                        "concerns": [str(x).strip()[:200] for x in (r.get("concerns") or []) if str(x).strip()][:8],
+                        "next_step": str(r.get("next_step") or "").strip()[:400],
+                        "recommendation": rec_val,
+                        "mail_goal": str(r.get("mail_goal") or "").strip()[:80],
+                    }
+            except Exception:  # noqa: BLE001
+                out = None
         if out is None:
             source = "rule"
             rec = "待定"
@@ -7770,6 +7801,7 @@ def api_interview_review(cid: int, req: InterviewReviewReq,
                                 else ("礼貌告知面试结果" if suggested_outcome == "不录用" else "沟通后续复试安排"))
         result = {"ok": True, "source": source, "candidate_id": cid,
                   "application_id": aid, "candidate_name": d.get("name") or "",
+                  "stage": str((apps[0] if apps else {}).get("stage") or d.get("stage") or ""),
                   "suggested_outcome": suggested_outcome, "applied_prefs": prefs, **out}
         if req.save_note:
             apps = d.get("applications") or []
@@ -7785,7 +7817,7 @@ def api_interview_review(cid: int, req: InterviewReviewReq,
                 conn, f"ivreview-{cid}", "add_note",
                 {"application_id": aid, "candidate_id": str(cid), "note": note[:2000]},
                 f"{d.get('name') or ('候选人#' + str(cid))}：面试面评整理（{out['recommendation']}）",
-                "低", source="hr_asked")
+                "低", source="hr_asked", dedup_key=f"ivreview:app#{aid}")
             conn.commit()
             result["proposal_id"] = pid
         return result
@@ -8326,6 +8358,30 @@ def api_settings_set(req: SettingsReq,
     conn = db.connect(DB_PATH)
     try:
         before = _settings(conn)
+        # 写入前先做完全部参数校验，避免非法值因部分 set_setting 已 commit 而残留。
+        _cur_u = str(before.get("auto_ingest_unit") or "hour")
+        _cur_e = int(before.get("auto_ingest_every") or 1)
+        if getattr(req, "pipeline_overdue_days", None) is not None:
+            if not (1 <= int(req.pipeline_overdue_days) <= 365):
+                raise HTTPException(status_code=422, detail="超期天数应在 1-365 之间")
+        if getattr(req, "ingest_concurrency", None) is not None:
+            if not (1 <= int(req.ingest_concurrency) <= 4):
+                raise HTTPException(status_code=422, detail="入库并发应在 1-4 之间")
+        if getattr(req, "analysis_concurrency", None) is not None:
+            if not (1 <= int(req.analysis_concurrency) <= 6):
+                raise HTTPException(status_code=422, detail="分析并发应在 1-6 之间")
+        if getattr(req, "auto_ingest_every", None) is not None:
+            if not (1 <= int(req.auto_ingest_every) <= 999):
+                raise HTTPException(status_code=422, detail="自动收取间隔应在 1-999 之间")
+        if getattr(req, "auto_ingest_unit", None) is not None:
+            if str(req.auto_ingest_unit or "").strip() not in ("minute", "hour", "day"):
+                raise HTTPException(status_code=422, detail="自动收取单位只能是 minute / hour / day")
+        _eff_u = (str(req.auto_ingest_unit or "").strip()
+                  if getattr(req, "auto_ingest_unit", None) is not None else _cur_u)
+        _eff_e = (int(req.auto_ingest_every)
+                  if getattr(req, "auto_ingest_every", None) is not None else _cur_e)
+        if _eff_u == "minute" and _eff_e < 5:
+            raise HTTPException(status_code=422, detail="按分钟自动收取的最小间隔为 5 分钟")
         if getattr(req, "auto_insight_on_ingest", None) is not None:
             db.set_setting(conn, AUTO_INSIGHT_KEY, bool(req.auto_insight_on_ingest))
         if getattr(req, "pipeline_overdue_days", None) is not None:
@@ -8357,11 +8413,6 @@ def api_settings_set(req: SettingsReq,
                 raise HTTPException(status_code=422,
                                     detail="自动收取单位只能是 minute / hour / day")
             db.set_setting(conn, AUTO_MAIL_UNIT_KEY, _au)
-        # 统一最小间隔口径：按分钟自动收取最低 5 分钟，避免前后端静默截断
-        _eff_u = str(db.get_setting(conn, AUTO_MAIL_UNIT_KEY, "hour") or "hour")
-        _eff_e = int(db.get_setting(conn, AUTO_MAIL_EVERY_KEY, 1) or 1)
-        if _eff_u == "minute" and _eff_e < 5:
-            raise HTTPException(status_code=422, detail="按分钟自动收取的最小间隔为 5 分钟")
         after = _settings(conn)
         _ai_before = bool(before.get("auto_insight_on_ingest"))
         _ai_after = bool(after.get("auto_insight_on_ingest"))
@@ -10029,18 +10080,34 @@ def api_mail_agent_inbox(limit: int = 20, important_only: bool = False,
         total_row = conn.execute(
             "SELECT COUNT(*) AS n FROM email_messages WHERE COALESCE(message_id,'') != ''").fetchone()
         total_all = int(total_row["n"] or 0) if total_row else 0
-        rows = conn.execute(
-            """SELECT e.message_id, e.from_addr, e.subject, e.received_at,
+        _hv = list(mail_agent_mod.HIGH_VALUE_INTENTS)
+        _sql = """SELECT e.message_id, e.from_addr, e.subject, e.received_at,
                       e.has_attachment, e.processed,
                       substr(COALESCE(e.body_text,''),1,240) AS snippet,
                       a.intent, a.intent_label, a.summary, a.todo_json, a.source,
                       a.candidate_id, a.candidate_name, a.proposal_id
                FROM email_messages e
                LEFT JOIN mail_agent_analysis a ON a.message_id = e.message_id
-               WHERE COALESCE(e.message_id,'') != ''
-               ORDER BY e.id DESC LIMIT ?""", (max(lim, 100),)).fetchall()
+               WHERE COALESCE(e.message_id,'') != ''"""
+        _args: list = []
+        if important_only:
+            _ph = ",".join("?" * len(_hv))
+            _sql += f" AND a.intent IN ({_ph})"
+            _args.extend(_hv)
+        _sql += " ORDER BY e.id DESC LIMIT ?"
+        _args.append(lim if important_only else max(lim, 100))
+        rows = conn.execute(_sql, _args).fetchall()
         items = []
         hidden_routine = 0
+        if important_only:
+            _ph = ",".join("?" * len(_hv))
+            _hr = conn.execute(
+                f"""SELECT COUNT(*) AS n FROM email_messages e
+                    LEFT JOIN mail_agent_analysis a ON a.message_id = e.message_id
+                    WHERE COALESCE(e.message_id,'') != ''
+                      AND (a.intent IS NULL OR a.intent NOT IN ({_ph}))""",
+                _hv).fetchone()
+            hidden_routine = int(_hr["n"] or 0) if _hr else 0
         for r in rows:
             try:
                 todo = json.loads(r["todo_json"] or "{}") if r["todo_json"] else {}
@@ -10059,12 +10126,7 @@ def api_mail_agent_inbox(limit: int = 20, important_only: bool = False,
                 "proposal_id": int(r["proposal_id"] or 0), "todo": todo,
                 "high_value": intent in mail_agent_mod.HIGH_VALUE_INTENTS,
             }
-            if important_only and not item["high_value"]:
-                hidden_routine += 1
-                continue
             items.append(item)
-            if len(items) >= lim:
-                break
         return {"ok": True, "items": items, "count": len(items),
                 "total_all": total_all, "hidden_routine": hidden_routine}
     finally:

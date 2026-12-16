@@ -734,7 +734,14 @@ def _edu_history_from_llm(raw, text: str) -> list[dict]:
         sch = _valid_school_name(item.get("school"))
         if not deg or not sch or deg not in DEGREE_WORDS:
             continue
-        sch = _prefer_independent_college(sch, src)
+        # 只用本段教育经历对应的原文行做独立学院扩展，避免把硕士的母体校名
+        # 改成另一段（本科）出现的独立学院。
+        _lines = [ln for ln in src.split("\n") if sch in ln]
+        _bits = [str(item.get(k) or "").strip() for k in ("major", "start", "end")]
+        _own = [ln for ln in _lines
+                if any(b and b in ln for b in _bits) or deg in ln]
+        _ctx = "\n".join(_own or (_lines if len(_lines) == 1 else []))
+        sch = _prefer_independent_college(sch, _ctx)
         if sch not in src:                    # ② 编出来的院校
             continue
         key = (deg, sch)

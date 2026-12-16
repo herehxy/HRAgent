@@ -66,21 +66,19 @@ def _who(items: list[dict], limit: int = 3) -> str:
 
 
 def _cids(items: list[dict], limit: int = 8) -> list[int]:
-    seen: set[int] = set()
+    # 与 names 列表保持同序同长（只取有姓名的项，缺失 id 用 0 占位），避免芯片错位。
     out: list[int] = []
     for it in (items or []):
+        if not it.get("name"):
+            continue
         cid = it.get("candidate_id")
-        if cid is None:
-            continue
         try:
-            n = int(cid)
+            n = int(cid) if cid is not None else 0
         except (TypeError, ValueError):
-            continue
-        if n not in seen:
-            seen.add(n)
-            out.append(n)
-            if len(out) >= limit:
-                break
+            n = 0
+        out.append(n)
+        if len(out) >= limit:
+            break
     return out
 
 
@@ -242,7 +240,7 @@ def _enrich_llm_priorities(raw_list: list[dict], workload: dict) -> list[dict]:
         names = [str(x).strip() for x in (p.get("names") or []) if str(x).strip()]
         if not names:
             names = [nm for nm in name_to_cid if nm in text][:6]
-        cids = [name_to_cid[nm] for nm in names if nm in name_to_cid]
+        cids = [name_to_cid.get(nm, 0) for nm in names]
         item = dict(p)
         item.setdefault("category", cat)
         item.setdefault("category_label", label)

@@ -3541,7 +3541,7 @@ async function copilotFeedback(ok){
     var ans = await askText('这条回答哪里需要改进？（可选，将帮助 AI 越来越懂你的偏好）', '',
       '例如：更看重现场工艺实操，不要只看论文数量');
     if(ans === null) return;
-    note = String(ans || '').trim();
+    note = (ans === true) ? '' : String(ans || '').trim();
   }
   var r = await api('/api/agent/feedback', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -14919,8 +14919,8 @@ async function openInterviewReview(cid){
 }
 function _ivReviewHtml(r){
   var rec = r.recommendation || '待定';
-  var cls = (rec.indexOf('推荐') >= 0 || rec.indexOf('录用') >= 0) ? 'ok'
-          : ((rec.indexOf('不推荐') >= 0 || rec.indexOf('淘汰') >= 0) ? 'bad' : 'warn');
+  var cls = (rec.indexOf('不推荐') >= 0 || rec.indexOf('淘汰') >= 0 || rec.indexOf('不合适') >= 0) ? 'bad'
+          : ((rec.indexOf('推荐') >= 0 || rec.indexOf('录用') >= 0) ? 'ok' : 'warn');
   function list(a){
     return (a && a.length) ? '<ul>' + a.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' : '<div class="hint">暂无</div>';
   }
@@ -14942,7 +14942,8 @@ function _ivReviewHtml(r){
     '<div class="ivrev-actions-box">' +
       '<div class="ivrev-sec" style="margin-top:0"><b>联动后续动作（勾选后点击下方执行，绝不自动发信）</b></div>' +
       '<label class="ivrev-chk"><input type="checkbox" id="ivActNote" checked> 写入结构化面评到档案备注（生成待确认提案）</label>' +
-      (outc && aid ? '<label class="ivrev-chk"><input type="checkbox" id="ivActOutcome"> 更新面试结论为「' + esc(outc) + '」（阶段同步至「已面试」）</label>' : '') +
+      (outc && aid && ['待面试', '已面试'].indexOf(String(r.stage || '')) >= 0
+        ? '<label class="ivrev-chk"><input type="checkbox" id="ivActOutcome"> 更新面试结论为「' + esc(outc) + '」（阶段同步至「已面试」）</label>' : '') +
       '<label class="ivrev-chk"><input type="checkbox" id="ivActMail"> 带着本次面评结论去 AI 起草后续邮件' + (mailGoal ? ('（' + esc(mailGoal) + '）') : '') + '</label>' +
     '</div>';
   return '<div class="ivrev-result">' +
@@ -14972,15 +14973,20 @@ async function applyIvReviewActions(){
     if(doNote){
       await saveIvReview();
     }
-    if(doOut && st.result.application_id && st.result.suggested_outcome){
-      var sr = await api('/api/applications/' + st.result.application_id + '/stage', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({stage: '已面试', outcome: st.result.suggested_outcome})
-      });
-      if(sr && sr.__err) toast('更新结论失败：' + sr.__err, 'danger');
-      else {
-        toast('已将面试结论更新为「' + st.result.suggested_outcome + '」', 'ok');
-        refreshDetailKeepCockpit();
+    if(doOut){
+      if(st.result.application_id && st.result.suggested_outcome &&
+         ['待面试', '已面试'].indexOf(String(st.result.stage || '')) >= 0){
+        var sr = await api('/api/applications/' + st.result.application_id + '/stage', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({stage: '已面试', outcome: st.result.suggested_outcome})
+        });
+        if(sr && sr.__err) toast('更新结论失败：' + sr.__err, 'danger');
+        else {
+          toast('已将面试结论更新为「' + st.result.suggested_outcome + '」', 'ok');
+          refreshDetailKeepCockpit();
+        }
+      }else{
+        toast('当前阶段为「' + (st.result.stage || '未知') + '」，不能通过面评回退到「已面试」', 'warn');
       }
     }
     if(doMail){
@@ -15034,7 +15040,7 @@ async function saveIvReview(){
   try{
     var r = await api('/api/candidates/' + st.cid + '/interview-review', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({notes: notes, save_note: true})
+      body: JSON.stringify({notes: notes, save_note: true, result: st.result || null})
     });
     if(r.__err || !r.ok){ toast(r.__err || r.error || '生成提案失败', 'danger'); return; }
     toast('已生成待确认提案 #' + r.proposal_id + '，请到「待确认提案」确认写入', 'ok');

@@ -22,7 +22,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .. import db, stages as stages_mod
 
@@ -136,7 +136,7 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
                       OR (a.stage='已发放offer' AND COALESCE(a.sign_status,'')=''
                           AND COALESCE(a.offer_sent_at,'') != '' AND a.offer_sent_at <= ?))
                ORDER BY a.id ASC LIMIT ?""",
-            ((datetime.now()).strftime("%Y-%m-%d"), max_per_run)).fetchall()
+            ((datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d"), max_per_run)).fetchall()
         for it in _risk:
             if not _room():
                 break
