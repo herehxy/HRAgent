@@ -6119,16 +6119,23 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
   background:var(--accent-soft);color:var(--ink);
   font-size:calc(15px * var(--ui-fs, 1));line-height:1.6;
 }
-/* 「编辑重发」浮出蓝色气泡外下方，悬停时才出现，绝不撑高气泡 */
+/* 「编辑重发」浮出蓝色气泡外下方，悬停时才出现，绝不撑高气泡。
+   操作栏紧贴气泡底边并保留透明命中区（pointer-events:auto），
+   鼠标从气泡移到按钮时不会因为缝隙丢失 :hover 导致按钮消失。 */
 #chatView .msg.user .msg-actions{
-  position:absolute;right:0;top:calc(100% + 2px);
-  margin:0;padding:0;border:0;
-  opacity:0;pointer-events:none;
+  position:absolute;right:0;top:100%;
+  margin:0;padding:4px 0 0;border:0;
+  opacity:0;pointer-events:auto;
   transition:opacity .14s var(--ease);
 }
 #chatView .msg.user:hover .msg-actions,
-#chatView .msg.user:focus-within .msg-actions{
+#chatView .msg.user:focus-within .msg-actions,
+#chatView .msg.user .msg-actions:hover,
+#chatView .msg.user .msg-actions:focus-within{
   opacity:1;pointer-events:auto;
+}
+#chatView .msg.user .msg-actions .mdt-btn{
+  height:28px;padding:0 12px;
 }
 /* 助手消息操作栏默认隐藏，悬停或最后一条时轻柔显示 */
 #chatView .msg.assistant .msg-actions{opacity:0;transition:opacity .14s var(--ease)}
@@ -8376,5 +8383,26 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 .copilot-result-actions .copilot-stop-btn:hover{
   background:#fee2e2!important;border-color:var(--bad)!important;color:var(--bad)!important;
 }
+
+
+
+/* 75. AI 副驾对话形式：保留提问与所有历史回答 */
+.copilot-thread{
+  flex:1 1 auto!important;min-height:0;overflow-y:auto;display:flex;flex-direction:column;
+  gap:10px;padding:2px 2px 8px;overscroll-behavior:contain;
+}
+.cp-msg{max-width:100%;min-width:0;word-break:break-word;font-size:calc(13.5px * var(--ui-fs, 1));line-height:1.7}
+.cp-msg.cp-user{
+  align-self:flex-end;max-width:86%;padding:7px 13px;border-radius:14px 14px 4px 14px;
+  background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--ink);font-weight:500;
+}
+.cp-msg.cp-assistant{align-self:stretch;color:var(--ink-2)}
+.cp-a{min-width:0;word-break:break-word}
+.cp-a p{margin:0 0 8px}
+.cp-a p:last-child{margin-bottom:0}
+.cp-a ul,.cp-a ol{margin:4px 0 8px;padding-left:18px}
+.cp-a h1,.cp-a h2,.cp-a h3,.cp-a h4{font-size:calc(13.5px * var(--ui-fs, 1));margin:8px 0 4px;color:var(--ink)}
+.cp-a pre{max-width:100%;overflow:auto}
+.cp-a table{max-width:100%}
 
 """

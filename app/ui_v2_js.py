@@ -3354,7 +3354,7 @@ function _cockpitSideHtml(d){
         '<button type="button" class="copilot-x" onclick="copilotClose()" title="关闭" aria-label="关闭">×</button>' +
       '</span>' +
     '</div>' +
-    '<div class="copilot-answer" id="copilotAnswer"></div>' +
+    '<div class="copilot-thread" id="copilotThread"></div>' +
     '<div class="copilot-evidence" id="copilotEvidence" hidden></div>' +
     '<div class="copilot-result-actions">' +
       '<button type="button" class="btn sm copilot-stop-btn" id="copilotStopBtn" onclick="copilotStop()" hidden>停止生成</button>' +
@@ -3420,6 +3420,7 @@ function _copilotCaptureState(){
   var box = document.getElementById('copilotResult');
   if(!box || box.hidden) return null;
   var ans = document.getElementById('copilotAnswer');
+  var thread = document.getElementById('copilotThread');
   var ev = document.getElementById('copilotEvidence');
   var src = document.getElementById('copilotSource');
   var input = document.getElementById('copilotInput');
@@ -3435,6 +3436,7 @@ function _copilotCaptureState(){
     source: COPILOT_STATE.source || '',
     session_id: COPILOT_STATE.session_id || '',
     history: (COPILOT_STATE.history || []).slice(),
+    threadHtml: thread ? thread.innerHTML : '',
     answerHtml: ans ? ans.innerHTML : '',
     title: (document.getElementById('copilotResultTitle') || {}).textContent || '',
     evHidden: ev ? ev.hidden : true,
@@ -3466,8 +3468,14 @@ function _copilotRestoreState(snap){
   box.hidden = false;
   var title = document.getElementById('copilotResultTitle');
   if(title) title.textContent = snap.title || 'AI 副驾';
-  var ans = document.getElementById('copilotAnswer');
-  if(ans) ans.innerHTML = snap.answerHtml || '';
+  var thread = document.getElementById('copilotThread');
+  if(thread && snap.threadHtml){
+    thread.innerHTML = snap.threadHtml;
+    thread.scrollTop = thread.scrollHeight;
+  }else{
+    var ans0 = document.getElementById('copilotAnswer');
+    if(ans0) ans0.innerHTML = snap.answerHtml || '';
+  }
   var ev = document.getElementById('copilotEvidence');
   if(ev){ ev.hidden = !!snap.evHidden; ev.innerHTML = snap.evHtml || ''; }
   var src = document.getElementById('copilotSource');
@@ -3558,17 +3566,32 @@ async function copilotRun(cid, action, question){
   COPILOT_STATE.answer = '';
   COPILOT_STATE.meta = null;
   var box = document.getElementById('copilotResult');
-  var ans = document.getElementById('copilotAnswer');
+  var thread = document.getElementById('copilotThread');
   var title = document.getElementById('copilotResultTitle');
-  if(!box || !ans) return;
+  if(!box || !thread) return;
   var labels = {summary: '匹配总结', next_step: '下一步建议', outline: '面试提纲', email: '沟通邮件', custom: 'AI 副驾'};
   if(title) title.textContent = labels[action] || 'AI 副驾';
   box.hidden = false;
+  /* 对话形式：每次动作/追问都追加一轮，保留此前的提问与回答 */
+  var prevAns = document.getElementById('copilotAnswer');
+  if(prevAns) prevAns.removeAttribute('id');
+  var qLabel = (action === 'custom') ? String(question || '').trim()
+                                     : (labels[action] || action || '');
+  if(!qLabel) qLabel = '继续追问';
+  var qEl = document.createElement('div');
+  qEl.className = 'cp-msg cp-user';
+  qEl.textContent = qLabel;
+  thread.appendChild(qEl);
+  var aWrap = document.createElement('div');
+  aWrap.className = 'cp-msg cp-assistant';
+  aWrap.innerHTML = '<div class="cp-a" id="copilotAnswer"><span class="hint">正在分析当前候选人…</span></div>';
+  thread.appendChild(aWrap);
+  var ans = document.getElementById('copilotAnswer');
+  thread.scrollTop = thread.scrollHeight;
   box.classList.add('is-running');
   COPILOT_STATE.partial = '';
   var stopBtn0 = document.getElementById('copilotStopBtn');
   if(stopBtn0) stopBtn0.hidden = false;
-  ans.innerHTML = '<span class="hint">正在分析当前候选人…</span>';
   _copilotRenderEvidence([]);
   _copilotRenderActions([]);
   var _fbu = document.getElementById('copilotFbUp'); if(_fbu) _fbu.classList.remove('on');
@@ -3619,6 +3642,8 @@ async function copilotRun(cid, action, question){
           streamText += String(ev.text || '');
           COPILOT_STATE.partial = streamText;
           ans.innerHTML = mdLite(streamText);
+          var _th = document.getElementById('copilotThread');
+          if(_th) _th.scrollTop = _th.scrollHeight;
         }else if(ev.type === 'answer_reset'){
           streamText = '';
           COPILOT_STATE.partial = '';
@@ -3643,6 +3668,8 @@ async function copilotRun(cid, action, question){
     COPILOT_STATE.history.push({role: 'assistant', content: COPILOT_STATE.answer.slice(0, 800)});
     if(COPILOT_STATE.history.length > 8) COPILOT_STATE.history = COPILOT_STATE.history.slice(-8);
     ans.innerHTML = mdLite(COPILOT_STATE.answer || '没有返回可用结果');
+    var _th2 = document.getElementById('copilotThread');
+    if(_th2) _th2.scrollTop = _th2.scrollHeight;
     _copilotRenderActions(final.suggested_actions || []);
     _copilotRenderEvidence(final.evidence || (final.candidate && final.candidate.evidence) || []);
     var srcEl2 = document.getElementById('copilotSource');
@@ -3742,6 +3769,8 @@ function copilotClose(){
   COPILOT_STATE.seq += 1;
   var box = document.getElementById('copilotResult');
   if(box) box.hidden = true;
+  var thread = document.getElementById('copilotThread');
+  if(thread) thread.innerHTML = '';
   var ans = document.getElementById('copilotAnswer');
   if(ans) ans.innerHTML = '';
   _copilotRenderEvidence([]);
@@ -5532,7 +5561,7 @@ async function reanalyze(cid){
   var r = await api('/api/candidates/' + cid + '/reanalyze', {method:'POST'});
   if(r.__err){ toast(r.__err); return; }
   toast(r.ok ? '已重新分析' : (r.error || '分析未完成'));
-  await load(); await pick(cid);
+  await refreshDetailKeepCockpit();
 }
 async function archiveOne(cid){
   var okB = await askConfirm({title: '归档确认',
