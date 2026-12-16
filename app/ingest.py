@@ -1816,6 +1816,7 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                   "attachments_skipped": 0,
                   "details": []}
     report["mails"] = int(report.get("mails") or 0) + len(mails)
+    _mail_ids: list[str] = []
     try:
         for mail in mails:
             # 每封邮件独立初始化：不能沿用上一封正文建档失败留下的 True。
@@ -2167,6 +2168,8 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                 error=(_err_text or None),
             )
             if _mail_ok:
+                if mid:
+                    _mail_ids.append(str(mid))
                 # 成功即清零失败计数：否则 retry_count 只增不减，"连续失败 3 次转死信"
                 # 会退化成"历史累计 3 次"——失败过两次后成功，下一次瞬时失败就直接进死信。
                 db.update_email(conn, mid, dead_letter=0, dead_at=None,
@@ -2178,6 +2181,17 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
         # spawn=False 时（逐封调用的批次）由调用方在整批结束后挂一次分析（v1.29.4）。
         if spawn:
             spawn_auto_analysis(db_path, report)
+        # 邮件同步完成后：后台自动分类新邮件；高价值意图自动生成待确认待办提案。
+        if _mail_ids:
+            try:
+                from .agent import mail_agent as _mail_agent
+                threading.Thread(
+                    target=_mail_agent.auto_classify_pending,
+                    args=(db_path, _mail_ids, 30),
+                    name="mail-agent-auto", daemon=True).start()
+            except Exception as _exc:                       # noqa: BLE001
+                print(f"[mail_agent] 自动分类线程启动失败：{type(_exc).__name__}: {_exc}",
+                      file=sys.stderr)
         return report
     finally:
         conn.close()
@@ -3528,6 +3542,17 @@ def spawn_auto_analysis(db_path: str, report: dict, limit: int = 0) -> int:
                                         if done["fail"] else "")))
         print(f"[auto_insight] 完成 {done['ok']} 条，失败 {done['fail']} 条"
               f"（并发 {conc}）", file=sys.stderr)
+        # 事件触发：本批分析完成后做一次轻量主动巡检（去重窗口防止重复提醒）
+        try:
+            from .agent import proactive as _proactive
+            _pconn = db.connect(db_path)
+            try:
+                _proactive.scan_and_propose(_pconn, max_per_run=5)
+            finally:
+                _pconn.close()
+        except Exception as _exc:                       # noqa: BLE001
+            print(f"[auto_insight] 主动巡检跳过：{type(_exc).__name__}: {_exc}",
+                  file=sys.stderr)
 
     # 登记进度任务，task_id 写进 report，前端轮询 /api/tasks/{task_id}（v1.24.9）
     # meta 带上 phase 与上一阶段 report：页面刷新/服务重启后能直接认出

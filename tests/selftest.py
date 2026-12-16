@@ -4362,43 +4362,34 @@ def main(verbose: bool = True) -> int:
                  "④ 入库钩子异步写入分析结果（重复件不会写第二条）",
                  str((_got or {}).get("summary", ""))[:30])
 
-            # ⑤ 主动提案：A 档却还停在新投递 → **推进阶段**（v1.14：不再催"确认档位"，
-            #    那个动作没有任何后果；阶段一变，管道/看板/后续动作全跟着变）
+            # ⑤ 主动提案：阶段推进类提醒已停用（避免刷屏挤压重要提案）
+            _tc.execute(
+                """INSERT INTO proposals (session_id, tool, args, summary, risk, status,
+                                          source, dedup_key, created_at)
+                   VALUES ('auto-old','set_stage','{}','历史阶段推进提醒','中','待确认',
+                           'agent_auto','selftest_old_stage',?)""", (db.now(),))
+            _tc.commit()
+            _old_pid = _tc.execute(
+                "SELECT id FROM proposals WHERE dedup_key='selftest_old_stage'"
+            ).fetchone()[0]
             _r1 = _pro.scan_and_propose(_tc, session_id="auto-selftest")
             _stage_props = [x for x in _r1["created"] if x["tool"] == "set_stage"]
-            c.ok(len(_stage_props) >= 1
-                 and not [x for x in _r1["created"] if x["tool"] == "set_tier"],
-                 "⑤ 系统巡检发现「A 档却没推进」并产出**推进阶段**提案（不再催没后果的确认）",
+            c.ok(len(_stage_props) == 0,
+                 "⑤ 系统巡检不再产出阶段推进类提醒提案",
                  f"产出 {_r1['created_count']} 条：{[x['tool'] for x in _r1['created']]}")
-
             _row_a = _tc.execute("SELECT tier_final, status, stage FROM applications WHERE id=?",
                                  (_aid_t,)).fetchone()
             c.ok(_row_a["tier_final"] is None and _row_a["stage"] == "全部简历",
                  "⑥ **提案不自动执行**：档位与阶段原封不动，等 HR 确认",
                  f"tier_final={_row_a['tier_final']} stage={_row_a['stage']}")
-
-            _pid_t = _stage_props[0]["proposal_id"] if _stage_props else 0
-            _prow = _tc.execute("SELECT status, source FROM proposals WHERE id=?",
-                                (_pid_t,)).fetchone() if _pid_t else None
-            c.ok(_prow is not None and _prow["status"] == "待确认"
-                 and _prow["source"] == "agent_auto",
-                 "⑦ 提案来源标为 agent_auto 且状态为待确认（与对话产生的可区分）",
-                 f"status={_prow['status'] if _prow else '-'} "
-                 f"source={_prow['source'] if _prow else '-'}")
-
-            # ⑧ 去重窗口：同一件事不重复提
+            _op = _tc.execute("SELECT status FROM proposals WHERE id=?", (_old_pid,)).fetchone()
+            c.ok(_op is not None and _op["status"] == "已忽略",
+                 "⑦ 历史阶段推进类系统提醒自动过滤为「已忽略」",
+                 f"status={_op['status'] if _op else '-'}")
             _r2 = _pro.scan_and_propose(_tc, session_id="auto-selftest")
-            c.ok(_r2["created_count"] == 0 and _r2["skipped"] >= 1,
-                 "⑧ 去重窗口生效（7 天内同一件事不重复提，避免提案刷屏）",
-                 f"第二轮 产出 {_r2['created_count']} / 跳过 {_r2['skipped']}")
-
-            # ⑨ HR 确认后提案才真正生效（走与对话提案同一条执行流）
-            _ap = actions.apply_proposal(_t_db, _pid_t, "approve", "hr", "hr")
-            _row_b = _tc.execute("SELECT stage FROM applications WHERE id=?",
-                                 (_aid_t,)).fetchone()
-            c.ok(_ap.get("ok") and _row_b["stage"] != "全部简历",
-                 "⑨ HR 确认后提案才落库生效（自动化 ≠ 自动决定）",
-                 f"确认后 stage={_row_b['stage']}")
+            c.ok(_r2["created_count"] == 0,
+                 "⑧ 重复巡检不会重复产出（去重/不刷屏）",
+                 f"第二轮 产出 {_r2['created_count']}")
 
             # ⑩ 每日摘要：统计与库内一致 + 模型不可用时如实标注规则排序
             _bf = _brief.build(_tc, use_llm=False)

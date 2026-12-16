@@ -433,6 +433,12 @@ _ACTIVITY_CONTEXT_RE = re.compile(
     r"对接|合作|共建|所在|所属|辅导员")
 _GENERIC_COLLEGE_RE = re.compile(
     r"^(?:材料|机械|电子|计算机|化学|物理|管理|外国语|艺术|体育|医学)学院$")
+#: 校内二级院系后缀（可安全并回院校本体）；独立学院（如“现代科技学院”）不在内。
+_FACULTY_COLLEGE_RE = re.compile(
+    r"^(?:材料|机械|电子|电子信息|电气|计算机|软件|网络空间安全|化工|化学|物理|数学|"
+    r"管理|经济|法学|外国语|外语|艺术|医学|生命科学|生命|环境|能源|动力|航空|航天|"
+    r"自动化|仪器|光电|信息|通信|土木|建筑|交通|食品|生物|农学|安全|矿业|冶金|"
+    r"马克思主义|体育|新闻|教育|哲学|历史|文学|研究生|本科|继续教育)学院$")
 _EDU_RANK = {"大专": 0, "本科": 1, "硕士": 2, "博士": 3}
 _MAJOR_HINTS = (
     "工程", "科学", "技术", "材料", "机械", "计算机", "软件", "电子", "通信",
@@ -463,11 +469,27 @@ def _valid_school_name(name: str | None) -> str:
         return ""
     if _ACTIVITY_CONTEXT_RE.search(sch) or _GENERIC_COLLEGE_RE.match(sch):
         return ""
-    # “兰州大学材料学院”“北航仪器学院”统一落到院校本体，避免同一段重复、排名查不到。
+    # 院系名统一落到院校本体（“兰州大学材料学院”→“兰州大学”），
+    # 但**独立学院不能并到母体**（“太原理工大学现代科技学院”≠“太原理工大学”），
+    # 否则第一学历会被误判成 211/985。只折叠明确是校内院系的常见后缀。
     base = re.match(
-        r"^([\u4e00-\u9fa5]{2,20}(?:大学|研究院|研究所)).+(?:学院|研究院|研究所)$", sch)
-    if base:
+        r"^([\u4e00-\u9fa5]{2,20}(?:大学|研究院|研究所))(.+(?:学院|研究院|研究所))$", sch)
+    if base and _FACULTY_COLLEGE_RE.match(base.group(2)):
         sch = base.group(1)
+    return sch
+
+
+def _prefer_independent_college(sch: str, text: str) -> str:
+    """模型若只写了母体校名，而原文/证据里是独立学院全称（避免误标 211/985）。"""
+    if not sch:
+        return sch
+    for m in _SCHOOL_RE.finditer(text or ""):
+        full = _valid_school_name(m.group(0))
+        if not full or full == sch or not full.startswith(sch):
+            continue
+        rest = full[len(sch):]
+        if rest and not _FACULTY_COLLEGE_RE.match(rest):
+            return full
     return sch
 
 
@@ -619,11 +641,15 @@ def _same_school(name: str, seen: set) -> bool:
     长的那个查层次查不到：`uni_tier('北航仪器学院')` 是 None，
     `uni_tier('北京航空航天大学')` 才是 985）。
     """
-    n = str(name or "").strip()
+    n = _valid_school_name(name)
+    if not n:
+        return False
     if n in seen:
         return True
     for prev in seen:
-        if n.startswith(prev) or prev.startswith(n):
+        p = _valid_school_name(prev)
+        if p and (n == p or (n.startswith(p) and _FACULTY_COLLEGE_RE.match(n[len(p):]))
+                  or (p.startswith(n) and _FACULTY_COLLEGE_RE.match(p[len(n):]))):
             return True
     return False
 
@@ -708,6 +734,7 @@ def _edu_history_from_llm(raw, text: str) -> list[dict]:
         sch = _valid_school_name(item.get("school"))
         if not deg or not sch or deg not in DEGREE_WORDS:
             continue
+        sch = _prefer_independent_college(sch, src)
         if sch not in src:                    # ② 编出来的院校
             continue
         key = (deg, sch)
@@ -1278,6 +1305,8 @@ def verify_profile_against_text(fields: dict, field_evidence: dict,
         else:
             val_ok = _norm_for_search(v) in t_norm
         if ev_ok and val_ok:
+            if k in ("school", "first_degree_school"):
+                v = _prefer_independent_college(v, ev or t_raw)
             ok[k] = v
         else:
             bad.append(k)

@@ -634,6 +634,34 @@ CREATE TABLE IF NOT EXISTS recruit_plans (
     UNIQUE(year_id, unit_key, edu_level)
 );
 CREATE INDEX IF NOT EXISTS idx_recruit_plans_year ON recruit_plans(year_id);
+
+-- ---------- Agent 建议反馈（Phase 2） ----------
+CREATE TABLE IF NOT EXISTS agent_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    operator TEXT DEFAULT 'HR',
+    rating INTEGER DEFAULT 0,
+    action TEXT DEFAULT '',
+    candidate_id INTEGER DEFAULT 0,
+    session_id TEXT DEFAULT '',
+    snippet TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_feedback_time ON agent_feedback(created_at DESC);
+-- ---------- 邮件 Agent 分类与待办缓存 ----------
+CREATE TABLE IF NOT EXISTS mail_agent_analysis (
+    message_id TEXT PRIMARY KEY,
+    intent TEXT DEFAULT 'notification',
+    intent_label TEXT DEFAULT '',
+    summary TEXT DEFAULT '',
+    todo_json TEXT DEFAULT '{}',
+    source TEXT DEFAULT 'rule',
+    candidate_id INTEGER DEFAULT 0,
+    candidate_name TEXT DEFAULT '',
+    proposal_id INTEGER DEFAULT 0,
+    created_at TEXT, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mail_agent_updated ON mail_agent_analysis(updated_at DESC);
 """
 
 # JSON 字段：读出时自动反序列化
@@ -5173,6 +5201,26 @@ def _mask_sensitive_args(args: dict) -> dict:
         else:
             out[k] = v
     return out
+
+
+def dismiss_auto_stage_proposals(conn: sqlite3.Connection) -> int:
+    """过滤历史主动提醒里的「阶段推进」提案（不再作为待办提醒）。
+
+    规则变更后，老库里仍可能残留大量由系统巡检产生的 set_stage 待确认提案，
+    会把真正需要 HR 处理的提案淹没。这里统一标为「已忽略」，保留在审计里、
+    不再出现在待确认列表。只处理 source=agent_auto / auto-* 会话，HR 主动发起
+    的 set_stage 提案不受影响。
+    """
+    cur = conn.execute(
+        """UPDATE proposals
+           SET status='已忽略', decided_by='system', decided_at=?,
+               result='阶段推进类系统提醒已停用'
+           WHERE status='待确认' AND tool='set_stage'
+             AND (source='agent_auto' OR source IS NULL OR source=''
+                  OR session_id LIKE 'auto-%')""",
+        (now(),))
+    conn.commit()
+    return int(cur.rowcount or 0)
 
 
 def recent_proposal_exists(conn: sqlite3.Connection, dedup_key: str, days: int = 7) -> bool:

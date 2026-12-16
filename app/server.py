@@ -98,6 +98,7 @@ from . import avatar as avatar_mod
 from .agent import brief as brief_mod
 from .agent import llm
 from .agent import proactive as proactive_mod
+from .agent import mail_agent as mail_agent_mod
 from .agent.loop import (build_context_estimate, live_trace, run_agent,
                        set_live_answer)
 from .agent.router import route_tools
@@ -366,6 +367,9 @@ async def _guard_local_origin(request: Request, call_next):
 # 前端 `/api/tasks/{task_id}` 轮询，弹窗里画进度条。
 _PROGRESS: dict[str, dict] = {}
 _PROGRESS_LOCK = threading.Lock()
+#: Agent 批量任务取消标记：task_id -> Event
+_AGENT_TASK_CANCEL: dict[str, threading.Event] = {}
+_AGENT_TASK_LOCK = threading.Lock()
 #: **所有入库流程共用的一把闸门**：邮箱收取、文件夹导入、上传、聊天附件入库。
 #: 它们各自会读写候选人/投递/附件，两个流程同时跑会在 SQLite 上互相等待，
 #: 极端情况下某封邮件会以 `database is locked` 失败、整批停在断点。
@@ -578,6 +582,11 @@ def api_task_stop(task_id: str,
     （下次从那里继续，不重复、不丢件）。
     """
     s = _session(x_tp_token, x_tp_role)
+    with _AGENT_TASK_LOCK:
+        _aev = _AGENT_TASK_CANCEL.get(task_id)
+    if _aev is not None:
+        _aev.set()
+        return {"ok": True, "message": "已请求停止：处理完当前候选人后停下"}
     require(s, "ingest")
     ok = bool(ingest_mod.request_stop(task_id))
     return {"ok": ok,
@@ -1853,6 +1862,131 @@ def api_interview_dict_save(req: dict = Body(...),
     return {"ok": True, "dict": cur}
 
 
+class NLParseReq(BaseModel):
+    q: str
+
+
+def _nl_rule_parse(conn, raw: str) -> dict:
+    """自然语言筛选解析（本地规则兜底）→ 与 /api/candidates 兼容的显式条件。"""
+    text = str(raw or "").strip()
+    low = text.lower()
+    filters: dict[str, str] = {}
+    labels: list[dict] = []
+
+    def put(k: str, v: str, label: str) -> None:
+        if k in filters and filters[k] == v:
+            return
+        filters[k] = v
+        labels.append({"key": k, "value": v, "label": label})
+
+    # 学历（精确档位）
+    for edu in ("博士", "硕士", "本科", "大专", "专科", "学士", "研究生"):
+        if edu in text:
+            norm_edu = {"学士": "本科", "研究生": "硕士", "专科": "大专"}.get(edu, edu)
+            put("education", norm_edu, "学历：" + norm_edu)
+            break
+    # 院校层次
+    if "985" in text:
+        put("univ", "985", "院校：985")
+    elif "211" in text:
+        put("univ", "211", "院校：211")
+    # 性别（仅显式表达，避免中文里误伤）
+    gm = re.search(r"(?:性别[:：]?\s*)?(男性|女性)", text)
+    if gm:
+        g = "男" if gm.group(1) == "男性" else "女"
+        put("gender", g, "性别：" + g)
+    # 工作年限
+    ym = re.search(r"(\d+)\s*年(?:以上|及以上)?(?:工作)?经验", text) or re.search(r"工作\s*(\d+)\s*年", text)
+    if ym:
+        put("min_years", ym.group(1), "年限：" + ym.group(1) + " 年以上")
+    # 阶段
+    try:
+        stage_names = list(stages_mod.all_stages())
+    except Exception:  # noqa: BLE001
+        stage_names = []
+    for st in sorted(stage_names, key=len, reverse=True):
+        if st and st in text:
+            put("stage", st, "阶段：" + st)
+            break
+    # 专业（目录名/别名最长匹配）
+    try:
+        catalog = mj.all_majors()
+    except Exception:  # noqa: BLE001
+        catalog = []
+    major_hit = ""
+    for m in catalog:
+        names = [m.get("name") or ""] + list(m.get("aliases") or [])
+        for nm in names:
+            nm = str(nm or "").strip()
+            if len(nm) >= 2 and nm.lower() in low and len(nm) > len(major_hit):
+                major_hit = nm
+    if major_hit:
+        put("major", major_hit, "专业：" + major_hit)
+    # 技能（库内技能本体名最长匹配）
+    skill_hit = ""
+    try:
+        rows = conn.execute("SELECT canonical_name FROM skills").fetchall()
+        for r in rows:
+            nm = str(r["canonical_name"] or "").strip()
+            if len(nm) >= 2 and nm.lower() in low and len(nm) > len(skill_hit):
+                skill_hit = nm
+    except Exception:  # noqa: BLE001
+        pass
+    if skill_hit:
+        put("skill", skill_hit, "技能：" + skill_hit)
+    # 岗位（在招/历史岗位名匹配）
+    job_hit = ""
+    try:
+        for j in db.list_jobs(conn, include_inactive=True):
+            title = str(j.get("title") or "").strip()
+            if len(title) >= 2 and title.lower() in low and len(title) > len(job_hit):
+                job_hit = title
+    except Exception:  # noqa: BLE001
+        pass
+    if job_hit:
+        put("job", job_hit, "岗位：" + job_hit)
+
+    # 剩余关键词：仅保留去掉条件词后的有效片段（没有则不做额外关键词过滤）
+    residue = text
+    for token in (major_hit, skill_hit, job_hit,
+                  "985", "211", "博士", "硕士", "本科", "大专", "专科", "学士", "研究生",
+                  "男性", "女性", "以上", "及以上", "工作经验", "经验", "年", "筛选",
+                  "找一下", "查找", "帮我找", "找出", "符合", "条件", "的人", "候选人"):
+        if token:
+            residue = residue.replace(token, " ")
+    if filters.get("education"):
+        residue = residue.replace(filters["education"], " ")
+    if filters.get("stage"):
+        residue = residue.replace(filters["stage"], " ")
+    residue = re.sub(r"[,，、。；;？?！!\s]+", " ", residue)
+    stop = {"有", "会", "熟悉", "掌握", "从事", "做过", "相关", "优先", "岗位", "专业"}
+    words = [w for w in residue.split() if len(w) >= 2 and w not in stop]
+    if words and not (major_hit or skill_hit or job_hit):
+        kw = " ".join(words[:4]).strip()
+        if kw and len(kw) <= 30:
+            put("keyword", kw, "关键词：" + kw)
+    return {"filters": filters, "labels": labels, "q": text,
+            "unparsed": residue.strip(), "source": "rule"}
+
+
+@app.post("/api/search/parse")
+def api_search_parse(req: NLParseReq,
+                     x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                     x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    """把自然语言搜索解析成可编辑的结构化筛选条件。"""
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "read")
+    q = str(req.q or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="请输入搜索内容")
+    conn = db.connect(DB_PATH)
+    try:
+        out = _nl_rule_parse(conn, q)
+    finally:
+        conn.close()
+    return out
+
+
 @app.get("/api/candidates")
 def api_candidates(tier: str | None = None, kw: str | None = None,
                    stage: str | None = None, education: str | None = None,
@@ -1867,6 +2001,8 @@ def api_candidates(tier: str | None = None, kw: str | None = None,
                    mail_from: str | None = None,
                    mail_body: str | None = None,
                    certificate: str | None = None,
+                   skill: str | None = None,
+                   major: str | None = None,
                    outcome: str | None = None,
                    min_years: int | None = None, gender: str | None = None,
                    archived: str | None = None,
@@ -1939,8 +2075,11 @@ def api_candidates(tier: str | None = None, kw: str | None = None,
                     _job_id = int(_hits[0]["id"])
                 else:
                     _job_id = -2          # 名称不唯一/不存在 → 返回空集，不静默放行
+        _skill_terms = [x.strip() for x in re.split(r"[,，、;；]+", skill or "") if x.strip()]
         items = db.list_candidates(conn, tier=tier, keyword=kw, stage=stage,
                                    min_years=min_years,
+                                   skill=_skill_terms or None,
+                                   major=(major or "").strip() or None,
                                    job_id=_job_id,
                                    univ=want_univ or None,
                                    strong=want_strong or None,
@@ -6818,6 +6957,275 @@ def api_candidate_copilot_stream(cid: int, req: CopilotReq,
     })
 
 
+class AgentMemoryReq(BaseModel):
+    items: list[str] = []
+
+
+class AgentFeedbackReq(BaseModel):
+    rating: int = 0
+    action: str = ""
+    candidate_id: int = 0
+    session_id: str = ""
+    snippet: str = ""
+    note: str = ""
+
+
+@app.get("/api/agent/memory")
+def api_agent_memory_get(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                         x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "read")
+    conn = db.connect(DB_PATH)
+    try:
+        items = db.get_user_memory(conn, s.get("username") or "HR")
+    finally:
+        conn.close()
+    return {"ok": True, "items": items}
+
+
+@app.post("/api/agent/memory")
+def api_agent_memory_set(req: AgentMemoryReq,
+                         x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                         x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "chat")
+    items = [str(x).strip()[:300] for x in (req.items or []) if str(x).strip()][-20:]
+    conn = db.connect(DB_PATH)
+    try:
+        db.set_user_memory(conn, s.get("username") or "HR", items)
+        db.add_audit(conn, "settings", "agent_memory", "set", "",
+                     f"更新 Agent 长期记忆（{len(items)} 条）",
+                     s.get("username") or "HR", s.get("role") or "hr")
+    finally:
+        conn.close()
+    return {"ok": True, "items": items}
+
+
+@app.post("/api/agent/feedback")
+def api_agent_feedback(req: AgentFeedbackReq,
+                       x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                       x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "chat")
+    rating = 1 if int(req.rating or 0) > 0 else (-1 if int(req.rating or 0) < 0 else 0)
+    if not rating:
+        raise HTTPException(status_code=400, detail="rating 必须为 1 或 -1")
+    conn = db.connect(DB_PATH)
+    try:
+        cur = conn.execute(
+            """INSERT INTO agent_feedback
+               (operator, rating, action, candidate_id, session_id, snippet, note, created_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (s.get("username") or "HR", rating, str(req.action or "")[:40],
+             int(req.candidate_id or 0), str(req.session_id or "")[:64],
+             str(req.snippet or "")[:600], str(req.note or "")[:300], db.now()))
+        conn.commit()
+        fid = int(cur.lastrowid)
+    finally:
+        conn.close()
+    return {"ok": True, "id": fid}
+
+
+@app.get("/api/agent/feedback")
+def api_agent_feedback_summary(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                               x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "read")
+    conn = db.connect(DB_PATH)
+    try:
+        rows = conn.execute(
+            """SELECT rating, COUNT(*) AS n FROM agent_feedback GROUP BY rating""").fetchall()
+        cnt = {int(r["rating"]): int(r["n"]) for r in rows}
+        recent = [dict(r) for r in conn.execute(
+            """SELECT id, rating, action, candidate_id, snippet, created_at
+               FROM agent_feedback ORDER BY id DESC LIMIT 10""").fetchall()]
+    finally:
+        conn.close()
+    up, down = cnt.get(1, 0), cnt.get(-1, 0)
+    return {"ok": True, "up": up, "down": down, "total": up + down, "recent": recent}
+
+
+class AgentTaskReq(BaseModel):
+    kind: str = "screen"
+    candidate_ids: list[int] = []
+    target_stage: str = "初筛通过"
+    limit: int = 50
+
+
+def _run_agent_screen_task(tid: str, targets: list[dict], target_stage: str,
+                           operator: str, role: str) -> None:
+    """Agent 批量初筛任务：逐个判断并生成「推进阶段」待确认提案（不直接改库）。"""
+    conn = None
+    ev = None
+    try:
+        with _AGENT_TASK_LOCK:
+            ev = _AGENT_TASK_CANCEL.get(tid)
+        conn = db.connect(DB_PATH)
+        created = skipped = failed = 0
+        cancelled = False
+        details: list[dict] = []
+        for i, t in enumerate(targets):
+            if ev is not None and ev.is_set():
+                cancelled = True
+                break
+            try:
+                stage = str(t.get("stage") or "")
+                tier = str(t.get("tier_final") or t.get("tier_suggested") or "")
+                name = t.get("name") or f"候选人#{t.get('candidate_id')}"
+                if stage != "新投递":
+                    skipped += 1
+                    details.append({"candidate_id": t.get("candidate_id"), "name": name,
+                                    "result": "skipped", "reason": f"当前阶段为「{stage}」"})
+                elif tier not in ("A", "B"):
+                    skipped += 1
+                    details.append({"candidate_id": t.get("candidate_id"), "name": name,
+                                    "result": "skipped", "reason": "尚未达到 A/B 档建议"})
+                else:
+                    dedup = f"agent_screen:app#{t.get('application_id')}"
+                    _dup = conn.execute(
+                        "SELECT id FROM proposals WHERE dedup_key=? AND status='待确认' LIMIT 1",
+                        (dedup,)).fetchone()
+                    if _dup:
+                        skipped += 1
+                        details.append({"candidate_id": t.get("candidate_id"), "name": name,
+                                        "result": "skipped", "reason": "已有待确认提案",
+                                        "proposal_id": int(_dup["id"])})
+                    else:
+                        job = str(t.get("job_title") or "")
+                        pid = db.create_proposal(
+                            conn, f"task-{tid}", "set_stage",
+                            {"application_id": int(t["application_id"]),
+                             "stage": target_stage},
+                            f"{name}{('（' + job + '）') if job else ''}：系统建议 {tier} 档，"
+                            f"建议推进到「{target_stage}」",
+                            "中", source="agent_task", dedup_key=dedup)
+                        created += 1
+                        details.append({"candidate_id": t.get("candidate_id"), "name": name,
+                                        "result": "proposed", "proposal_id": pid})
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                details.append({"candidate_id": t.get("candidate_id"),
+                                "result": "error", "reason": f"{type(exc).__name__}: {exc}"})
+            _progress_set(tid, done=i + 1, failed=failed)
+        result = {"created": created, "skipped": skipped, "failed": failed,
+                  "cancelled": cancelled, "proposals": details[:100],
+                  "total": len(targets)}
+        msg = (f"已取消：处理 {created + skipped + failed}/{len(targets)} 人，生成 {created} 条待确认提案"
+               if cancelled else
+               f"生成 {created} 条待确认提案，跳过 {skipped} 人"
+               + (f"，失败 {failed} 人" if failed else ""))
+        _progress_set(tid, status="done", message=msg, extra={"result": result})
+        db.add_audit(conn, "agent", "task", "screen", tid, msg, operator, role)
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        _progress_set(tid, status="error", message=f"任务失败：{type(exc).__name__}: {exc}")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        with _AGENT_TASK_LOCK:
+            _AGENT_TASK_CANCEL.pop(tid, None)
+
+
+@app.post("/api/agent/tasks")
+def api_agent_task_create(req: AgentTaskReq,
+                          x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                          x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    """创建 Agent 批量任务（当前支持 screen：批量初筛 → 生成待确认提案）。"""
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "propose")
+    kind = str(req.kind or "screen").strip()
+    if kind != "screen":
+        raise HTTPException(status_code=400, detail="暂只支持 screen 批量初筛任务")
+    limit = max(1, min(int(req.limit or 50), 200))
+    ids = []
+    for x in (req.candidate_ids or []):
+        xi = int(x)
+        if xi > 0 and xi not in ids:
+            ids.append(xi)
+    conn = db.connect(DB_PATH)
+    try:
+        rows = []
+        if ids:
+            ids = ids[:limit]
+            ph = ",".join("?" * len(ids))
+            rows = conn.execute(
+                f"""SELECT a.id AS application_id, a.candidate_id, c.name, a.stage,
+                           a.tier_suggested, a.tier_final, a.job_id,
+                           j.title AS job_title
+                    FROM applications a JOIN candidates c ON c.id = a.candidate_id
+                    LEFT JOIN jobs j ON j.id = a.job_id
+                    WHERE a.candidate_id IN ({ph}) AND COALESCE(c.archived_at,'')=''
+                    ORDER BY a.id DESC""", ids).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT a.id AS application_id, a.candidate_id, c.name, a.stage,
+                          a.tier_suggested, a.tier_final, a.job_id,
+                          j.title AS job_title
+                   FROM applications a JOIN candidates c ON c.id = a.candidate_id
+                   LEFT JOIN jobs j ON j.id = a.job_id
+                   WHERE COALESCE(c.archived_at,'')='' AND a.stage='新投递'
+                   ORDER BY a.id DESC LIMIT ?""", (limit,)).fetchall()
+        seen, targets = set(), []
+        for r in rows:
+            cid = int(r["candidate_id"])
+            if cid in seen:
+                continue
+            seen.add(cid)
+            targets.append(dict(r))
+        if not targets:
+            return {"ok": False, "error": "没有可处理的候选人"}
+        tid = _progress_new(f"AI 批量初筛（{len(targets)} 人）", len(targets),
+                            kind="agent", meta={"kind": "screen"})
+        ev = threading.Event()
+        with _AGENT_TASK_LOCK:
+            _AGENT_TASK_CANCEL[tid] = ev
+        threading.Thread(target=_run_agent_screen_task,
+                         args=(tid, targets, str(req.target_stage or "初筛通过"),
+                               s.get("username") or "HR", s.get("role") or "hr"),
+                         name=f"agent-task-{tid}", daemon=True).start()
+        return {"ok": True, "task_id": tid, "total": len(targets),
+                "kind": "screen",
+                "plan": f"检查 {len(targets)} 位候选人的阶段与建议档位，"
+                        f"对 A/B 档且仍在新投递的人生成「推进到{req.target_stage or '初筛通过'}」待确认提案。"}
+    finally:
+        conn.close()
+
+
+@app.get("/api/agent/tasks")
+def api_agent_tasks(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                    x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "read")
+    items: list[dict] = []
+    with _PROGRESS_LOCK:
+        for tid, p in _PROGRESS.items():
+            if p.get("kind") == "agent":
+                it = dict(p); it["task_id"] = tid; items.append(it)
+    seen = {x.get("task_id") for x in items}
+    for t in db.task_list(DB_PATH, kind="agent", include_done=True, limit=30):
+        if t.get("task_id") not in seen:
+            items.append(dict(t))
+    items.sort(key=lambda x: x.get("started_at") or 0, reverse=True)
+    return {"ok": True, "items": items[:50], "count": len(items)}
+
+
+@app.post("/api/agent/tasks/{task_id}/cancel")
+def api_agent_task_cancel(task_id: str,
+                          x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                          x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "propose")
+    with _AGENT_TASK_LOCK:
+        ev = _AGENT_TASK_CANCEL.get(task_id)
+    if ev is None:
+        return {"ok": False, "error": "任务不存在或已结束"}
+    ev.set()
+    return {"ok": True, "message": "已请求停止：处理完当前候选人后停下"}
+
+
 @app.get("/api/agent/tools")
 def api_agent_tools(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                     x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
@@ -7178,6 +7586,93 @@ def api_interview(cid: int, req: FocusReq | None = Body(default=None),
     return r
 
 
+class InterviewReviewReq(BaseModel):
+    notes: str = ""
+    save_note: bool = False
+
+
+@app.post("/api/candidates/{cid}/interview-review")
+def api_interview_review(cid: int, req: InterviewReviewReq,
+                         x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                         x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    """面试 Agent：把 HR 的面试记录整理成结构化面评；写回档案只生成待确认提案。"""
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "chat")
+    notes = str(req.notes or "").strip()
+    if not notes:
+        raise HTTPException(status_code=400, detail="请填写面试记录")
+    conn = db.connect(DB_PATH)
+    try:
+        d = db.candidate_detail(conn, cid)
+        if not d:
+            raise HTTPException(status_code=404, detail="未找到该候选人")
+        job_title = ""
+        try:
+            _jd, meta = db.resolve_candidate_job(conn, d)
+            job_title = (meta or {}).get("title") or ""
+        except Exception:  # noqa: BLE001
+            job_title = ""
+        system = (
+            "你是企业招聘 HR 的面试助手。请把下面的面试记录整理成结构化面评。"
+            "只依据记录内容，不要编造；信息不足时如实写「记录未提及」。"
+            "严格输出 JSON："
+            '{"summary":"2-4句综合摘要","strengths":["优势1"],"concerns":["风险1"],'
+            '"next_step":"下一步建议","recommendation":"推荐录用/待定/不推荐"}'
+        )
+        payload = {"候选人": d.get("name") or "", "岗位": job_title,
+                   "学历": d.get("edu_level") or "", "专业": d.get("major") or "",
+                   "面试记录": notes[:5000]}
+        out = None
+        source = "model"
+        try:
+            r = llm.chat_json(system, json.dumps(payload, ensure_ascii=False))
+            if isinstance(r, dict) and str(r.get("summary") or "").strip():
+                out = {
+                    "summary": str(r.get("summary") or "").strip()[:800],
+                    "strengths": [str(x).strip()[:200] for x in (r.get("strengths") or []) if str(x).strip()][:8],
+                    "concerns": [str(x).strip()[:200] for x in (r.get("concerns") or []) if str(x).strip()][:8],
+                    "next_step": str(r.get("next_step") or "").strip()[:400],
+                    "recommendation": str(r.get("recommendation") or "待定").strip()[:20] or "待定",
+                }
+        except Exception:  # noqa: BLE001
+            out = None
+        if out is None:
+            source = "rule"
+            rec = "待定"
+            if any(k in notes for k in ("不推荐", "淘汰", "不合适", "不通过")):
+                rec = "不推荐"
+            elif any(k in notes for k in ("推荐录用", "建议录用", "可以录用", "通过")):
+                rec = "推荐录用"
+            out = {
+                "summary": notes[:300].replace("\n", " "),
+                "strengths": [], "concerns": [],
+                "next_step": "模型不可用，以上为原始记录摘要；建议稍后重新整理或人工补充。",
+                "recommendation": rec,
+            }
+        result = {"ok": True, "source": source, "candidate_id": cid,
+                  "candidate_name": d.get("name") or "", **out}
+        if req.save_note:
+            apps = d.get("applications") or []
+            if not apps:
+                return {"ok": False, "error": "该候选人没有投递记录，无法写入备注提案"}
+            aid = int(apps[0].get("id"))
+            note = ("【面试面评】\n综合摘要：" + out["summary"] +
+                    "\n优势亮点：" + ("；".join(out["strengths"]) or "无") +
+                    "\n关注/风险：" + ("；".join(out["concerns"]) or "无") +
+                    "\n下一步建议：" + out["next_step"] +
+                    "\n建议结论：" + out["recommendation"])
+            pid = db.create_proposal(
+                conn, f"ivreview-{cid}", "add_note",
+                {"application_id": aid, "candidate_id": str(cid), "note": note[:2000]},
+                f"{d.get('name') or ('候选人#' + str(cid))}：面试面评整理（{out['recommendation']}）",
+                "低", source="hr_asked")
+            conn.commit()
+            result["proposal_id"] = pid
+        return result
+    finally:
+        conn.close()
+
+
 @app.post("/api/candidates/{cid}/explain")
 def api_explain(cid: int, x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                 x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
@@ -7210,6 +7705,11 @@ def api_proposals(status: str | None = None, x_tp_token: str | None = Header(def
     require(s, "read")
     conn = db.connect(DB_PATH)
     try:
+        _dismissed = db.dismiss_auto_stage_proposals(conn)
+        if _dismissed:
+            db.add_audit(conn, "proposal", "*", "dismiss_auto_stage", "",
+                         f"过滤 {_dismissed} 条阶段推进类系统提醒提案（保留在历史记录中）",
+                         "system", "system")
         items = db.list_proposals(conn, status=status, limit=100)
         # 界面上要把提案里的姓名做成"点击跳档案"的链接。提案表只存
         # `summary`（人看的文字）和 `args`（执行参数），没有统一的
@@ -9380,6 +9880,116 @@ def api_mail_preview(req: MailPreviewReq,
                      "正文是纯文字，仍按纯文本发送。要出表格，点「插入表格」直接画。")}
 
 
+class MailAgentClassifyReq(BaseModel):
+    message_id: str = ""
+    create_todo: bool = False
+    force: bool = False
+
+
+class MailAgentBatchReq(BaseModel):
+    limit: int = 10
+    create_todo: bool = False
+
+
+@app.get("/api/mail/agent/inbox")
+def api_mail_agent_inbox(limit: int = 20, important_only: bool = False,
+                         x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                         x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "chat")
+    lim = max(1, min(int(limit or 20), 100))
+    conn = db.connect(DB_PATH)
+    try:
+        mail_agent_mod.refresh_rule_rows(conn)
+        total_row = conn.execute(
+            "SELECT COUNT(*) AS n FROM email_messages WHERE COALESCE(message_id,'') != ''").fetchone()
+        total_all = int(total_row["n"] or 0) if total_row else 0
+        rows = conn.execute(
+            """SELECT e.message_id, e.from_addr, e.subject, e.received_at,
+                      e.has_attachment, e.processed,
+                      substr(COALESCE(e.body_text,''),1,240) AS snippet,
+                      a.intent, a.intent_label, a.summary, a.todo_json, a.source,
+                      a.candidate_id, a.candidate_name, a.proposal_id
+               FROM email_messages e
+               LEFT JOIN mail_agent_analysis a ON a.message_id = e.message_id
+               WHERE COALESCE(e.message_id,'') != ''
+               ORDER BY e.id DESC LIMIT ?""", (max(lim, 100),)).fetchall()
+        items = []
+        hidden_routine = 0
+        for r in rows:
+            try:
+                todo = json.loads(r["todo_json"] or "{}") if r["todo_json"] else {}
+            except Exception:  # noqa: BLE001
+                todo = {}
+            intent = r["intent"] or ""
+            item = {
+                "message_id": r["message_id"], "from_addr": r["from_addr"] or "",
+                "subject": r["subject"] or "", "received_at": r["received_at"] or "",
+                "has_attachment": bool(r["has_attachment"]),
+                "processed": bool(r["processed"]), "snippet": r["snippet"] or "",
+                "intent": intent, "intent_label": r["intent_label"] or "",
+                "summary": r["summary"] or "", "source": r["source"] or "",
+                "candidate_id": int(r["candidate_id"] or 0),
+                "candidate_name": r["candidate_name"] or "",
+                "proposal_id": int(r["proposal_id"] or 0), "todo": todo,
+                "high_value": intent in mail_agent_mod.HIGH_VALUE_INTENTS,
+            }
+            if important_only and not item["high_value"]:
+                hidden_routine += 1
+                continue
+            items.append(item)
+            if len(items) >= lim:
+                break
+        return {"ok": True, "items": items, "count": len(items),
+                "total_all": total_all, "hidden_routine": hidden_routine}
+    finally:
+        conn.close()
+
+
+@app.post("/api/mail/agent/classify")
+def api_mail_agent_classify(req: MailAgentClassifyReq,
+                            x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                            x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "chat")
+    conn = db.connect(DB_PATH)
+    try:
+        return mail_agent_mod.classify_one(
+            conn, req.message_id, create_todo=bool(req.create_todo),
+            force=bool(req.force), auto=False,
+            operator=s.get("username") or "HR", role=s.get("role") or "hr")
+    finally:
+        conn.close()
+
+
+@app.post("/api/mail/agent/classify-batch")
+def api_mail_agent_classify_batch(req: MailAgentBatchReq,
+                                  x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                                  x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "chat")
+    lim = max(1, min(int(req.limit or 10), 50))
+    conn = db.connect(DB_PATH)
+    try:
+        rows = conn.execute(
+            """SELECT e.message_id FROM email_messages e
+               LEFT JOIN mail_agent_analysis a ON a.message_id = e.message_id
+               WHERE COALESCE(e.message_id,'') != ''
+               ORDER BY CASE WHEN a.updated_at IS NULL THEN 0 ELSE 1 END, e.id DESC
+               LIMIT ?""", (lim,)).fetchall()
+        items = []
+        for r in rows:
+            out = mail_agent_mod.classify_one(
+                conn, r["message_id"], create_todo=bool(req.create_todo),
+                force=False, auto=False,
+                operator=s.get("username") or "HR", role=s.get("role") or "hr")
+            if out.get("ok"):
+                items.append(out)
+        return {"ok": True, "count": len(items), "items": items}
+    finally:
+        conn.close()
+
+
 @app.post("/api/mail/draft")
 def api_mail_draft(req: MailDraftReq,
                    x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
@@ -9434,6 +10044,69 @@ def api_mail_draft(req: MailDraftReq,
                          if missing else "草稿已生成，确认无误后点「确认发送」。")}
     finally:
         conn.close()
+
+
+
+class MailAIDraftReq(BaseModel):
+    candidate_id: int = 0
+    subject: str = ""
+    body: str = ""
+    instruction: str = ""
+    mode: str = "draft"   # draft=据档案起草；polish=润色当前草稿
+
+
+@app.post("/api/mail/ai-draft")
+def api_mail_ai_draft(req: MailAIDraftReq,
+                      x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                      x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    """邮件 Agent 草拟：只返回草稿内容，不发送、不入库。"""
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "chat")
+    conn = db.connect(DB_PATH)
+    try:
+        cand, job_title, stage = {}, "", ""
+        if req.candidate_id:
+            d = db.candidate_detail(conn, req.candidate_id)
+            if not d:
+                raise HTTPException(status_code=404, detail="未找到该候选人")
+            cand = auth.present_candidate(d)
+            try:
+                _jd, meta = db.resolve_candidate_job(conn, d)
+                job_title = (meta or {}).get("title") or ""
+            except Exception:  # noqa: BLE001
+                job_title = ""
+            apps = d.get("applications") or []
+            stage = str((apps[0] if apps else {}).get("stage") or "")
+    finally:
+        conn.close()
+    ctx = {
+        "候选人": {
+            "姓名": cand.get("name") or "", "岗位": job_title, "阶段": stage,
+            "学历": cand.get("edu_level") or "", "学校": cand.get("school") or "",
+            "专业": cand.get("major") or "", "年限": cand.get("years_exp"),
+        },
+        "当前主题": req.subject or "", "当前正文": (req.body or "")[:4000],
+        "补充要求": req.instruction or "",
+        "模式": "润色当前正文" if (req.mode == "polish" or (req.body or "").strip()) else "据候选人档案起草",
+    }
+    system = (
+        "你是企业招聘 HR 的邮件助手。请根据候选人信息和当前草稿生成一封中文招聘邮件。"
+        "要求：1) 只使用给出的信息，不要编造面试时间/地点/薪资；"
+        "2) 未确定的信息用【待填：xxx】标注，方便 HR 补全；"
+        "3) 语气专业、简洁、有礼貌；4) 不要发送邮件，只输出草稿。"
+        "严格输出 JSON：{\"subject\":\"邮件主题\",\"body\":\"纯文本正文\"}"
+    )
+    try:
+        r = llm.chat_json(system, json.dumps(ctx, ensure_ascii=False))
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": llm.friendly_error(exc)}
+    if not isinstance(r, dict) or not str(r.get("body") or "").strip():
+        return {"ok": False, "error": "模型未返回可用草稿，请稍后重试或使用模板生成"}
+    subject = str(r.get("subject") or req.subject or "").strip()
+    body = str(r.get("body") or "").strip()
+    html = mail_template_mod.sanitize_email_html(mail_template_mod.to_html(body))
+    return {"ok": True, "subject": subject, "body": body, "body_html": html,
+            "mode": "polish" if req.mode == "polish" else "draft"}
 
 
 #: 面试时段起始时间。`^\s*(\d{1,2})[:：](\d{2})` —— 组合框允许手打（"9点半"这种

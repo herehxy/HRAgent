@@ -7597,4 +7597,299 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 }
 .dlprev-dlg .dlprev-wrap{max-height:54vh}
 .dlprev-dlg .dlprev-table{min-width:680px}
+
+
+/* 58. 智能助手页面底色仿 DeepSeek：主区纯白、会话侧栏极浅灰、输入框白底细边轻阴影 */
+#chatView.on{background:var(--surface)!important}
+#chatView .chatwrap{background:#ffffff!important;--accent:#2563eb;--accent-ink:#1d4ed8;--accent-soft:rgba(37,99,235,.08);--accent-line:rgba(37,99,235,.22);--accent-hi:rgba(37,99,235,.14)}
+#chatView .chatlog{background:#ffffff!important}
+#chatView .chatinput{background:#ffffff!important}
+#chatView .chatconv{background:#f9fafb!important;border-right:1px solid #ececf0!important}
+#chatView .chatconv-head h3{color:#111827}
+#chatView .chatconv-item{border-radius:10px!important}
+#chatView .chatconv-item:hover{background:#f0f1f4!important}
+#chatView .chatconv-item.on{background:#ffffff!important;color:#111827!important;
+  box-shadow:0 1px 2px rgba(15,23,42,.06),0 0 0 1px rgba(15,23,42,.06)!important}
+#chatView .chatconv-item.on .cc-title{color:#111827!important}
+#chatView .chatconv-foldbar{background:#f9fafb!important}
+#chatView .chatside{background:#ffffff!important;border-left:1px solid #ececf0!important}
+#chatView .chatwrap .ciwrap,
+#chatView .chatinput-welcome .ciwrap,
+#chatView .chatinput .ciwrap{
+  background:#ffffff!important;border:1px solid #e2e5ea!important;
+  box-shadow:0 2px 10px rgba(15,23,42,.05),0 1px 2px rgba(15,23,42,.03)!important;
+}
+#chatView .chatwrap .ciwrap:hover,
+#chatView .chatinput-welcome .ciwrap:hover,
+#chatView .chatinput .ciwrap:hover{border:1px solid #cfd5df!important}
+#chatView .chatwrap .ciwrap:focus-within,
+#chatView .chatinput-welcome .ciwrap:focus-within,
+#chatView .chatinput .ciwrap:focus-within{
+  border:1px solid #93b4fb!important;
+  box-shadow:0 0 0 4px rgba(37,99,235,.09),0 2px 10px rgba(15,23,42,.05)!important;
+}
+#chatView .cw-card{background:#ffffff!important;border-color:#e7e8ec!important;
+  box-shadow:0 1px 2px rgba(15,23,42,.03)!important}
+#chatView .cw-card:hover{background:#fafbfc!important;border-color:#cfd8e8!important}
+#chatView .cw-brief-card{background:#ffffff!important;border-color:#e7e8ec!important}
+#chatView .msg.assistant{background:#ffffff!important}
+:root[data-theme="dark"] #chatView .chatwrap,
+:root[data-theme="dark"] #chatView .chatlog,
+:root[data-theme="dark"] #chatView .chatinput{background:#111113!important}
+:root[data-theme="dark"] #chatView .chatconv,
+:root[data-theme="dark"] #chatView .chatconv-foldbar{background:#17171a!important;border-right-color:#2a2b30!important}
+:root[data-theme="dark"] #chatView .chatside{background:#111113!important;border-left-color:#2a2b30!important}
+:root[data-theme="dark"] #chatView .chatconv-item:hover{background:#202126!important}
+:root[data-theme="dark"] #chatView .chatconv-item.on{background:#23242a!important;color:#f4f4f5!important;
+  box-shadow:0 0 0 1px #34363d!important}
+:root[data-theme="dark"] #chatView .chatconv-item.on .cc-title{color:#f4f4f5!important}
+:root[data-theme="dark"] #chatView .chatwrap .ciwrap,
+:root[data-theme="dark"] #chatView .chatinput-welcome .ciwrap,
+:root[data-theme="dark"] #chatView .chatinput .ciwrap{
+  background:#18181b!important;border-color:#303238!important;
+  box-shadow:0 2px 12px rgba(0,0,0,.35)!important;
+}
+:root[data-theme="dark"] #chatView .cw-card,
+:root[data-theme="dark"] #chatView .cw-brief-card,
+:root[data-theme="dark"] #chatView .msg.assistant{background:#18181b!important;border-color:#2e3036!important}
+
+/* 59. 自然语言搜索条件 Chip */
+.nlchips{
+  display:flex;align-items:center;flex-wrap:wrap;gap:6px;
+  padding:6px 18px 8px;margin:0;background:var(--surface);
+  border-bottom:1px solid var(--line-soft);
+  font-size:calc(12.5px * var(--ui-fs, 1));
+}
+.nlchips[hidden]{display:none!important}
+.nlchips .nlchips-lead{color:var(--ink-3);font-size:calc(12px * var(--ui-fs, 1));margin-right:2px}
+.nlchips .nlchips-load{color:var(--ink-3);font-size:calc(12.5px * var(--ui-fs, 1))}
+.nlchip{
+  display:inline-flex;align-items:center;gap:4px;
+  padding:3px 4px 3px 10px;border-radius:999px;
+  background:var(--accent-soft);border:1px solid var(--accent-line);
+  color:var(--accent-ink);font-weight:500;line-height:1.35;
+}
+.nlchip button{
+  width:18px;height:18px;padding:0;border:0;border-radius:50%;
+  background:transparent;color:var(--accent-ink);cursor:pointer;
+  font-size:calc(14px * var(--ui-fs, 1));line-height:1;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.nlchip button:hover{background:rgba(37,99,235,.16);color:var(--bad)}
+.nlchips .nlchips-clear{
+  margin-left:4px;padding:4px 9px;border-radius:999px;cursor:pointer;
+  border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-2);font:inherit;font-size:calc(12px * var(--ui-fs, 1));
+}
+.nlchips .nlchips-clear:hover{border-color:var(--line-2);color:var(--ink);background:var(--surface-2)}
+
+/* 60. 副驾快捷动作：重新分析（主色实心，更醒目） */
+.copilot-act.act-reanalyze{
+  background:var(--accent)!important;border-color:var(--accent)!important;color:#ffffff!important;
+  box-shadow:0 2px 8px rgba(37,99,235,.26);
+}
+.copilot-act.act-reanalyze:hover{background:var(--accent-hover)!important;border-color:var(--accent-hover)!important;color:#ffffff!important}
+.copilot-act.act-reanalyze svg{stroke-width:2}
+
+
+
+/* 61. 点击 AI 副驾/开始对话时自动折叠左侧候选人名单，把空间让给右侧副驾 */
+@media (min-width:1101px){
+  .wrap{position:relative;transition:grid-template-columns .22s cubic-bezier(.2,.7,.2,1)}
+  .listwrap{transition:opacity .16s ease}
+  body.copilot-expand .wrap{grid-template-columns:0 minmax(0,1fr)!important}
+  body.copilot-expand .listwrap{
+    width:0!important;min-width:0!important;overflow:hidden!important;
+    opacity:0;visibility:hidden;pointer-events:none;
+    border-right:0!important;padding:0!important;
+  }
+  body.copilot-expand #btnListToggle{display:inline-flex!important}
+}
+
+
+
+/* 62. Material 3 风格副驾快捷按钮：统一浅底细边，仅主操作使用实心主色 */
+.copilot-acts{gap:8px!important}
+.copilot-act{
+  height:36px!important;border-radius:999px!important;padding:0 12px!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;font-weight:500!important;
+  box-shadow:none!important;
+  transition:background-color .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease),transform .12s var(--ease)!important;
+}
+.copilot-act svg{width:15px!important;height:15px!important;opacity:.72;stroke-width:1.8!important}
+.copilot-act:hover{
+  background:var(--surface-2)!important;border-color:var(--line-2)!important;
+  color:var(--ink)!important;
+}
+.copilot-act:active{transform:scale(.98)}
+.copilot-act:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.copilot-act.act-summary,.copilot-act.act-next,.copilot-act.act-outline{
+  background:var(--surface)!important;border-color:var(--line)!important;color:var(--ink-2)!important;
+}
+.copilot-act.act-summary:hover,.copilot-act.act-next:hover,.copilot-act.act-outline:hover{
+  background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important;
+}
+.copilot-act.act-reanalyze{
+  background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;
+  box-shadow:none!important;
+}
+.copilot-act.act-reanalyze svg{opacity:1;stroke-width:2!important}
+.copilot-act.act-reanalyze:hover{
+  background:var(--accent-hover)!important;border-color:var(--accent-hover)!important;color:#fff!important;
+}
+:root[data-theme="dark"] .copilot-act{background:var(--surface)!important;border-color:var(--line)!important}
+:root[data-theme="dark"] .copilot-act:hover{background:var(--surface-2)!important}
+:root[data-theme="dark"] .copilot-act.act-reanalyze{background:var(--accent)!important;border-color:var(--accent)!important;color:#0b1220!important}
+
+
+
+/* 61.1 折叠候选人列表后，同时加宽右侧 AI 副驾（320px → 约 480px） */
+@media (min-width:1101px){
+  .cockpit-on{transition:grid-template-columns .22s cubic-bezier(.2,.7,.2,1)}
+  body.copilot-expand .cockpit-on{
+    grid-template-columns:minmax(0,1fr) clamp(420px, 40vw, 580px)!important;
+    gap:24px!important;
+  }
+  body.copilot-expand .copilot-act{height:38px!important;font-size:calc(13px * var(--ui-fs, 1))!important}
+  body.copilot-expand .copilot-answer{font-size:calc(14px * var(--ui-fs, 1));line-height:1.7}
+}
+
+
+
+/* 63. AI 结论来源标识 / 反馈按钮 / Agent 记忆管理 */
+.copilot-head-right{display:inline-flex;align-items:center;gap:6px;flex:none}
+.copilot-source{
+  display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;
+  font-size:calc(11px * var(--ui-fs, 1));font-weight:500;line-height:1;white-space:nowrap;
+  border:1px solid var(--line);background:var(--surface-2);color:var(--ink-3);
+}
+.copilot-source.is-model{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink)}
+.copilot-source.is-rule{background:var(--warn-soft);border-color:var(--warn-line);color:var(--warn)}
+.copilot-source[hidden]{display:none!important}
+.copilot-result-actions{flex-wrap:wrap}
+.copilot-fb{
+  height:26px;padding:0 9px;border-radius:999px;border:1px solid transparent;
+  background:transparent;color:var(--ink-3);font:inherit;
+  font-size:calc(11.5px * var(--ui-fs, 1));cursor:pointer;
+}
+.copilot-fb:hover{background:var(--surface-2);border-color:var(--line);color:var(--ink)}
+.agent-mem-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 12px;margin-bottom:6px;border:1px solid var(--line-soft);border-radius:10px;
+  background:var(--surface);font-size:calc(13px * var(--ui-fs, 1));color:var(--ink);
+}
+.agent-mem-row span{min-width:0;flex:1;line-height:1.5}
+.agent-mem-row .btn{flex:none}
+
+
+
+/* 64. 面试评分表 */
+.ivscore{width:100%;border-collapse:collapse;font-size:calc(13px * var(--ui-fs, 1));color:var(--ink)}
+.ivscore th{background:var(--surface-2);color:var(--ink-2);font-weight:600;text-align:left;
+  padding:8px 9px;border-bottom:1px solid var(--line);white-space:nowrap}
+.ivscore td{padding:9px;border-bottom:1px solid var(--line-soft);vertical-align:top;line-height:1.55}
+.ivscore th:nth-child(1),.ivscore td:nth-child(1){width:44px;text-align:center}
+.ivscore th:nth-child(4),.ivscore td:nth-child(4){width:72px;text-align:center}
+.ivscore th:nth-child(5),.ivscore td:nth-child(5){width:120px}
+
+
+
+/* 65. 副驾追问输入框加高 + 自然语言无结果放宽建议 */
+.copilot-ask{gap:8px!important;align-items:center}
+.copilot-ask input{
+  height:44px!important;padding:0 13px!important;
+  font-size:calc(13.5px * var(--ui-fs, 1))!important;
+  border-radius:11px!important;
+}
+.copilot-send{
+  width:44px!important;height:44px!important;border-radius:11px!important;
+}
+.copilot-send svg{width:17px!important;height:17px!important}
+.nlrelax{margin-top:8px;color:var(--ink-3);font-size:calc(12.5px * var(--ui-fs, 1))}
+.nlrelax-btns{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:8px}
+
+
+
+/* 66. 面试面评整理弹窗 */
+.ivrev-wrap{font-size:calc(13.5px * var(--ui-fs, 1));color:var(--ink-2)}
+.ivrev-input{
+  width:100%;min-height:150px;padding:10px 12px;border:1px solid var(--line);
+  border-radius:10px;background:var(--surface);color:var(--ink);font:inherit;
+  line-height:1.65;resize:vertical;outline:none;
+}
+.ivrev-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.ivrev-result{border:1px solid var(--line-soft);border-radius:12px;padding:12px 14px;background:var(--surface)}
+.ivrev-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.ivrev-head b{font-size:calc(14px * var(--ui-fs, 1));color:var(--ink)}
+.ivrev-rec{padding:2px 10px;border-radius:999px;font-size:calc(12px * var(--ui-fs, 1));font-weight:600}
+.ivrev-rec.ok{background:var(--ok-soft);color:var(--ok)}
+.ivrev-rec.warn{background:var(--warn-soft);color:var(--warn)}
+.ivrev-rec.bad{background:var(--bad-soft);color:var(--bad)}
+.ivrev-sec{margin-top:10px;line-height:1.65}
+.ivrev-sec b{display:block;color:var(--ink);font-size:calc(12.5px * var(--ui-fs, 1));margin-bottom:2px}
+.ivrev-sec ul{margin:2px 0 0;padding-left:18px}
+
+
+
+/* 67. 邮件 Agent 收件分类与待办 */
+.mag-wrap{max-height:58vh;overflow-y:auto;padding-right:2px}
+.mag-item{
+  border:1px solid var(--line-soft);border-radius:12px;padding:10px 12px;
+  margin-bottom:8px;background:var(--surface);
+}
+.mag-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.mag-subj{flex:1;min-width:0;font-size:calc(13.5px * var(--ui-fs, 1));color:var(--ink);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mag-intent{
+  flex:none;padding:2px 9px;border-radius:999px;font-size:calc(11.5px * var(--ui-fs, 1));
+  background:var(--surface-2);color:var(--ink-3);border:1px solid var(--line);
+}
+.mag-intent.intent-application{background:var(--accent-soft);color:var(--accent-ink);border-color:var(--accent-line)}
+.mag-intent.intent-supplement{background:var(--warn-soft);color:var(--warn);border-color:var(--warn-line)}
+.mag-intent.intent-reschedule{background:var(--accent-soft);color:var(--accent-ink);border-color:var(--accent-line)}
+.mag-intent.intent-offer_accept{background:var(--ok-soft);color:var(--ok);border-color:var(--ok-line)}
+.mag-intent.intent-offer_decline{background:var(--bad-soft);color:var(--bad);border-color:var(--bad-line)}
+.mag-intent.intent-inquiry{background:var(--surface-2);color:var(--ink-2);border-color:var(--line)}
+.mag-meta{margin-top:3px;font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-3)}
+.mag-summary{margin-top:6px;font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-2);line-height:1.55}
+.mag-todo{margin-top:5px;padding:6px 8px;border-radius:8px;background:var(--surface-2);
+  font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-2);line-height:1.5}
+.mag-who{margin-top:4px;font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3)}
+.mag-actions{display:flex;align-items:center;gap:6px;margin-top:8px}
+.mag-done{font-size:calc(12px * var(--ui-fs, 1));color:var(--ok);font-weight:500}
+
+
+
+/* 68. 招聘进度表恢复语义区分度（克制配色 + 单位分组/签约行层级） */
+.rp-table th.plan{background:#faf6ea!important;color:#8a5a12!important}
+.rp-table th.calc{background:#edf3fe!important;color:#1d4ed8!important}
+.rp-table th.sign{background:#f4f0fa!important;color:#6d4aa0!important}
+.rp-table th{border-bottom:1px solid var(--line-2)!important}
+.rp-table tbody tr td{background:var(--surface)}
+.rp-table tbody tr.unit-even td{background:#f7f9fc!important}
+.rp-table tbody tr.unit-even td.unit{background:#edf1f6!important}
+.rp-table tbody tr.unit-even .sticky-edu{background:#f7f9fc!important}
+.rp-table tbody tr.unit-start td{border-top:1px solid var(--line-2)!important}
+.rp-table tbody tr.has-sign td{background:#f3fbf6!important}
+.rp-table tbody tr.has-sign td.unit{background:#e5f5eb!important}
+.rp-table tbody tr.has-sign .sticky-edu{background:#f3fbf6!important}
+.rp-table td.unit{font-weight:650;color:var(--ink);vertical-align:middle}
+.rp-table tbody tr:hover td{background:#eef4fc!important}
+.rp-table tbody tr.has-sign:hover td{background:#e8f7ee!important}
+.rp-table tfoot td{background:#eef1f5!important;color:var(--ink)!important}
+.rp-table td.signed-pos{color:var(--ok)!important;font-weight:600}
+.rp-table td.gap-pos{color:var(--warn)!important;font-weight:600}
+.rp-table td.gap-neg{color:var(--bad)!important;font-weight:600}
+.rp-table td.rate-good{color:var(--ok)!important;font-weight:600}
+.rp-table td.rate-mid{color:var(--accent-ink)!important;font-weight:600}
+:root[data-theme="dark"] .rp-table th.plan{background:#2b2518!important;color:#e5c07b!important}
+:root[data-theme="dark"] .rp-table th.calc{background:#1b2a44!important;color:#9fc0ff!important}
+:root[data-theme="dark"] .rp-table th.sign{background:#2a2238!important;color:#c9aef2!important}
+:root[data-theme="dark"] .rp-table tbody tr td{background:var(--surface)}
+:root[data-theme="dark"] .rp-table tbody tr.unit-even td{background:#1d2024!important}
+:root[data-theme="dark"] .rp-table tbody tr.unit-even td.unit{background:#252a30!important}
+:root[data-theme="dark"] .rp-table tbody tr.has-sign td{background:#14261b!important}
+:root[data-theme="dark"] .rp-table tfoot td{background:#24272b!important}
+
 """

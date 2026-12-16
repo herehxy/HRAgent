@@ -11,9 +11,13 @@
 3. **可归因**。`source='agent_auto'` 标出来源，`session_id='auto-YYYYMMDD'`
    把同一轮巡检产生的提案归到一组，便于复盘"那天系统为什么提这个"。
 
-当前只做两条规则（宁缺勿滥）：
-- **高分待确认**：系统建议已达 A 档门槛但 HR 还没背书 → 建议直接定档（HR 一键确认）
-- **阶段停滞**：非终点阶段停留超期 → 建议推进到下一阶段（HR 可拒绝）
+当前只保留「需要 HR 真正介入而非机械推进」的规则（宁缺勿滥）：
+- 面试临近提醒
+- Offer / 入职风险（毁约、拒签、待入职缺截止日期等）
+- 数据质量：在流程中但电话、邮箱都缺失
+
+**不再主动提醒「阶段推进 / 停滞推进」**：这类提案量大且机械，会把真正需要
+处理的提案淹没，导致 HR 干脆不看。阶段推进改由 HR 主动在管道/批量任务里操作。
 """
 
 from __future__ import annotations
@@ -76,54 +80,108 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
     w = db.pending_workload(conn, stuck_days=stuck_days, limit=max_per_run * 2)
     result: dict = {"session_id": session_id, "created": [], "skipped": 0,
                     "scanned": w["counts"], "stuck_days": stuck_days}
+    # 清掉历史遗留的阶段推进类主动提醒（这些不应占用待确认列表）
+    try:
+        _dismissed = db.dismiss_auto_stage_proposals(conn)
+        if _dismissed:
+            print(f"[proactive] 已忽略 {_dismissed} 条阶段推进类历史系统提醒")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[proactive] 清理阶段推进提醒跳过：{type(exc).__name__}: {exc}")
 
-    # —— 规则 1：A 档却还停在最初一档 → 建议推进到初筛（**有后果的动作**）——
-    # 为什么不再催"确认档位"（v1.14）：确认与否系统行为完全一样（不自动推进、
-    # 不自动发信、不自动归档），拿一个没后果的动作当待办催人，只会让 HR 学会忽略待办。
-    # 现在只催**推进阶段**：阶段一变，管道看板、停滞计时、后续动作全跟着变。
-    for it in w["items"]["high_score"]:
-        if len(result["created"]) >= max_per_run:
-            break
-        aid = it["id"]
-        tier = it.get("tier_suggested")
-        name = it.get("name") or f"候选人#{it.get('candidate_id')}"
-        # ⚠️ 必须 **normalize**：库里可能还留着改名前的旧值（v1.29.2 之前是「新投递」），
-        # 直接拿原始值跟 DEFAULT_STAGE 比的话，老数据一律匹配不上，
-        # 这条规则会**静默失效**（实测：主动提案产出 0 条，判据全红）。
-        stage = stages_mod.normalize_stage(it.get("stage"))
-        if not tier or stage != stages_mod.DEFAULT_STAGE:
-            continue                      # 已经在流程里就交给规则 2（停滞推进）
-        nxt = _next_stage(stage)
-        if not nxt:
-            continue
-        _propose_if_new(
-            conn, tool="set_stage",
-            args={"application_id": aid, "stage": nxt},
-            summary=f"{name} 系统判为 {tier} 档（明显匹配），但还停在「{stage}」——"
-                    f"建议推进到「{nxt}」，不合适可拒绝",
-            risk="中", dedup_key=f"tierA_stage:app#{aid}",
-            session_id=session_id, result=result)
+    def _room() -> bool:
+        return len(result["created"]) < max_per_run
 
-    # —— 规则 2：阶段停滞 → 建议推进到下一阶段 ——
-    for it in w["items"]["stuck"]:
-        if len(result["created"]) >= max_per_run:
-            break
-        aid = it["id"]
-        stage = it.get("stage")
-        nxt = _next_stage(stage)
-        name = it.get("name") or f"候选人#{it.get('candidate_id')}"
-        if not nxt:
-            continue
-        days = _stage_days(it.get("since"))
-        job = it.get("job_title")
-        where = f"（{job}）" if job else ""
-        _propose_if_new(
-            conn, tool="set_stage",
-            args={"application_id": aid, "stage": nxt},
-            summary=f"{name}{where}在「{stage}」停留 {days} 天，"
-                    f"建议推进到「{nxt}」——不合适可拒绝",
-            risk="中", dedup_key=f"stage_stuck:app#{aid}:{stage}",
-            session_id=session_id, result=result)
+    # —— 规则 3：面试临近提醒（今明两天待面试）——
+    try:
+        from datetime import timedelta
+        _d0, _d1 = datetime.now().strftime("%Y-%m-%d"), (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        _up = conn.execute(
+            """SELECT a.id, a.candidate_id, c.name, a.stage, a.interview_date,
+                      a.interview_slot, a.interview_unit, a.interview_place,
+                      a.job_id, j.title AS job_title
+               FROM applications a JOIN candidates c ON c.id = a.candidate_id
+               LEFT JOIN jobs j ON j.id = a.job_id
+               WHERE COALESCE(c.archived_at,'')='' AND a.stage='待面试'
+                 AND substr(COALESCE(a.interview_date,''),1,10) IN (?,?)
+               ORDER BY a.interview_date ASC, a.id ASC LIMIT ?""",
+            (_d0, _d1, max_per_run)).fetchall()
+        for it in _up:
+            if not _room():
+                break
+            nm = it["name"] or f"候选人#{it['candidate_id']}"
+            dt = str(it["interview_date"] or "")
+            slot = str(it["interview_slot"] or "")
+            unit = str(it["interview_unit"] or "")
+            when = (dt + (" " + slot if slot else "")).strip()
+            extra = f"（{unit}）" if unit else ""
+            _propose_if_new(
+                conn, tool="add_note",
+                args={"application_id": int(it["id"]),
+                      "note": f"【面试提醒】{when}{extra} 面试，建议提前联系候选人确认到场并准备面试提纲。"},
+                summary=f"{nm} 将于 {when}{extra} 面试，建议提前确认并准备提纲",
+                risk="低", dedup_key=f"interview_soon:app#{it['id']}:{dt}",
+                session_id=session_id, result=result)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[proactive] 面试提醒规则跳过：{type(exc).__name__}: {exc}")
+
+    # —— 规则 4：Offer / 入职风险（毁约、拒签、待入职缺截止日期）——
+    try:
+        _risk = conn.execute(
+            """SELECT a.id, a.candidate_id, c.name, a.stage, a.outcome,
+                      a.sign_status, a.offer_sent_at, a.onboard_deadline
+               FROM applications a JOIN candidates c ON c.id = a.candidate_id
+               WHERE COALESCE(c.archived_at,'')=''
+                 AND (a.sign_status IN ('毁约','拒签')
+                      OR (a.stage='待入职' AND COALESCE(a.onboard_deadline,'')='')
+                      OR (a.stage='已发放offer' AND COALESCE(a.sign_status,'')=''
+                          AND COALESCE(a.offer_sent_at,'') != '' AND a.offer_sent_at <= ?))
+               ORDER BY a.id ASC LIMIT ?""",
+            ((datetime.now()).strftime("%Y-%m-%d"), max_per_run)).fetchall()
+        for it in _risk:
+            if not _room():
+                break
+            nm = it["name"] or f"候选人#{it['candidate_id']}"
+            st = str(it["sign_status"] or "")
+            if st in ("毁约", "拒签"):
+                reason = f"签约状态为「{st}」"
+                note = f"【入职风险】{nm} 当前签约状态为「{st}」，建议尽快确认是否释放岗位缺口并补充候选人。"
+            elif it["stage"] == "待入职":
+                reason = "待入职但缺少入职截止日期"
+                note = f"【入职跟进】{nm} 已进入待入职，但未填写入职截止日期，建议补齐并跟进签约。"
+            else:
+                reason = "已发放 offer 超过 7 天仍未登记签约状态"
+                note = f"【Offer 跟进】{nm} 已发放 offer 较久但尚未登记签约状态，建议联系确认意向。"
+            _propose_if_new(
+                conn, tool="add_note",
+                args={"application_id": int(it["id"]), "note": note},
+                summary=f"{nm}：{reason}",
+                risk="中" if st in ("毁约", "拒签") else "低",
+                dedup_key=f"offer_risk:app#{it['id']}:{st or it['stage']}",
+                session_id=session_id, result=result)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[proactive] Offer 风险规则跳过：{type(exc).__name__}: {exc}")
+
+    # —— 规则 5：数据质量（在流程中但电话、邮箱都缺失）——
+    try:
+        _dq = conn.execute(
+            """SELECT a.id, a.candidate_id, c.name, a.stage
+               FROM applications a JOIN candidates c ON c.id = a.candidate_id
+               WHERE COALESCE(c.archived_at,'')='' AND a.stage != '已结束'
+                 AND COALESCE(c.phone_enc,'')='' AND COALESCE(c.email_enc,'')=''
+               ORDER BY a.id ASC LIMIT ?""", (max_per_run,)).fetchall()
+        for it in _dq:
+            if not _room():
+                break
+            nm = it["name"] or f"候选人#{it['candidate_id']}"
+            _propose_if_new(
+                conn, tool="add_note",
+                args={"application_id": int(it["id"]),
+                      "note": "【资料补齐】档案缺少电话和邮箱，建议从简历原文或来源邮件补充联系方式。"},
+                summary=f"{nm} 缺少电话和邮箱，建议补充联系方式",
+                risk="低", dedup_key=f"missing_contact:app#{it['id']}",
+                session_id=session_id, result=result)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[proactive] 数据质量规则跳过：{type(exc).__name__}: {exc}")
 
     result["created_count"] = len(result["created"])
     if result["created"]:

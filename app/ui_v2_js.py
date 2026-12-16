@@ -687,6 +687,7 @@ function syncFilterUi(){
     var m = MSEL[id];
     if(m && m.sel && m.sel.length) active = true;
   });
+  if(NL_FILTERS && Object.keys(NL_FILTERS).length) active = true;
   if(TAB && TAB !== 'ALL') active = true;
   var btn = document.getElementById('btnClearFilters');
   if(btn) btn.hidden = !active;
@@ -722,6 +723,8 @@ function clearFilters(){
   Array.prototype.forEach.call(document.querySelectorAll('.tabs button'), function(x){
     x.classList.toggle('on', x.dataset.tab === 'ALL');
   });
+  NL_FILTERS = null; NL_LABELS = []; NL_Q = '';
+  renderNlChips();
   PAGE.page = 1;
   load();
 }
@@ -790,6 +793,8 @@ function applyUrlState(){
   });
   PAGE.page = 1;
   PAGE.page_size = 50;
+  NL_FILTERS = null; NL_LABELS = []; NL_Q = '';
+  renderNlChips();
   var set = function(id, key){
     var el = document.getElementById(id);
     if(el && p.has(key)) el.value = p.get(key);
@@ -852,19 +857,40 @@ function setListBusy(on){
   if(list) list.setAttribute('aria-busy', on ? 'true' : 'false');
 }
 /* 窄屏左侧名单抽屉 */
+function setPoolListCollapsed(on){
+  document.body.classList.toggle('copilot-expand', !!on);
+  var btn = document.getElementById('btnListToggle');
+  if(btn) btn.title = on ? '展开候选人名单' : '打开候选人名单';
+}
 function toggleListDrawer(){
+  if(window.matchMedia('(min-width:1101px)').matches){
+    /* 桌面端：AI 副驾展开后左栏被折叠，顶部「名单」按钮负责重新展开 */
+    setPoolListCollapsed(false);
+    return;
+  }
   document.body.classList.toggle('list-open');
 }
+var NL_FILTERS = null, NL_LABELS = [], NL_Q = '';
 function query(){
   var p = [];
   function add(k, id){
+    if(NL_FILTERS && NL_FILTERS[k]) return;
     var v = document.getElementById(id).value;
     if(v) p.push(k + '=' + encodeURIComponent(v));
   }
-  /* 搜索只有一个口径：关键词（后端 `kw` 会同时匹配姓名/院校/专业/技能）。
-     原来这里按下拉值分三条路（kw / skills / q=语义），现已统一。 */
-  var kw = (document.getElementById('kw').value || '').trim();
-  if(kw) p.push('kw=' + encodeURIComponent(kw));
+  /* 自然语言解析出的条件优先；每个条件都已在结果区显示为可删除 Chip。 */
+  if(NL_FILTERS){
+    Object.keys(NL_FILTERS).forEach(function(k){
+      var nv = NL_FILTERS[k];
+      if(nv === '' || nv === null || nv === undefined) return;
+      p.push((k === 'keyword' ? 'kw' : k) + '=' + encodeURIComponent(nv));
+    });
+  }else{
+    /* 搜索只有一个口径：关键词（后端 `kw` 会同时匹配姓名/院校/专业/技能）。
+       原来这里按下拉值分三条路（kw / skills / q=语义），现已统一。 */
+    var kw = (document.getElementById('kw').value || '').trim();
+    if(kw) p.push('kw=' + encodeURIComponent(kw));
+  }
   add('education','fEdu'); add('stage','fStage');
   p.push('page=' + (PAGE.page || 1) + '&page_size=' + (PAGE.page_size || 50));
   add('gender','fGender'); add('univ','fUniv'); add('bachelor','fBachelor'); add('cet','fCet');
@@ -876,7 +902,7 @@ function query(){
   /* 岗位选项是异步加载的：URL 里的 job 先落在 dataset.pending，
      选项到达前 fJob.value 还是空。只看 value 会把筛选漏掉。 */
   var _jobEl = document.getElementById('fJob');
-  var _job = _jobEl ? (_jobEl.value || _jobEl.dataset.pending || '') : '';
+  var _job = (NL_FILTERS && NL_FILTERS.job) ? '' : (_jobEl ? (_jobEl.value || _jobEl.dataset.pending || '') : '');
   if(_job) p.push('job=' + encodeURIComponent(_job));
   add('interview_unit','fUnit');
   if(TAB !== 'ALL') p.push('tier=' + encodeURIComponent(TAB));
@@ -3001,12 +3027,6 @@ function _cockpitSideHtml(d){
       '<div class="copilot-sub">' + esc(d.name || '未识别') +
         (ctxBits ? ' · ' + esc(ctxBits) : '') + '</div>' +
     '</div>' +
-    '<button type="button" class="copilot-iconbtn" onclick="reanalyze(' + id + ')" ' +
-      'title="重新分析这位候选人" aria-label="重新分析这位候选人">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-        '<path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>' +
-    '</button>' +
   '</div>';
   var acts = '<div class="copilot-acts">' +
     '<button type="button" class="copilot-act act-summary" onclick="copilotRun(' + id + ',\'summary\')">' +
@@ -3019,20 +3039,26 @@ function _cockpitSideHtml(d){
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
         '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>' +
         '<path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>面试提纲</span></button>' +
-    '<button type="button" class="copilot-act act-mail" onclick="mailFor(' + id + ')">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-        '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg><span>写邮件</span></button>' +
+    '<button type="button" class="copilot-act act-reanalyze" onclick="reanalyze(' + id + ')" ' +
+      'title="按当前 JD 重新分析这位候选人">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg><span>重新分析</span></button>' +
   '</div>';
   var result = '<div class="copilot-result" id="copilotResult" hidden>' +
     '<div class="copilot-result-head">' +
       '<span id="copilotResultTitle">AI 副驾</span>' +
-      '<button type="button" class="copilot-x" onclick="copilotClose()" title="关闭" aria-label="关闭">×</button>' +
+      '<span class="copilot-head-right">' +
+        '<span class="copilot-source" id="copilotSource" hidden></span>' +
+        '<button type="button" class="copilot-x" onclick="copilotClose()" title="关闭" aria-label="关闭">×</button>' +
+      '</span>' +
     '</div>' +
     '<div class="copilot-answer" id="copilotAnswer"></div>' +
     '<div class="copilot-evidence" id="copilotEvidence" hidden></div>' +
     '<div class="copilot-result-actions">' +
       '<button type="button" class="btn sm" onclick="copilotCopy()">一键复制</button>' +
       '<button type="button" class="btn sm" onclick="copilotToChat()">带入完整对话</button>' +
+      '<button type="button" class="copilot-fb" onclick="copilotFeedback(1)" title="有帮助">有用</button>' +
+      '<button type="button" class="copilot-fb" onclick="copilotFeedback(-1)" title="没帮助">没用</button>' +
     '</div>' +
   '</div>';
   var ask = '<div class="copilot-ask">' +
@@ -3063,7 +3089,7 @@ function toggleSimilarFold(){
   if(b) b.textContent = folded ? '展开' : '收起';
 }
 /* ---------- 候选人 AI 副驾 ---------- */
-var COPILOT_STATE = {cid: null, seq: 0, ctrl: null, answer: '', meta: null, action: ''};
+var COPILOT_STATE = {cid: null, seq: 0, ctrl: null, answer: '', meta: null, action: '', source: ''};
 function copilotAbort(){
   COPILOT_STATE.seq += 1;
   if(COPILOT_STATE.ctrl){
@@ -3090,6 +3116,7 @@ function _copilotRenderEvidence(items){
 async function copilotRun(cid, action, question){
   cid = Number(cid);
   if(!cid) return;
+  setPoolListCollapsed(true);
   if(COPILOT_STATE.ctrl){ try{ COPILOT_STATE.ctrl.abort(); }catch(e){} }
   var seq = ++COPILOT_STATE.seq;
   var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -3107,6 +3134,8 @@ async function copilotRun(cid, action, question){
   box.hidden = false;
   ans.innerHTML = '<span class="hint">正在分析当前候选人…</span>';
   _copilotRenderEvidence([]);
+  var srcEl = document.getElementById('copilotSource');
+  if(srcEl){ srcEl.hidden = true; srcEl.textContent = ''; srcEl.className = 'copilot-source'; }
   var input = document.getElementById('copilotInput');
   if(input && action === 'custom') input.value = '';
   var body = {action: action || 'custom', question: question || ''};
@@ -3160,8 +3189,17 @@ async function copilotRun(cid, action, question){
     if(!final) throw new Error('未收到完整结果，请重试');
     COPILOT_STATE.answer = String(final.answer || streamText || '').trim();
     COPILOT_STATE.meta = final.candidate || null;
+    COPILOT_STATE.source = String(final.source || '');
     ans.innerHTML = mdLite(COPILOT_STATE.answer || '没有返回可用结果');
     _copilotRenderEvidence(final.evidence || (final.candidate && final.candidate.evidence) || []);
+    var srcEl2 = document.getElementById('copilotSource');
+    if(srcEl2){
+      var isRule = ['local','rule','simple','offline'].indexOf(COPILOT_STATE.source) >= 0;
+      srcEl2.hidden = !COPILOT_STATE.source;
+      srcEl2.textContent = isRule ? '规则结论' : '模型生成';
+      srcEl2.className = 'copilot-source ' + (isRule ? 'is-rule' : 'is-model');
+      srcEl2.title = isRule ? '模型不可用，由本地规则生成' : '由模型结合候选人档案生成，请结合原文核对';
+    }
   }catch(e){
     if(e && e.name === 'AbortError') return;
     if(seq !== COPILOT_STATE.seq) return;
@@ -3169,6 +3207,17 @@ async function copilotRun(cid, action, question){
   }finally{
     if(seq === COPILOT_STATE.seq) COPILOT_STATE.ctrl = null;
   }
+}
+async function copilotFeedback(ok){
+  if(!COPILOT_STATE.answer) return;
+  var r = await api('/api/agent/feedback', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({rating: ok ? 1 : -1, action: COPILOT_STATE.action || 'custom',
+      candidate_id: Number(CUR) || 0, session_id: '',
+      snippet: COPILOT_STATE.answer.slice(0, 500)})
+  });
+  if(r && r.__err){ toast(r.__err, 'danger'); return; }
+  toast(ok ? '已记录：这条回答有帮助' : '已记录：这条回答需要改进', 'ok');
 }
 function copilotAsk(cid){
   var inp = document.getElementById('copilotInput');
@@ -3356,6 +3405,21 @@ function _wrapCockpit(box, d){
   box.appendChild(main);
   box.appendChild(side);
   box.classList.add('cockpit-on');
+  var sideIn = side.querySelector('.cockpit-side-in');
+  if(sideIn){
+    sideIn.addEventListener('click', function(ev){
+      var t = ev.target;
+      if(t && t.closest && t.closest('.copilot-head,.copilot-acts,.copilot-result,.copilot-ask')){
+        setPoolListCollapsed(true);
+      }
+    });
+    sideIn.addEventListener('focusin', function(ev){
+      var t = ev.target;
+      if(t && (t.id === 'copilotInput' || (t.closest && t.closest('.copilot-ask')))){
+        setPoolListCollapsed(true);
+      }
+    });
+  }
   _installCockpitTabs(main);
   loadSimilarCandidates(d.id);
 }
@@ -4105,7 +4169,7 @@ function progressModal(taskId, opts){
       clearInterval(__progTimer); __progTimer = null;
       var sb = document.getElementById('progStopBtn');
       if(sb) sb.disabled = true;
-      if(o.chain){ if(o.onDone) o.onDone(r); return; }
+      if(o.chain || o.noAutoResult){ if(o.onDone) o.onDone(r); return; }
       var okAll = !r.failed;
       resultModal({
         title: r.status === 'error' ? '处理中断' : (okAll ? '全部完成' : '有失败'),
@@ -4799,6 +4863,8 @@ function syncSel(){
   }
   var ini = document.getElementById('btnInitial');
   if(ini) ini.disabled = n === 0;
+  var ag = document.getElementById('btnAgentScreen');
+  if(ag) ag.disabled = n === 0;
   var ba = document.getElementById('btnBulkAssign');
   if(ba){
     ba.disabled = n === 0;
@@ -5791,6 +5857,7 @@ async function load(opts){
   PAGE = j.paging || {page:1, page_size:0, total:ITEMS.length, total_pages:1};
   FACETS = j;                       /* 筛选器的人数（级联） */
   renderList();
+  renderNlEmptyHint();
   renderPager();
   renderFacetCounts();
   fillUnitSel(ITEMS);
@@ -5940,8 +6007,88 @@ document.getElementById('kw').addEventListener('input', function(e){
 /* 点击/回车触发搜索：**回到第 1 页**再查。
    不重置的话，从第 3 页搜一个新词会"没有结果"—— 其实是有结果但都在前两页。
    原版 `doSearch()` 也是这个口径（`ui.py:1787`）。 */
-function doSearch(){
+function _looksLikeNaturalQuery(q){
+  if(!q) return false;
+  if(/[，,。；;、]/.test(q)) return true;
+  if(/(博士|硕士|本科|大专|专科|研究生|985|211|男性|女性|性别|年以上|经验|熟悉|掌握|做过|从事|筛选|帮我找|找一下|找出|符合|优先|金相|项目|经历|应届|跳槽|稳定)/.test(q)) return true;
+  return q.length >= 8;
+}
+function renderNlChips(){
+  var box = document.getElementById('nlChips');
+  if(!box) return;
+  if(!NL_FILTERS || !NL_LABELS.length){ box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = '<span class="nlchips-lead">已解析为</span>' +
+    NL_LABELS.map(function(l){
+      return '<span class="nlchip"><span>' + esc(l.label) + '</span>' +
+        '<button type="button" onclick="removeNlFilter(\'' + esc(l.key) + '\')" ' +
+          'title="移除这个条件" aria-label="移除 ' + esc(l.label) + '">×</button></span>';
+    }).join('') +
+    '<button type="button" class="nlchips-clear" onclick="clearNlFilters()">清除条件</button>';
+}
+async function parseNaturalQuery(q){
+  var box = document.getElementById('nlChips');
+  if(box){ box.hidden = false; box.innerHTML = '<span class="nlchips-load">正在解析筛选条件…</span>'; }
+  try{
+    var r = await api('/api/search/parse', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({q: q})
+    });
+    NL_FILTERS = (r && r.filters && Object.keys(r.filters).length) ? r.filters : null;
+    NL_LABELS = (r && r.labels) ? r.labels : [];
+    NL_Q = q;
+    if(!NL_FILTERS) NL_LABELS = [];
+    renderNlChips();
+    PAGE.page = 1;
+    load();
+  }catch(e){
+    NL_FILTERS = null; NL_LABELS = []; NL_Q = '';
+    renderNlChips();
+    PAGE.page = 1;
+    load();
+  }
+}
+function removeNlFilter(k){
+  if(!NL_FILTERS) return;
+  delete NL_FILTERS[k];
+  NL_LABELS = NL_LABELS.filter(function(l){ return l.key !== k; });
+  if(!Object.keys(NL_FILTERS).length){ NL_FILTERS = null; NL_LABELS = []; }
+  renderNlChips();
   PAGE.page = 1;
+  load();
+}
+function clearNlFilters(){
+  NL_FILTERS = null; NL_LABELS = []; NL_Q = '';
+  renderNlChips();
+  PAGE.page = 1;
+  load();
+}
+function renderNlEmptyHint(){
+  if(ITEMS.length || !NL_FILTERS || !NL_LABELS.length) return;
+  var list = document.getElementById('list');
+  if(!list) return;
+  var empty = list.querySelector('.empty');
+  if(!empty) return;
+  if(NL_LABELS.length <= 1){
+    empty.innerHTML = '<div>没有符合条件的候选人</div>' +
+      '<div class="nlrelax">可以点上方条件标签调整，或清空筛选查看全部。</div>';
+    return;
+  }
+  empty.innerHTML = '<div>没有同时满足全部条件的候选人</div>' +
+    '<div class="nlrelax">当前条件较窄，可以点一下放宽：</div>' +
+    '<div class="nlrelax-btns">' + NL_LABELS.map(function(l){
+      return '<button type="button" class="btn sm" onclick="removeNlFilter(\'' + esc(l.key) + '\')">' +
+        '移除「' + esc(l.label) + '」</button>';
+    }).join('') + '</div>';
+}
+async function doSearch(){
+  PAGE.page = 1;
+  var kwEl = document.getElementById('kw');
+  var q = kwEl ? String(kwEl.value || '').trim() : '';
+  if(NL_FILTERS && q && q === NL_Q){ load(); return; }
+  if(q && _looksLikeNaturalQuery(q)){ await parseNaturalQuery(q); return; }
+  NL_FILTERS = null; NL_LABELS = []; NL_Q = '';
+  renderNlChips();
   load();
 }
 
@@ -6552,7 +6699,9 @@ function renderMail(){
     '<div class="mform">' +
       '<div class="mail-head">' +
         '<div class="mail-head-top">' +
-          '<div class="dname">写邮件</div>' +
+          '<div class="dname" style="display:flex;align-items:center;gap:10px">写邮件' +
+            '<button type="button" class="btn sm" onclick="openMailAgent()" ' +
+              'title="查看收到的邮件记录，AI 自动分类并提取待办">收件分类</button></div>' +
           smtpBadge +
         '</div>' +
         '<div class="hint">发送前需确认；未替换的变量会标为【待填：xxx】并自动拦截误发</div>' +
@@ -6577,6 +6726,7 @@ function renderMail(){
         '<div id="mVars">' + rvars + '</div>' +
         '<div class="mail-card-foot">' +
           '<button type="button" class="btn primary" onclick="genDraft()">生成草稿</button>' +
+          '<button type="button" class="btn" id="btnMailAi" onclick="aiDraftMail()" title="让 AI 根据候选人档案起草或润色当前邮件（不会发送）">AI 草拟</button>' +
           '<button type="button" class="btn" onclick="clearMailVars()">清空参数</button>' +
           '<span class="hint">仅生成右侧草稿，不会发送</span>' +
         '</div>' +
@@ -8792,6 +8942,7 @@ var SETTINGS_CATS = [
   ['mail', '邮件与模板'],
   ['dict', '业务字典'],
   ['data', '数据与运行'],
+  ['agent', 'Agent 记忆'],
   ['users', '账号与权限']
 ];
 
@@ -8802,11 +8953,13 @@ function settingsCatOf(el){
   if(el.id === 'settingsSchoolSubjects') return 'data';
   /* 外观并入「数据与运行」，放在该分类最上面（2026-11-23） */
   if(el.id === 'settingsAppearance') return 'data';
+  if(el.id === 'settingsAgent') return 'agent';
   var g = el.dataset ? el.dataset.g : '';
   if(g === 'model' || g === 'embed') return 'model';
   if(g === 'smtp' || g === 'mb') return 'mail';
   if(g === 'dict') return 'dict';
   if(g === 'appearance' || g === 'sources' || g === 'settings') return 'data';
+  if(g === 'agent') return 'agent';
   var t = (el.textContent || '');
   if(t.indexOf('模板管理') >= 0) return 'mail';
   if(t.indexOf('数据存放') >= 0 || t.indexOf('运行环境') >= 0) return 'data';
@@ -8859,6 +9012,21 @@ function ensureSettingsExtras(){
     Array.prototype.forEach.call(_app.querySelectorAll('[data-ui-scale]'), function(b){
       b.addEventListener('click', function(){ applyUiScale(b.getAttribute('data-ui-scale'), true); });
     });
+  }
+  if(!document.getElementById('settingsAgent')){
+    body.insertAdjacentHTML('beforeend',
+      '<div id="settingsAgent" class="sec cfgsec" data-g="agent" style="display:none">' +
+        '<h3>Agent 长期记忆</h3>' +
+        '<div class="hint" style="padding:4px 0 8px">这里保存 HR 明确让助手记住的偏好（如常用筛选口径、邮件语气），会在之后的对话中生效。只影响助手提示，不会自动改动候选人档案。</div>' +
+        '<div id="agentMemList" style="margin-bottom:10px"></div>' +
+        '<div class="crow" style="align-items:center"><label>新增偏好</label>' +
+          '<div class="cval" style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<input id="agentMemInput" type="text" placeholder="例如：优先关注 985 材料专业、邮件语气正式简洁" style="flex:1;min-width:220px;height:32px">' +
+            '<button type="button" class="btn primary" onclick="addAgentMemory()">添加</button>' +
+            '<button type="button" class="btn" onclick="clearAgentMemory()">清空全部</button>' +
+          '</div></div>' +
+        '<div id="agentFbSummary" class="hint" style="padding-top:10px"></div>' +
+      '</div>');
   }
   if(!document.getElementById('settingsSchoolSubjects')){
     body.insertAdjacentHTML('beforeend',
@@ -8913,6 +9081,7 @@ function applySettingsCat(){
     users.style.display = '';
     initUsers('settingsUsers');
   }
+  if(SETTINGS_CAT === 'agent') loadAgentMemory();
   var app = document.getElementById('settingsAppearance');
   if(app && SETTINGS_CAT === 'data'){
     app.style.display = '';
@@ -8927,6 +9096,53 @@ function applySettingsCat(){
   }
 }
 
+var AGENT_MEM = [];
+async function loadAgentMemory(){
+  var box = document.getElementById('agentMemList');
+  if(!box) return;
+  box.innerHTML = '<div class="hint" style="padding:6px 0">加载中…</div>';
+  var r = await api('/api/agent/memory');
+  if(r && r.__err){ box.innerHTML = '<div class="hint">' + esc(r.__err) + '</div>'; return; }
+  AGENT_MEM = (r && r.items) || [];
+  box.innerHTML = AGENT_MEM.length ? AGENT_MEM.map(function(t, i){
+    return '<div class="agent-mem-row"><span>' + esc(t) + '</span>' +
+      '<button type="button" class="btn sm ghost" onclick="delAgentMemory(' + i + ')">删除</button></div>';
+  }).join('') : '<div class="hint" style="padding:4px 0">还没有记录任何长期偏好</div>';
+  var fb = document.getElementById('agentFbSummary');
+  if(fb){
+    try{
+      var f = await api('/api/agent/feedback');
+      if(f && !f.__err){
+        fb.textContent = f.total ? ('副驾反馈：有用 ' + f.up + ' 条，没用 ' + f.down + ' 条') : '副驾反馈：暂无记录';
+      }
+    }catch(e){}
+  }
+}
+async function saveAgentMemory(items){
+  var r = await api('/api/agent/memory', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({items: items})});
+  if(r && r.__err){ toast(r.__err, 'danger'); return; }
+  AGENT_MEM = (r && r.items) || items;
+  toast('已保存 Agent 记忆', 'ok');
+  loadAgentMemory();
+}
+function addAgentMemory(){
+  var inp = document.getElementById('agentMemInput');
+  var v = inp ? String(inp.value || '').trim() : '';
+  if(!v){ if(inp) inp.focus(); return; }
+  if(AGENT_MEM.indexOf(v) >= 0){ toast('这条偏好已存在'); return; }
+  if(inp) inp.value = '';
+  saveAgentMemory(AGENT_MEM.concat([v]).slice(-20));
+}
+function delAgentMemory(i){
+  var next = AGENT_MEM.slice(); next.splice(i, 1);
+  saveAgentMemory(next);
+}
+function clearAgentMemory(){
+  if(!AGENT_MEM.length) return;
+  if(!confirm('清空全部 Agent 长期记忆？')) return;
+  saveAgentMemory([]);
+}
 var SUBJ_ROWS = [];
 var SUBJ_GRADES = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-'];
 
@@ -13617,6 +13833,14 @@ function toggleProps(){
   if(btn) btn.classList.toggle('on', open);
   if(open) loadProps();
 }
+function openPendingProps(){
+  var box = document.getElementById('propBox');
+  if(!box) return;
+  box.classList.add('on');
+  var btn = document.getElementById('btnProp');
+  if(btn) btn.classList.add('on');
+  loadProps();
+}
 function propRowHtml(p){
   return '<div class="prow" id="prop-' + p.id + '">' +
     '<div class="ptext">' + propSummaryHtml(p) + '</div>' +
@@ -13776,6 +14000,63 @@ async function decideProp(pid, decision, btn){
   toast(r.message || (decision === 'approve' ? '已执行' : '已拒绝'));
   load({push:false});
 }
+/* ---------- Agent 批量任务：初筛并生成待确认提案 ---------- */
+async function agentScreenChecked(){
+  var ids = Object.keys(SEL).filter(function(k){ return SEL[k]; }).map(Number);
+  if(!ids.length){ toast('请先勾选要初筛的候选人', 'warn'); return; }
+  var ok = await askConfirm({title: 'AI 批量初筛任务',
+    body: '对勾选的 ' + ids.length + ' 位候选人运行一个 Agent 批量任务：\n\n' +
+          '· 逐个检查当前阶段与系统建议档位\n' +
+          '· 对 A/B 档且仍在新投递的人，生成「推进到初筛通过」的待确认提案\n' +
+          '· 不会直接修改任何档案；任务可在进度弹窗中停止。\n\n开始？',
+    okText: '开始任务'});
+  if(!ok) return;
+  var r = await api('/api/agent/tasks', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({kind:'screen', candidate_ids: ids, target_stage:'初筛通过'})});
+  if(r.__err){ toast(r.__err, 'danger'); return; }
+  if(!r.ok){ toast(r.error || '任务创建失败', 'warn'); return; }
+  toast('任务已创建：共 ' + r.total + ' 人', 'ok');
+  progressModal(r.task_id, {
+    title: 'AI 批量初筛任务',
+    desc: r.plan || '正在检查候选人并生成待确认提案…',
+    stoppable: true,
+    noAutoResult: true,
+    onDone: function(res){
+      var out = (res && res.result) || {};
+      var created = Number(out.created || 0);
+      var skipped = Number(out.skipped || 0);
+      var failed = Number(out.failed || 0);
+      var cancelled = !!out.cancelled || res.status === 'error';
+      var body = '<div style="line-height:1.8">' +
+        '共处理 ' + Number(out.total || res.total || 0) + ' 位候选人<br>' +
+        '生成待确认提案：<b>' + created + '</b> 条<br>' +
+        '跳过：' + skipped + ' 人' +
+        (failed ? '<br>失败：' + failed + ' 人' : '') +
+        (cancelled ? '<br><span class="hint">任务在完成前被停止，已处理部分保留</span>' : '') +
+        '</div>';
+      var rows = (out.proposals || []).slice(0, 12).map(function(x){
+        var tag = x.result === 'proposed' ? '已生成提案' :
+                  (x.result === 'error' ? '失败' : (x.reason || '跳过'));
+        return '<div class="hint" style="padding:2px 0">· ' + esc(x.name || ('候选人#' + x.candidate_id)) +
+          '：' + esc(tag) + '</div>';
+      }).join('');
+      openProgDlg('AI 批量初筛 · 结果',
+        '<div style="font-size:calc(14px * var(--ui-fs, 1));color:var(--ink)">' +
+          esc(cancelled ? '任务已停止' : '任务完成') + '</div>' +
+        '<div style="margin-top:10px;color:var(--ink-2)">' + body +
+          (rows ? '<div style="margin-top:10px;border-top:1px solid var(--line-soft);padding-top:8px">' + rows + '</div>' : '') +
+        '</div>' +
+        '<div class="dbar" style="margin-top:16px">' +
+          (created ? '<button class="btn primary" onclick="closeProgDlg();openPendingProps()">查看待确认提案（' + created + '）</button>' : '') +
+          '<button class="btn" onclick="closeProgDlg()">关闭</button>' +
+        '</div>');
+      loadProps();
+      load({push:false});
+    }
+  });
+}
+
 /* ---------- 批量重新分析 / 分析未分析的人 ---------- */
 async function batchReanalyze(){
   var ids = Object.keys(SEL).filter(function(k){ return SEL[k]; }).map(Number);
@@ -14154,10 +14435,53 @@ function renderOutline(box, r){
   return true;
 }
 window.OUTLINE_CTX = null;
+function outlineScoreText(r, name){
+  var qs = outlineQuestions(r);
+  var lines = ['面试评分表' + (r.job && r.job.title ? '（' + r.job.title + '）' : '')];
+  if(name) lines.push('候选人：' + name);
+  lines.push('', '序号 | 考察问题 | 考察重点 | 评分(1-5) | 评语');
+  qs.forEach(function(x, i){
+    var q = x.q || x.question || x.text || '';
+    var why = x.why || x.focus || x.purpose || '';
+    lines.push((i + 1) + ' | ' + q + ' | ' + why + ' |  | ');
+  });
+  lines.push('', '综合评分：____ / 5', '建议结论：□ 推荐录用　□ 待定　□ 不推荐',
+             '面试官：________　日期：________');
+  return lines.join('\n');
+}
+function outlineScoreHtml(r){
+  var qs = outlineQuestions(r);
+  return '<div class="ivqwrap"><div class="ivqh">面试评分表' +
+    (r.job && r.job.title ? '（' + esc(r.job.title) + '）' : '') +
+    '　共 ' + qs.length + ' 项</div>' +
+    '<div style="overflow:auto"><table class="ivscore">' +
+      '<thead><tr><th>序号</th><th>考察问题</th><th>考察重点</th><th>评分(1-5)</th><th>评语</th></tr></thead><tbody>' +
+      qs.map(function(x, i){
+        var q = x.q || x.question || x.text || '';
+        var why = x.why || x.focus || x.purpose || '';
+        return '<tr><td>' + (i + 1) + '</td><td>' + esc(q) + '</td><td>' + esc(why) +
+          '</td><td>　</td><td>　</td></tr>';
+      }).join('') +
+    '</tbody></table></div>' +
+    '<div class="hint" style="margin-top:8px">综合评分：____ / 5　建议结论：□ 推荐录用　□ 待定　□ 不推荐</div></div>';
+}
 function copyOutlineText(){
   var c = window.OUTLINE_CTX;
-  if(!c || !c.text){ toast('还没有可复制的面试提纲', 'warn'); return; }
-  copyText(c.text);
+  if(!c){ toast('还没有可复制的内容', 'warn'); return; }
+  var txt = (c.mode === 'score') ? c.scoreText : c.text;
+  if(!txt){ toast('还没有可复制的面试提纲', 'warn'); return; }
+  copyText(txt);
+}
+function toggleOutlineScore(){
+  var c = window.OUTLINE_CTX;
+  if(!c || !c.raw) return;
+  var box = document.getElementById('outlineDlg');
+  if(!box) return;
+  c.mode = (c.mode === 'score') ? 'outline' : 'score';
+  if(c.mode === 'score') box.innerHTML = outlineScoreHtml(c.raw);
+  else renderOutline(box, c.raw);
+  var btn = document.getElementById('btnOutlineScore');
+  if(btn) btn.textContent = (c.mode === 'score') ? '返回提纲' : '评分表';
 }
 async function outlineToChat(){
   var c = window.OUTLINE_CTX;
@@ -14174,6 +14498,96 @@ async function outlineToChat(){
   inp.focus();
   toast('已将面试提纲带入 AI 对话，可继续编辑后发送', 'ok');
 }
+async function openInterviewReview(cid){
+  cid = Number(cid || (window.OUTLINE_CTX && window.OUTLINE_CTX.cid) || 0);
+  if(!cid){ toast('请先打开候选人档案', 'warn'); return; }
+  var name = (window.OUTLINE_CTX && window.OUTLINE_CTX.name) || '候选人';
+  window.IV_REVIEW = {cid: cid, name: name, result: null};
+  openProgDlg('面试面评整理',
+    '<div class="ivrev-wrap" id="ivReviewBox">' +
+      '<div class="hint" style="margin-bottom:6px">粘贴面试记录或要点，AI 会整理成结构化面评与下一步建议；写入档案前会先生成待确认提案。</div>' +
+      '<textarea id="ivReviewNotes" class="ivrev-input" placeholder="例如：专业基础扎实，项目经历与岗位匹配；沟通表达清晰；对薪资有顾虑，需要二次确认…"></textarea>' +
+      '<div class="dbar" style="margin-top:12px;justify-content:flex-start">' +
+        '<button class="btn primary" id="btnIvReviewRun" onclick="runInterviewReview()">整理面评</button>' +
+        '<button class="btn" onclick="closeProgDlg()">关闭</button>' +
+      '</div>' +
+      '<div id="ivReviewResult" style="margin-top:12px"></div>' +
+    '</div>');
+  var dlg = document.querySelector('#mask .dlg');
+  if(dlg) dlg.classList.add('outline-dlg-modal');
+  var ta = document.getElementById('ivReviewNotes');
+  if(ta) ta.focus();
+}
+function _ivReviewHtml(r){
+  var rec = r.recommendation || '待定';
+  var cls = (rec.indexOf('推荐') >= 0 || rec.indexOf('录用') >= 0) ? 'ok'
+          : ((rec.indexOf('不推荐') >= 0 || rec.indexOf('淘汰') >= 0) ? 'bad' : 'warn');
+  function list(a){
+    return (a && a.length) ? '<ul>' + a.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' : '<div class="hint">暂无</div>';
+  }
+  return '<div class="ivrev-result">' +
+    '<div class="ivrev-head"><b>结构化面评</b><span class="ivrev-rec ' + cls + '">' + esc(rec) + '</span></div>' +
+    '<div class="ivrev-sec"><b>综合摘要</b><div>' + esc(r.summary || '') + '</div></div>' +
+    '<div class="ivrev-sec"><b>优势亮点</b>' + list(r.strengths) + '</div>' +
+    '<div class="ivrev-sec"><b>关注 / 风险</b>' + list(r.concerns) + '</div>' +
+    '<div class="ivrev-sec"><b>下一步建议</b><div>' + esc(r.next_step || '') + '</div></div>' +
+    (r.source === 'rule' ? '<div class="hint">模型不可用，当前为规则整理结果，建议核对原文。</div>' : '') +
+    '<div class="dbar" style="margin-top:12px;justify-content:flex-start">' +
+      '<button class="btn" onclick="copyIvReview()">一键复制</button>' +
+      '<button class="btn primary" id="btnIvReviewSave" onclick="saveIvReview()">写入备注（生成提案）</button>' +
+    '</div></div>';
+}
+function copyIvReview(){
+  var r = window.IV_REVIEW && window.IV_REVIEW.result;
+  if(!r){ toast('还没有整理结果', 'warn'); return; }
+  var lines = ['【面试面评】', '综合摘要：' + (r.summary || ''),
+    '优势亮点：' + ((r.strengths || []).join('；') || '无'),
+    '关注/风险：' + ((r.concerns || []).join('；') || '无'),
+    '下一步建议：' + (r.next_step || ''),
+    '建议结论：' + (r.recommendation || '待定')];
+  copyText(lines.join('\n'));
+}
+async function runInterviewReview(){
+  var ta = document.getElementById('ivReviewNotes');
+  var notes = ta ? String(ta.value || '').trim() : '';
+  if(!notes){ toast('请先粘贴面试记录', 'warn'); if(ta) ta.focus(); return; }
+  var st = window.IV_REVIEW;
+  if(!st) return;
+  var btn = document.getElementById('btnIvReviewRun');
+  if(btn){ btn.disabled = true; btn.textContent = '整理中…'; }
+  try{
+    var r = await api('/api/candidates/' + st.cid + '/interview-review', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({notes: notes, save_note: false})
+    });
+    if(r.__err){ toast(r.__err, 'danger'); return; }
+    if(!r.ok){ toast(r.error || '面评整理失败', 'danger'); return; }
+    st.result = r;
+    var box = document.getElementById('ivReviewResult');
+    if(box) box.innerHTML = _ivReviewHtml(r);
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '整理面评'; }
+  }
+}
+async function saveIvReview(){
+  var st = window.IV_REVIEW;
+  if(!st || !st.result){ toast('请先整理面评', 'warn'); return; }
+  var ta = document.getElementById('ivReviewNotes');
+  var notes = ta ? String(ta.value || '').trim() : '';
+  var btn = document.getElementById('btnIvReviewSave');
+  if(btn){ btn.disabled = true; btn.textContent = '生成提案中…'; }
+  try{
+    var r = await api('/api/candidates/' + st.cid + '/interview-review', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({notes: notes, save_note: true})
+    });
+    if(r.__err || !r.ok){ toast(r.__err || r.error || '生成提案失败', 'danger'); return; }
+    toast('已生成待确认提案 #' + r.proposal_id + '，请到「待确认提案」确认写入', 'ok');
+    loadProps();
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '写入备注（生成提案）'; }
+  }
+}
 async function getOutline(cid){
   /* 面试提纲改在居中弹窗展示：原实现只写进详情页最底部的 #mOutline，
      右侧检查器点击后看不见任何反馈，像“没反应”。 */
@@ -14182,6 +14596,8 @@ async function getOutline(cid){
     '<div class="outline-dlg" id="outlineDlg">' +
       '<span class="hint">正在生成面试提纲…</span></div>' +
     '<div class="dbar outline-actions">' +
+      '<button class="btn" id="btnOutlineScore" onclick="toggleOutlineScore()">评分表</button>' +
+      '<button class="btn" onclick="openInterviewReview(window.OUTLINE_CTX && window.OUTLINE_CTX.cid)">面评整理</button>' +
       '<button class="btn" onclick="copyOutlineText()">一键复制</button>' +
       '<button class="btn primary" onclick="outlineToChat()">带入 AI 对话</button>' +
       '<button class="btn" onclick="closeProgDlg()">关闭</button>' +
@@ -14201,7 +14617,8 @@ async function getOutline(cid){
   }
   var name = (CUR_DETAIL && Number(CUR_DETAIL.id) === Number(cid))
     ? (CUR_DETAIL.name || '候选人') : '候选人';
-  window.OUTLINE_CTX = {cid: Number(cid), name: name, text: outlinePlainText(r)};
+  window.OUTLINE_CTX = {cid: Number(cid), name: name, raw: r, mode: 'outline',
+    text: outlinePlainText(r), scoreText: outlineScoreText(r, name)};
   if(renderOutline(box, r)) return;
   /* 兜底：模型没按 JSON 返回（纯文本/带 Markdown）时照旧渲染 */
   var t = r.outline || r.text || r.content || r.answer || '';
@@ -14734,6 +15151,164 @@ async function genDraft(){
     ? '<div class="miss">模板里还有待填：' + esc(miss.join('、')) + '</div>' : '';
   document.getElementById('mailSentBox').innerHTML = '';
   M_RESULT = null;
+}
+
+/* ---------- 邮件 Agent：收件分类与待办提取 ---------- */
+var MAIL_AGENT_BOX = null;
+var MAIL_AGENT_SHOW_ALL = false;
+function _mailIntentLabel(it){
+  var m = {application:'投递简历', supplement:'补充材料', reschedule:'面试改期',
+           offer_accept:'接受 Offer', offer_decline:'拒绝 Offer',
+           inquiry:'咨询', notification:'通知 / 其他'};
+  return m[it] || '未分类';
+}
+function _mailAgentItemHtml(x){
+  var hasCls = !!x.intent;
+  var cls = hasCls ? ('intent-' + esc(x.intent)) : '';
+  var todo = x.todo || {};
+  var parts = [];
+  if(todo.action) parts.push('下一步：' + esc(todo.action));
+  if(todo.due_date) parts.push('截止：' + esc(todo.due_date));
+  if(todo.materials && todo.materials.length) parts.push('材料：' + esc(todo.materials.join('、')));
+  var todoLine = parts.length ? '<div class="mag-todo">' + parts.join('　·　') + '</div>' : '';
+  var who = x.candidate_name ? ('匹配候选人：' + esc(x.candidate_name) +
+    (x.candidate_id ? '' : '（未在人才库找到同名档案）')) : '';
+  return '<div class="mag-item" data-mid="' + esc(x.message_id) + '">' +
+    '<div class="mag-head">' +
+      '<b class="mag-subj" title="' + esc(x.subject || '') + '">' + esc(x.subject || '(无主题)') + '</b>' +
+      (hasCls ? '<span class="mag-intent ' + cls + '">' + esc(x.intent_label || _mailIntentLabel(x.intent)) + '</span>'
+              : '<span class="mag-intent">未分类</span>') +
+    '</div>' +
+    '<div class="mag-meta">' + esc(x.from_addr || '未知发件人') +
+      (x.received_at ? ' · ' + esc(String(x.received_at).slice(0, 16)) : '') +
+      (x.has_attachment ? ' · 带附件' : '') + '</div>' +
+    (hasCls ? '<div class="mag-summary">' + esc(x.summary || '') + '</div>'
+            : '<div class="mag-summary hint">' + esc(String(x.snippet || '').slice(0, 140)) + '</div>') +
+    todoLine + (who ? '<div class="mag-who">' + who + '</div>' : '') +
+    (x.source === 'rule' && hasCls ? '<div class="hint">模型不可用，当前为规则分类。</div>' : '') +
+    '<div class="mag-actions">' +
+      (x.proposal_id
+        ? '<span class="mag-done">已生成待办提案 #' + x.proposal_id + '</span>'
+        : '<button type="button" class="btn sm" data-mag-todo="1">' +
+            (x.candidate_id ? '生成待办提案' : '生成待办') + '</button>') +
+      '<button type="button" class="btn sm" data-mag-cls="1">' + (hasCls ? '重新分类' : '分类') + '</button>' +
+    '</div>' +
+  '</div>';
+}
+async function openMailAgent(){
+  MAIL_AGENT_SHOW_ALL = false;
+  openProgDlg('邮件 Agent · 收件分类',
+    '<div class="mag-wrap" id="mailAgentBox"><div class="hint" style="padding:16px 0">加载收件记录…</div></div>' +
+    '<div class="dbar outline-actions">' +
+      '<button type="button" class="btn primary" onclick="mailAgentBatch()">分类并生成待办</button>' +
+      '<button type="button" class="btn" id="btnMailAgentToggle" onclick="toggleMailAgentAll()">显示全部邮件</button>' +
+      '<button type="button" class="btn" onclick="loadMailAgentInbox()">刷新</button>' +
+      '<button type="button" class="btn" onclick="closeProgDlg()">关闭</button>' +
+    '</div>');
+  var dlg = document.querySelector('#mask .dlg');
+  if(dlg) dlg.classList.add('outline-dlg-modal');
+  await loadMailAgentInbox();
+}
+function toggleMailAgentAll(){
+  MAIL_AGENT_SHOW_ALL = !MAIL_AGENT_SHOW_ALL;
+  loadMailAgentInbox();
+}
+async function loadMailAgentInbox(){
+  var box = document.getElementById('mailAgentBox');
+  if(!box) return;
+  var r = await api('/api/mail/agent/inbox?limit=20' + (MAIL_AGENT_SHOW_ALL ? '' : '&important_only=1'));
+  if(r && r.__err){ box.innerHTML = '<div class="hint">' + esc(r.__err) + '</div>'; return; }
+  var items = (r && r.items) || [];
+  var toggle = document.getElementById('btnMailAgentToggle');
+  if(toggle) toggle.textContent = MAIL_AGENT_SHOW_ALL ? '只看重要邮件' : '显示全部邮件';
+  var head = '';
+  if(MAIL_AGENT_SHOW_ALL){
+    head = '显示全部最近 ' + items.length + ' 封邮件（共 ' + (r.total_all || 0) +
+      ' 封）。普通简历投递/通知邮件通常已由导入流程处理，可忽略。';
+  }else{
+    var hid = Number((r && r.hidden_routine) || 0);
+    head = '只显示可能需要处理的邮件 ' + items.length + ' 封' +
+      (hid ? '；已折叠 ' + hid + ' 封普通投递/通知邮件，避免挤压重要事项。' : '。') +
+      '高价值邮件会在同步后自动生成待确认待办提案。';
+  }
+  if(!items.length){
+    box.innerHTML = '<div class="hint" style="margin-bottom:8px">' + esc(head) + '</div>' +
+      '<div class="hint" style="padding:10px 0">当前没有需要特别处理的邮件。' +
+      (MAIL_AGENT_SHOW_ALL ? '' : '可点下方「显示全部邮件」查看普通收件。') + '</div>';
+    return;
+  }
+  box.innerHTML = '<div class="hint" style="margin-bottom:8px">' + esc(head) + '</div>' +
+    items.map(_mailAgentItemHtml).join('');
+  Array.prototype.forEach.call(box.querySelectorAll('.mag-item'), function(el){
+    var mid = el.getAttribute('data-mid');
+    var bCls = el.querySelector('[data-mag-cls]');
+    var bTodo = el.querySelector('[data-mag-todo]');
+    if(bCls) bCls.addEventListener('click', function(){ mailAgentClassify(mid, false, bCls); });
+    if(bTodo) bTodo.addEventListener('click', function(){ mailAgentClassify(mid, true, bTodo); });
+  });
+}
+async function mailAgentClassify(mid, withTodo, btn){
+  if(!mid) return;
+  if(btn){ btn.disabled = true; btn.textContent = withTodo ? '生成中…' : '分类中…'; }
+  try{
+    var r = await api('/api/mail/agent/classify', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({message_id: mid, create_todo: !!withTodo})});
+    if(r && r.__err){ toast(r.__err, 'danger'); return; }
+    if(!r || !r.ok){ toast((r && r.error) || '邮件分析失败', 'danger'); return; }
+    if(withTodo){
+      toast(r.proposal_id ? ('已生成待办提案 #' + r.proposal_id + '，请到待确认提案确认')
+                          : '已提取待办；未匹配到可写入的候选人档案', 'ok');
+      loadProps();
+    }else{
+      toast('已分类为「' + (r.intent_label || _mailIntentLabel(r.intent)) + '」', 'ok');
+    }
+    await loadMailAgentInbox();
+  }finally{
+    if(btn){ btn.disabled = false; }
+  }
+}
+async function mailAgentBatch(){
+  toast('正在分类邮件并生成待办…');
+  var r = await api('/api/mail/agent/classify-batch', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({limit: 10, create_todo: true})});
+  if(r && r.__err){ toast(r.__err, 'danger'); return; }
+  if(!r || !r.ok){ toast('批量分类失败', 'danger'); return; }
+  var proposed = ((r && r.items) || []).filter(function(x){ return x.proposal_id; }).length;
+  toast('已分类 ' + (r.count || 0) + ' 封邮件' +
+        (proposed ? '，生成 ' + proposed + ' 条待办提案' : ''), 'ok');
+  if(proposed) loadProps();
+  await loadMailAgentInbox();
+}
+
+/* ---------- 邮件 Agent：AI 草拟 / 润色（只填充编辑器，不发送） ---------- */
+async function aiDraftMail(){
+  if(!M_CID){ toast('先在第一步选收件人'); return; }
+  var btn = document.getElementById('btnMailAi');
+  var subjEl = document.getElementById('mSubject');
+  var bodyEl = document.getElementById('mBody');
+  var subj = subjEl ? String(subjEl.value || '') : '';
+  var body = bodyEl ? String(bodyEl.innerText || '') : '';
+  var mode = (body.trim() ? 'polish' : 'draft');
+  if(btn){ btn.disabled = true; btn.textContent = 'AI 草拟中…'; }
+  try{
+    var r = await api('/api/mail/ai-draft', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({candidate_id: Number(M_CID), subject: subj, body: body,
+                            instruction: '', mode: mode})});
+    if(r && r.__err){ toast(r.__err, 'danger'); return; }
+    if(!r || !r.ok){ toast((r && r.error) || 'AI 草拟失败', 'danger'); return; }
+    if(subjEl) subjEl.value = r.subject || subj;
+    if(bodyEl) bodyEl.innerHTML = r.body_html || esc(r.body || '');
+    var miss = document.getElementById('mMiss');
+    if(miss) miss.innerHTML = '';
+    var sent = document.getElementById('mailSentBox');
+    if(sent) sent.innerHTML = '';
+    M_RESULT = null;
+    toast(mode === 'polish' ? '已润色草稿，请确认后发送' : '已生成 AI 草稿，请确认后发送', 'ok');
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = 'AI 草拟'; }
+  }
 }
 
 /* ---------- 富文本（原版表格编辑器，**原样移植**）---------- */

@@ -174,6 +174,7 @@ _PAGE = r"""<!DOCTYPE html>
             title="清空所有筛选条件，恢复全部候选人">清空筛选</button>
   </div>
 </div>
+<div class="nlchips" id="nlChips" hidden></div>
 
 <div class="top2" id="poolActions">
   <!-- 动作栏分两态：左业务动作（单主色），右列表辅助（全选 + 管道）；勾选后切换批量动作栏。 -->
@@ -211,6 +212,8 @@ _PAGE = r"""<!DOCTYPE html>
   <div class="pool-actions pool-actions-sel" id="poolSelActions">
     <span class="selcount">已选 <b id="selCount" class="num">0</b> 人</span>
     <button class="btn primary" id="btnInitial" onclick="initialPassChecked()" disabled>批量初筛通过</button>
+    <button class="btn" id="btnAgentScreen" onclick="agentScreenChecked()" disabled
+            title="Agent 检查勾选候选人的阶段与建议档位，批量生成待确认提案">AI 批量初筛</button>
     <button class="btn" id="btnBulkAssign" onclick="bulkAssignChecked()" disabled>批量归岗</button>
     <button class="btn" id="btnBatchBundle" onclick="batchDownloadResumes()" disabled>下载简历</button>
     <button class="btn" id="btnBatchReanalyze" onclick="batchReanalyze()">批量重新分析</button>
