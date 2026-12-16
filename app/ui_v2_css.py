@@ -8368,4 +8368,19 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   .cockpit-similar{max-height:none;overflow-y:visible}
 }
 
+
+
+/* 74. AI 副驾生成中停止按钮 */
+.copilot-stop-btn[hidden]{display:none!important}
+.copilot-result.is-running .copilot-result-actions .btn:not(.copilot-stop-btn),
+.copilot-result.is-running .copilot-result-actions .copilot-fb{display:none!important}
+.copilot-result.is-running .copilot-result-actions{margin-top:10px}
+.copilot-result-actions .copilot-stop-btn{
+  background:var(--bad-soft)!important;border-color:var(--bad-line)!important;
+  color:var(--bad)!important;font-weight:600!important;min-width:112px;
+}
+.copilot-result-actions .copilot-stop-btn:hover{
+  background:#fee2e2!important;border-color:var(--bad)!important;color:var(--bad)!important;
+}
+
 """

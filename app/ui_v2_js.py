@@ -3353,6 +3353,7 @@ function _cockpitSideHtml(d){
     '<div class="copilot-answer" id="copilotAnswer"></div>' +
     '<div class="copilot-evidence" id="copilotEvidence" hidden></div>' +
     '<div class="copilot-result-actions">' +
+      '<button type="button" class="btn sm copilot-stop-btn" id="copilotStopBtn" onclick="copilotStop()" hidden>停止生成</button>' +
       '<button type="button" class="btn sm" onclick="copilotCopy()">一键复制</button>' +
       '<button type="button" class="btn sm" onclick="copilotToChat()">带入完整对话</button>' +
       '<button type="button" class="copilot-fb fb-up" id="copilotFbUp" onclick="copilotFeedback(1)" title="有用" aria-label="有用">' +
@@ -3396,7 +3397,7 @@ function toggleSimilarFold(){
   setSimilarFolded(!box.classList.contains('collapsed'));
 }
 /* ---------- 候选人 AI 副驾 ---------- */
-var COPILOT_STATE = {cid: null, seq: 0, ctrl: null, answer: '', meta: null, action: '', source: ''};
+var COPILOT_STATE = {cid: null, seq: 0, ctrl: null, answer: '', meta: null, action: '', source: '', partial: ''};
 function copilotAbort(){
   COPILOT_STATE.seq += 1;
   if(COPILOT_STATE.ctrl){
@@ -3488,6 +3489,10 @@ async function copilotRun(cid, action, question){
   var labels = {summary: '匹配总结', next_step: '下一步建议', outline: '面试提纲', email: '沟通邮件', custom: 'AI 副驾'};
   if(title) title.textContent = labels[action] || 'AI 副驾';
   box.hidden = false;
+  box.classList.add('is-running');
+  COPILOT_STATE.partial = '';
+  var stopBtn0 = document.getElementById('copilotStopBtn');
+  if(stopBtn0) stopBtn0.hidden = false;
   ans.innerHTML = '<span class="hint">正在分析当前候选人…</span>';
   _copilotRenderEvidence([]);
   _copilotRenderActions([]);
@@ -3537,9 +3542,11 @@ async function copilotRun(cid, action, question){
         if(seq !== COPILOT_STATE.seq) return;
         if(ev.type === 'answer_delta'){
           streamText += String(ev.text || '');
+          COPILOT_STATE.partial = streamText;
           ans.innerHTML = mdLite(streamText);
         }else if(ev.type === 'answer_reset'){
           streamText = '';
+          COPILOT_STATE.partial = '';
           ans.innerHTML = '';
         }else if(ev.type === 'done'){
           final = ev;
@@ -3552,6 +3559,7 @@ async function copilotRun(cid, action, question){
     if(Number(CUR) !== cid || !document.getElementById('copilotResult')) return;
     if(!final) throw new Error('未收到完整结果，请重试');
     COPILOT_STATE.answer = String(final.answer || streamText || '').trim();
+    COPILOT_STATE.partial = COPILOT_STATE.answer;
     COPILOT_STATE.meta = final.candidate || null;
     COPILOT_STATE.source = String(final.source || '');
     if(final.session_id) COPILOT_STATE.session_id = String(final.session_id);
@@ -3575,8 +3583,35 @@ async function copilotRun(cid, action, question){
     if(seq !== COPILOT_STATE.seq) return;
     ans.innerHTML = '<span class="hint">' + esc((e && e.message) || String(e)) + '</span>';
   }finally{
-    if(seq === COPILOT_STATE.seq) COPILOT_STATE.ctrl = null;
+    if(seq === COPILOT_STATE.seq){
+      COPILOT_STATE.ctrl = null;
+      var _rbox = document.getElementById('copilotResult');
+      if(_rbox) _rbox.classList.remove('is-running');
+      var _sbtn = document.getElementById('copilotStopBtn');
+      if(_sbtn) _sbtn.hidden = true;
+    }
   }
+}
+function copilotStop(){
+  var box = document.getElementById('copilotResult');
+  if(COPILOT_STATE.ctrl){ try{ COPILOT_STATE.ctrl.abort(); }catch(e){} }
+  COPILOT_STATE.ctrl = null;
+  COPILOT_STATE.seq += 1;
+  var partial = String(COPILOT_STATE.partial || '').trim();
+  COPILOT_STATE.answer = partial;
+  if(box) box.classList.remove('is-running');
+  var sb = document.getElementById('copilotStopBtn');
+  if(sb) sb.hidden = true;
+  var ans = document.getElementById('copilotAnswer');
+  if(ans){
+    if(partial){
+      ans.innerHTML = mdLite(partial) +
+        '<div class="hint" style="margin-top:8px">已停止生成</div>';
+    }else{
+      ans.innerHTML = '<span class="hint">已停止生成，可重新点击上方按钮开始</span>';
+    }
+  }
+  toast('已停止生成', 'ok');
 }
 async function copilotFeedback(ok){
   if(!COPILOT_STATE.answer) return;
@@ -3635,6 +3670,11 @@ function copilotClose(){
   var ans = document.getElementById('copilotAnswer');
   if(ans) ans.innerHTML = '';
   _copilotRenderEvidence([]);
+  COPILOT_STATE.partial = '';
+  var _cb = document.getElementById('copilotResult');
+  if(_cb) _cb.classList.remove('is-running');
+  var _csb = document.getElementById('copilotStopBtn');
+  if(_csb) _csb.hidden = true;
   setSimilarFolded(false);
 }
 function copilotCopy(){
