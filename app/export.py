@@ -52,6 +52,28 @@ def _v(val) -> str:
     return s if s and s != EMPTY else EMPTY
 
 
+def preview_payload(headers, rows, *, total: int | None = None,
+                    max_rows: int = 20, title: str = "") -> dict:
+    """导出文件的轻量预览结构（仅前 max_rows 行，供对话内先确认再下载）。"""
+    hdr = [str(x) for x in (headers or [])]
+    raw_rows = list(rows or [])
+    sliced = []
+    for row in raw_rows[:max(1, int(max_rows))]:
+        vals = []
+        for cell in list(row)[:len(hdr)]:
+            vals.append("" if cell is None else str(cell))
+        sliced.append(vals)
+    total_n = len(raw_rows) if total is None else int(total)
+    return {
+        "title": str(title or ""),
+        "headers": hdr,
+        "rows": sliced,
+        "total": total_n,
+        "truncated": total_n > len(sliced),
+        "max_rows": int(max_rows),
+    }
+
+
 def _phone(c: dict) -> str:
     """从库里解出明文电话；解不开/没有都给 `—`。
 

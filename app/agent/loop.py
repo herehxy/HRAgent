@@ -1794,8 +1794,13 @@ def _download_of(t: dict) -> dict | None:
         except Exception:                                    # noqa: BLE001
             return None
     if isinstance(r, dict) and r.get("download_url"):
-        return {"download_url": r["download_url"],
-                "scope": r.get("scope") or r.get("label") or ""}
+        out = {"download_url": r["download_url"],
+               "scope": r.get("scope") or r.get("label") or ""}
+        if isinstance(r.get("preview"), dict):
+            out["preview"] = r["preview"]
+        if r.get("title"):
+            out["title"] = r["title"]
+        return out
     return None
 
 

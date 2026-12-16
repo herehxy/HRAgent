@@ -1156,6 +1156,38 @@ function highlightRow(id){
   if(now){ now.classList.add('on'); }
   else { renderList(); }      /* 不在当前页（比如从搜索/对比跳进来）才退回整块重渲染 */
 }
+/* 列表项与详情页实时同步：改档/后台分析完成/刷新详情后，左侧行立即反映最新字段，
+   不再等下一次整表请求回来（修“右侧档位已变、左侧还是 –”）。 */
+function syncListCandidate(id, patch){
+  id = Number(id);
+  if(!id || !patch) return;
+  var item = (ITEMS || []).filter(function(x){ return Number(x.id) === id; })[0];
+  if(item){
+    Object.keys(patch).forEach(function(k){
+      if(patch[k] !== undefined) item[k] = patch[k];
+    });
+  }
+  var row = document.querySelector('#list .row[data-id="' + id + '"]');
+  if(!row) return;
+  if(Object.prototype.hasOwnProperty.call(patch, 'tier_effective') ||
+     Object.prototype.hasOwnProperty.call(patch, 'tier_final')){
+    var t = patch.tier_effective || patch.tier_final || '';
+    var el = row.querySelector('.tier');
+    if(el){
+      el.className = 'tier ' + t;
+      el.textContent = t || '–';
+    }
+  }
+  if(Object.prototype.hasOwnProperty.call(patch, 'stage')){
+    var rj = row.querySelector('.rowjob');
+    var stg = rj ? rj.querySelector('.stg') : null;
+    if(rj && stg){
+      var tmp = document.createElement('div');
+      tmp.innerHTML = stageChip(patch.stage);
+      if(tmp.firstChild) stg.replaceWith(tmp.firstChild);
+    }
+  }
+}
 
 /* 头像懒加载：行滚进视口才去取图（见 rowHtml 里的说明）。
    同一批里**一次只发一个**请求，前一个结束再发下一个——单进程服务扛不住
@@ -2956,60 +2988,215 @@ function _cockpitNextStage(stage){
   return (i >= 0 && i < order.length - 1) ? order[i + 1] : '';
 }
 function _cockpitSideHtml(d){
-  var ins = d.insight || {};
+  var id = Number(d.id);
   var stage = String(d.stage || '').trim();
+  var app0 = (d.applications || [])[0] || {};
+  var job = app0.job_title || d.job_title || '';
   var tier = d.tier_effective || d.tier_final || d.tier_suggested || '';
-  var next = _cockpitNextStage(stage);
-  var summary = String(ins.summary || '还没有系统分析结论');
-  var risks = (ins.risks || []).filter(Boolean);
-  var longText = summary.length > 160 ||
-    risks.join('；').length > 120;
-  /* 「问 AI」放在检查器最上方；其下是相似候选人，再往下是 AI 判断。
-     分析卡片较长，和相似列表挤在一起时相似候选人会被压到下方看不见。 */
-  var ask = '<button type="button" class="cockpit-askai" onclick="askAboutCandidate(' + Number(d.id) + ')">' +
+  var ctxBits = [job, stage || '未进入流程', tier ? (tier + ' 档') : '']
+    .filter(Boolean).join(' · ');
+  var head = '<div class="copilot-head">' +
+    '<div class="copilot-head-main">' +
+      '<div class="copilot-title">AI 副驾</div>' +
+      '<div class="copilot-sub">' + esc(d.name || '未识别') +
+        (ctxBits ? ' · ' + esc(ctxBits) : '') + '</div>' +
+    '</div>' +
+    '<button type="button" class="copilot-iconbtn" onclick="reanalyze(' + id + ')" ' +
+      'title="重新分析这位候选人" aria-label="重新分析这位候选人">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
         'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-        '<path d="M4.5 5.8A2.8 2.8 0 0 1 7.3 3h9.4a2.8 2.8 0 0 1 2.8 2.8v7.4a2.8 2.8 0 0 1-2.8 2.8H10l-4.2 3.7v-3.7h-.5a2.8 2.8 0 0 1-2.8-2.8z"/>' +
-        '<path d="M8.4 8.3h7.2M8.4 11.5h4.4"/>' +
-      '</svg><span>问 AI 关于这位候选人</span></button>';
-  var sim = '<div class="cockpit-similar" id="cockpitSimilar">' +
-    '<div class="cockpit-side-h"><h2>相似候选人</h2>' +
-      '<span class="hint">学历 · 专业 · 技能 · AI 结论</span></div>' +
-    '<div class="sim-list" id="simList"><div class="hint">读取相似候选人…</div></div>' +
-    '<div class="sim-tray" id="simTray" hidden></div>' +
-    '</div>';
-  var ai = '<div class="cockpit-ai-block">' +
-    '<div class="cockpit-act-row">' +
-      '<button type="button" class="cockpit-act-btn act-reanalyze" onclick="reanalyze(' + Number(d.id) + ')">' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-          '<path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>' +
-        '<span>重新分析</span></button>' +
-      '<button type="button" class="cockpit-act-btn act-outline" onclick="getOutline(' + Number(d.id) + ')">' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
-          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-          '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>' +
-          '<path d="M14 3v5h5M9 13h6M9 17h4"/></svg>' +
-        '<span>面试提纲</span></button>' +
+        '<path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>' +
+    '</button>' +
+  '</div>';
+  var acts = '<div class="copilot-acts">' +
+    '<button type="button" class="copilot-act act-summary" onclick="copilotRun(' + id + ',\'summary\')">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M4 5h16M4 12h10M4 19h13"/></svg><span>匹配总结</span></button>' +
+    '<button type="button" class="copilot-act act-next" onclick="copilotRun(' + id + ',\'next_step\')">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M5 12h14M13 6l6 6-6 6"/></svg><span>下一步建议</span></button>' +
+    '<button type="button" class="copilot-act act-outline" onclick="getOutline(' + id + ')">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>' +
+        '<path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>面试提纲</span></button>' +
+    '<button type="button" class="copilot-act act-mail" onclick="mailFor(' + id + ')">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg><span>写邮件</span></button>' +
+  '</div>';
+  var result = '<div class="copilot-result" id="copilotResult" hidden>' +
+    '<div class="copilot-result-head">' +
+      '<span id="copilotResultTitle">AI 副驾</span>' +
+      '<button type="button" class="copilot-x" onclick="copilotClose()" title="关闭" aria-label="关闭">×</button>' +
     '</div>' +
-    '<div class="cockpit-side-h"><h2>AI 判断</h2>' +
-      (tier ? '<span class="chipl">' + esc(tier) + ' 档</span>' : '') + '</div>' +
-    '<div class="cockpit-next"><span>下一步</span><b>' +
-      (next ? esc(stage + ' → ' + next)
-            : (stage === '待入职' ? '已到待入职' : '尚未进入流程')) +
-    '</b></div>' +
-    '<div class="cockpit-ai' + (longText ? ' has-more' : '') + '" id="cockpitAi">' +
-      '<p class="cockpit-sum">' + esc(summary) + '</p>';
-  if(risks.length){
-    ai += '<div class="cockpit-risk"><b>风险</b>' + esc(risks.join('；')) + '</div>';
+    '<div class="copilot-answer" id="copilotAnswer"></div>' +
+    '<div class="copilot-evidence" id="copilotEvidence" hidden></div>' +
+    '<div class="copilot-result-actions">' +
+      '<button type="button" class="btn sm" onclick="copilotCopy()">一键复制</button>' +
+      '<button type="button" class="btn sm" onclick="copilotToChat()">带入完整对话</button>' +
+    '</div>' +
+  '</div>';
+  var ask = '<div class="copilot-ask">' +
+    '<input id="copilotInput" type="text" placeholder="继续追问当前候选人…" autocomplete="off" ' +
+      'aria-label="继续追问当前候选人" ' +
+      'onkeydown="if(event.key===\'Enter\'){copilotAsk(' + id + ')}">' +
+    '<button type="button" class="copilot-send" onclick="copilotAsk(' + id + ')" ' +
+      'title="发送" aria-label="发送">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M5 12h14M13 6l6 6-6 6"/></svg></button>' +
+  '</div>';
+  var sim = '<div class="cockpit-similar" id="cockpitSimilar">' +
+    '<div class="cockpit-side-h sim-head"><h2>相似候选人</h2>' +
+      '<button type="button" class="sim-fold-btn" id="simFoldBtn" onclick="toggleSimilarFold()" title="收起/展开相似候选人">收起</button></div>' +
+    '<div class="hint sim-hint">学历 · 专业 · 技能 · AI 结论</div>' +
+    '<div class="sim-body" id="simBody">' +
+      '<div class="sim-list" id="simList"><div class="hint">读取相似候选人…</div></div>' +
+      '<div class="sim-tray" id="simTray" hidden></div>' +
+    '</div>' +
+  '</div>';
+  return '<div class="cockpit-side-in">' + head + acts + result + ask + sim + '</div>';
+}
+function toggleSimilarFold(){
+  var box = document.getElementById('cockpitSimilar');
+  if(!box) return;
+  var folded = box.classList.toggle('collapsed');
+  var b = document.getElementById('simFoldBtn');
+  if(b) b.textContent = folded ? '展开' : '收起';
+}
+/* ---------- 候选人 AI 副驾 ---------- */
+var COPILOT_STATE = {cid: null, seq: 0, ctrl: null, answer: '', meta: null, action: ''};
+function copilotAbort(){
+  COPILOT_STATE.seq += 1;
+  if(COPILOT_STATE.ctrl){
+    try{ COPILOT_STATE.ctrl.abort(); }catch(e){}
   }
-  ai += '</div>';
-  if(longText){
-    ai += '<button type="button" class="cockpit-expand" id="cockpitAiMore" ' +
-      'onclick="toggleCockpitAi(this)">展开完整分析</button>';
+  COPILOT_STATE.ctrl = null;
+  COPILOT_STATE.cid = null;
+  COPILOT_STATE.answer = '';
+  COPILOT_STATE.meta = null;
+  COPILOT_STATE.action = '';
+}
+function _copilotRenderEvidence(items){
+  var ev = document.getElementById('copilotEvidence');
+  if(!ev) return;
+  items = (items || []).filter(function(x){ return x && (x.text || x.source); });
+  if(!items.length){ ev.hidden = true; ev.innerHTML = ''; return; }
+  ev.hidden = false;
+  ev.innerHTML = '<details class="copilot-ev"><summary>依据（' + items.length + '）</summary>' +
+    items.map(function(x){
+      return '<div class="copilot-ev-item"><b>' + esc(x.source || '依据') + '</b>' +
+        '<span>' + esc(x.text || '') + '</span></div>';
+    }).join('') + '</details>';
+}
+async function copilotRun(cid, action, question){
+  cid = Number(cid);
+  if(!cid) return;
+  if(COPILOT_STATE.ctrl){ try{ COPILOT_STATE.ctrl.abort(); }catch(e){} }
+  var seq = ++COPILOT_STATE.seq;
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  COPILOT_STATE.ctrl = ctrl;
+  COPILOT_STATE.cid = cid;
+  COPILOT_STATE.action = action;
+  COPILOT_STATE.answer = '';
+  COPILOT_STATE.meta = null;
+  var box = document.getElementById('copilotResult');
+  var ans = document.getElementById('copilotAnswer');
+  var title = document.getElementById('copilotResultTitle');
+  if(!box || !ans) return;
+  var labels = {summary: '匹配总结', next_step: '下一步建议', custom: 'AI 副驾'};
+  if(title) title.textContent = labels[action] || 'AI 副驾';
+  box.hidden = false;
+  ans.innerHTML = '<span class="hint">正在分析当前候选人…</span>';
+  _copilotRenderEvidence([]);
+  var input = document.getElementById('copilotInput');
+  if(input && action === 'custom') input.value = '';
+  var body = {action: action || 'custom', question: question || ''};
+  try{
+    var resp = await fetch('/api/agent/candidate/' + cid + '/copilot/stream', {
+      method: 'POST', headers: hdr({'Content-Type': 'application/json'}),
+      body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined
+    });
+    if(!resp.ok){
+      var errTxt = '';
+      try{ var ej = await resp.json(); errTxt = ej.detail || ej.error || JSON.stringify(ej); }
+      catch(e){ errTxt = 'HTTP ' + resp.status; }
+      throw new Error(errTxt || ('HTTP ' + resp.status));
+    }
+    var reader = resp.body.getReader();
+    var dec = new TextDecoder();
+    var buf = '';
+    var streamText = '';
+    var final = null;
+    while(true){
+      var chunk = await reader.read();
+      if(chunk.done) break;
+      buf += dec.decode(chunk.value, {stream: true});
+      var parts = buf.split('\n\n');
+      buf = parts.pop();
+      for(var pi = 0; pi < parts.length; pi++){
+        var lines = parts[pi].split('\n');
+        var payload = '';
+        for(var li = 0; li < lines.length; li++){
+          if(lines[li].indexOf('data:') === 0) payload += lines[li].slice(5).trim();
+        }
+        if(!payload) continue;
+        var ev = null;
+        try{ ev = JSON.parse(payload); }catch(e){ continue; }
+        if(seq !== COPILOT_STATE.seq) return;
+        if(ev.type === 'answer_delta'){
+          streamText += String(ev.text || '');
+          ans.innerHTML = mdLite(streamText);
+        }else if(ev.type === 'answer_reset'){
+          streamText = '';
+          ans.innerHTML = '';
+        }else if(ev.type === 'done'){
+          final = ev;
+        }else if(ev.type === 'error'){
+          throw new Error(ev.message || 'AI 副驾运行失败');
+        }
+      }
+    }
+    if(seq !== COPILOT_STATE.seq) return;
+    if(Number(CUR) !== cid || !document.getElementById('copilotResult')) return;
+    if(!final) throw new Error('未收到完整结果，请重试');
+    COPILOT_STATE.answer = String(final.answer || streamText || '').trim();
+    COPILOT_STATE.meta = final.candidate || null;
+    ans.innerHTML = mdLite(COPILOT_STATE.answer || '没有返回可用结果');
+    _copilotRenderEvidence(final.evidence || (final.candidate && final.candidate.evidence) || []);
+  }catch(e){
+    if(e && e.name === 'AbortError') return;
+    if(seq !== COPILOT_STATE.seq) return;
+    ans.innerHTML = '<span class="hint">' + esc((e && e.message) || String(e)) + '</span>';
+  }finally{
+    if(seq === COPILOT_STATE.seq) COPILOT_STATE.ctrl = null;
   }
-  ai += '</div>';
-  return '<div class="cockpit-side-in">' + ask + sim + ai + '</div>';
+}
+function copilotAsk(cid){
+  var inp = document.getElementById('copilotInput');
+  var q = inp ? String(inp.value || '').trim() : '';
+  if(!q){ if(inp) inp.focus(); return; }
+  copilotRun(cid, 'custom', q);
+}
+function copilotClose(){
+  if(COPILOT_STATE.ctrl){ try{ COPILOT_STATE.ctrl.abort(); }catch(e){} }
+  COPILOT_STATE.ctrl = null;
+  COPILOT_STATE.seq += 1;
+  var box = document.getElementById('copilotResult');
+  if(box) box.hidden = true;
+  var ans = document.getElementById('copilotAnswer');
+  if(ans) ans.innerHTML = '';
+  _copilotRenderEvidence([]);
+}
+function copilotCopy(){
+  var txt = String(COPILOT_STATE.answer || '').trim();
+  if(!txt){ toast('还没有可复制的副驾结果', 'warn'); return; }
+  copyText(txt);
+}
+async function copilotToChat(){
+  var cid = Number(COPILOT_STATE.cid || CUR || 0);
+  if(!cid){ toast('请先打开一个候选人档案', 'warn'); return; }
+  if(CHAT_CTRL){ toast('另一条会话的回答还在生成，先停止或等它完成再问', 'info'); return; }
+  var ok = await askAboutCandidate(cid);
+  if(ok) toast('已带入当前候选人上下文，可继续在对话中提问', 'ok');
 }
 function toggleCockpitAi(btn){
   var box = document.getElementById('cockpitAi');
@@ -3158,12 +3345,13 @@ function removeSimilarPin(id){
 }
 function startSimilarCompare(){}  /* 已移除“开始对比”按钮：点击卡片即后台打开 */
 function _wrapCockpit(box, d){
+  copilotAbort();
   var main = document.createElement('div');
   main.className = 'cockpit-main';
   while(box.firstChild) main.appendChild(box.firstChild);
   var side = document.createElement('aside');
   side.className = 'cockpit-side';
-  side.setAttribute('aria-label', 'AI 判断');
+  side.setAttribute('aria-label', 'AI 副驾');
   side.innerHTML = _cockpitSideHtml(d);
   box.appendChild(main);
   box.appendChild(side);
@@ -3425,6 +3613,13 @@ async function refreshDetailKeepCockpit(){
     }
   }else if(CUR){
     await pick(CUR);
+    if(CUR_DETAIL && Number(CUR_DETAIL.id) === Number(CUR)){
+      syncListCandidate(CUR, {
+        tier_final: CUR_DETAIL.tier_final,
+        tier_effective: CUR_DETAIL.tier_effective,
+        stage: CUR_DETAIL.stage
+      });
+    }
   }
   if(tab){
     var t = Array.prototype.slice.call(document.querySelectorAll('.cockpit-tab'))
@@ -3497,6 +3692,7 @@ async function setTier(aid, tier){
     });
     var _sideTier = document.querySelector('.cockpit-side .chipl');
     if(_sideTier) _sideTier.textContent = tier + ' 档';
+    syncListCandidate(CUR_DETAIL.id, {tier_final: tier, tier_effective: tier});
   }
   await load();
   pulse(document.querySelector('.tier-sec .seg button.on'));
@@ -7856,10 +8052,10 @@ function recruitHero(t, byEdu){
     '<div class="rh-ring-center"><b style="color:' + ringText + '">' + rpPct(rate) + '</b>' +
       '<span>已签 ' + signed + ' / 应招 ' + should + '</span></div></div>';
   var kpis = '<div class="rh-kpis">' +
-    rhKpi('应招总数', should, 'blue') +
-    rhKpi('已签人数', signed, 'green') +
+    rhKpi('应招总数', should, 'neutral') +
+    rhKpi('已签人数', signed, 'neutral') +
     rhKpi('签约缺口', gap, gap < 0 ? 'red' : 'amber') +
-    rhKpi('完成率', rpPct(rate), 'purple') + '</div>';
+    rhKpi('完成率', rpPct(rate), 'blue') + '</div>';
   var degrees = (byEdu || []).map(function(x){
     var n = rpNum(x.should_hire), sg = rpNum(x.signed_count), gp = rpNum(x.gap);
     var tone = {'博士':'doctor', '硕士':'master', '本科':'bachelor', '大专':'college'}[x.edu_level] || '';
@@ -7867,9 +8063,11 @@ function recruitHero(t, byEdu){
     return '<div class="rh-degree"><div class="rh-dhead">' +
       '<span class="rh-dot ' + tone + '"></span>' +
       '<span class="rh-dname">' + esc(x.edu_level) + '</span></div>' +
-      '<div class="rh-dstat">应招 <b>' + n + '</b></div>' +
-      '<div class="rh-dstat">已签 <b>' + sg + '</b></div>' +
-      '<div class="rh-dstat gap ' + gcls + '">缺口 <b>' + gp + '</b></div></div>';
+      '<div class="rh-dstat-line">' +
+        '<span>应招 <b>' + n + '</b></span>' +
+        '<span>已签 <b>' + sg + '</b></span>' +
+        '<span class="gap ' + gcls + '">缺口 <b>' + gp + '</b></span>' +
+      '</div></div>';
   }).join('');
   return '<section class="recruit-hero"><div class="rh-left">' + ring + '</div>' +
     '<div class="rh-right">' + kpis + '<div class="rh-degrees">' + degrees + '</div></div></section>';
@@ -7992,7 +8190,10 @@ function renderRecruitProgress(body){
         return '<option' + (f.edu === e ? ' selected' : '') + '>' + esc(e) + '</option>';
       }).join('') + '</select>' +
     '<label class="allbox"><input type="checkbox" ' + (f.onlyGap ? 'checked' : '') +
-      ' onchange="recruitFilter(\'onlyGap\',this.checked)"> 只看有缺口</label>';
+      ' onchange="recruitFilter(\'onlyGap\',this.checked)"> 只看有缺口</label>' +
+    '<label class="allbox" title="展开每个单位的全 0 学历行"><input type="checkbox" ' +
+      (f.showZero ? 'checked' : '') +
+      ' onchange="recruitFilter(\'showZero\',this.checked)"> 显示空学历</label>';
   if(RECRUIT.meta && RECRUIT.meta.can_edit){
     h += RECRUIT.edit
       ? '<button class="btn primary" onclick="recruitSavePlans()">保存计划</button>' +
@@ -8014,12 +8215,24 @@ function renderRecruitProgress(body){
     return;
   }
 
+  function _isZeroRow(r){
+    return !rpNum(r.plan_approved) && !rpNum(r.plan_extra) &&
+      !rpNum(r.plan_carryover) && !rpNum(r.plan_cancel) &&
+      !rpNum(r.should_hire) && !rpNum(r.signed_count) && !rpNum(r.gap);
+  }
   var groups = [], map = {};
   rows.forEach(function(r){
     var k = r.unit_key || r.unit_name;
     if(!map[k]){ map[k] = []; groups.push({unit:r.unit_name, rows:map[k]}); }
     map[k].push(r);
   });
+  if(!f.showZero){
+    groups.forEach(function(g){
+      var nonZero = g.rows.filter(function(r){ return !_isZeroRow(r); });
+      if(nonZero.length) g.rows = nonZero;
+      else if(g.rows.length > 1) g.rows = [g.rows[0]];
+    });
+  }
 
   var head = '<tr><th class="sticky-seq" style="width:52px">序号</th>' +
     '<th class="sticky-unit" style="width:96px">单位</th>' +
@@ -8028,8 +8241,9 @@ function renderRecruitProgress(body){
     '<th class="plan">转上年度</th><th class="plan">应取消</th>' +
     '<th class="calc">应招总数</th><th class="calc">已签</th>' +
     '<th class="calc">签约缺口</th><th class="calc">完成率</th>' +
-    '<th class="sign" style="min-width:420px">签约人</th></tr>';
+    '<th class="sign" style="min-width:360px">签约人</th></tr>';
   var bodyRows = '', seq = 0;
+  var sum = {pa:0, pe:0, pc:0, px:0, should:0, signed:0, gap:0};
   groups.forEach(function(g){
     seq++;
     var byEdu = {};
@@ -8041,6 +8255,10 @@ function renderRecruitProgress(body){
       var trCls = (idx === 0 ? 'unit-start ' : '') +
                   (rpNum(r.signed_count) > 0 ? 'has-sign ' : '') +
                   (seq % 2 ? 'unit-odd' : 'unit-even');
+      sum.pa += rpNum(r.plan_approved); sum.pe += rpNum(r.plan_extra);
+      sum.pc += rpNum(r.plan_carryover); sum.px += rpNum(r.plan_cancel);
+      sum.should += rpNum(r.should_hire); sum.signed += rpNum(r.signed_count);
+      sum.gap += rpNum(r.gap);
       bodyRows += '<tr class="' + trCls + '">';
       if(idx === 0){
         bodyRows += '<td rowspan="' + list.length + '" class="num sticky-seq">' + seq + '</td>' +
@@ -8056,20 +8274,20 @@ function renderRecruitProgress(body){
         bodyRows += rpInput(r, 'plan_approved') + rpInput(r, 'plan_extra') +
           rpInput(r, 'plan_carryover') + rpInput(r, 'plan_cancel');
       }else{
-        bodyRows += '<td class="num">' + rpNum(r.plan_approved) + '</td>' +
-          '<td class="num">' + rpNum(r.plan_extra) + '</td>' +
-          '<td class="num">' + rpNum(r.plan_carryover) + '</td>' +
-          '<td class="num">' + rpNum(r.plan_cancel) + '</td>';
+        bodyRows += '<td class="num' + (rpNum(r.plan_approved) ? '' : ' zero') + '">' + rpNum(r.plan_approved) + '</td>' +
+          '<td class="num' + (rpNum(r.plan_extra) ? '' : ' zero') + '">' + rpNum(r.plan_extra) + '</td>' +
+          '<td class="num' + (rpNum(r.plan_carryover) ? '' : ' zero') + '">' + rpNum(r.plan_carryover) + '</td>' +
+          '<td class="num' + (rpNum(r.plan_cancel) ? '' : ' zero') + '">' + rpNum(r.plan_cancel) + '</td>';
       }
       var rate = r.rate;
       var rateCls = (rate === null || rate === undefined) ? 'rate-none'
                   : (rate >= 1 ? 'rate-good' : (rate > 0 ? 'rate-mid' : 'rate-zero'));
-      bodyRows += '<td class="num" id="rp-should-' + r.plan_id + '">' +
+      bodyRows += '<td class="num' + (rpNum(r.should_hire) ? '' : ' zero') + '" id="rp-should-' + r.plan_id + '">' +
           rpNum(r.should_hire) + '</td>' +
-        '<td class="num ' + (rpNum(r.signed_count) > 0 ? 'signed-pos' : '') +
+        '<td class="num ' + (rpNum(r.signed_count) > 0 ? 'signed-pos' : 'zero') +
           '" id="rp-signed-' + r.plan_id + '" data-v="' +
           rpNum(r.signed_count) + '">' + rpNum(r.signed_count) + '</td>' +
-        '<td class="num ' + (rpNum(r.gap) < 0 ? 'gap-neg' : (rpNum(r.gap) > 0 ? 'gap-pos' : '')) +
+        '<td class="num ' + (rpNum(r.gap) < 0 ? 'gap-neg' : (rpNum(r.gap) > 0 ? 'gap-pos' : 'zero')) +
           '" id="rp-gap-' + r.plan_id + '">' + rpNum(r.gap) + '</td>' +
         '<td class="num ' + rateCls + '" id="rp-rate-' + r.plan_id + '">' + rpPct(r.rate) + '</td>' +
         '<td class="signee-cell">' + (function(){
@@ -8085,8 +8303,20 @@ function renderRecruitProgress(body){
         })() + '</td></tr>';
     });
   });
+  var totalRate = sum.should ? (sum.signed / sum.should) : null;
+  var foot = '<tfoot><tr class="rp-total">' +
+    '<td colspan="4" class="sticky-seq">合计</td>' +
+    '<td class="num">' + sum.pa + '</td>' +
+    '<td class="num">' + sum.pe + '</td>' +
+    '<td class="num">' + sum.pc + '</td>' +
+    '<td class="num">' + sum.px + '</td>' +
+    '<td class="num">' + sum.should + '</td>' +
+    '<td class="num signed-pos">' + sum.signed + '</td>' +
+    '<td class="num ' + (sum.gap > 0 ? 'gap-pos' : (sum.gap < 0 ? 'gap-neg' : 'zero')) + '">' + sum.gap + '</td>' +
+    '<td class="num">' + rpPct(totalRate) + '</td>' +
+    '<td></td></tr></tfoot>';
   body.innerHTML = h + '<div class="rp-wrap"><table class="rp-table"><thead>' +
-    head + '</thead><tbody>' + bodyRows + '</tbody></table></div>';
+    head + '</thead><tbody>' + bodyRows + '</tbody>' + foot + '</table></div>';
   recruitFreezeCols();
 }
 
@@ -11323,7 +11553,8 @@ function collectOutputs(r){
       ? '.xlsx' : (url.indexOf('bundle') >= 0 ? '.zip' : '');
     out.push({kind:'file', icon:'↓', tag:'下载',
               label:(d.scope || t.tool_label || '导出文件') + '-' + todayStamp() + ext,
-              url:url});
+              url:url, preview:(d.preview || null),
+              previewTitle:(d.preview && d.preview.title) || d.scope || t.tool_label || '导出文件'});
   });
   /* 历史回放：下载链接存在 agent_runs.tool_calls[].download 里 */
   (r.tools || []).forEach(function(t){
@@ -11338,7 +11569,8 @@ function collectOutputs(r){
       ? '.xlsx' : (url.indexOf('bundle') >= 0 ? '.zip' : '');
     out.push({kind:'file', icon:'↓', tag:'下载',
               label:(dl.scope || t.tool_label || '导出文件') + '-' + todayStamp() + ext,
-              url:url});
+              url:url, preview:(dl.preview || null),
+              previewTitle:(dl.preview && dl.preview.title) || dl.scope || t.tool_label || '导出文件'});
   });
   (r.downloads || []).forEach(function(dl){
     if(!dl || !dl.download_url || seen[dl.download_url]) return;
@@ -11348,7 +11580,8 @@ function collectOutputs(r){
       ? '.xlsx' : (url.indexOf('bundle') >= 0 ? '.zip' : '');
     out.push({kind:'file', icon:'↓', tag:'下载',
               label:(dl.scope || '导出文件') + '-' + todayStamp() + ext,
-              url:url});
+              url:url, preview:(dl.preview || null),
+              previewTitle:(dl.preview && dl.preview.title) || dl.scope || '导出文件'});
   });
   (r.drafts || []).forEach(function(d){
     out.push({kind:'draft', icon:'✉', tag:'草稿',
@@ -11369,6 +11602,99 @@ function mergeOutputs(items){
     if(!seen[k]){ seen[k] = 1; CHAT_OUTPUTS.push(x); }
   });
 }
+window.__OUTPUT_PREVIEWS = {};
+window.__PREVIEW_ITEM = null;
+function _previewRegister(item){
+  if(!item || !item.url) return;
+  window.__OUTPUT_PREVIEWS[item.url] = item;
+}
+function _previewTableHtml(p, maxRows){
+  var heads = (p && p.headers) || [];
+  var rows = (p && p.rows) || [];
+  if(maxRows && rows.length > maxRows) rows = rows.slice(0, maxRows);
+  if(!heads.length) return '<div class="hint">没有可预览的列</div>';
+  return '<div class="dlprev-wrap"><table class="dlprev-table"><thead><tr>' +
+    heads.map(function(h){ return '<th>' + esc(h) + '</th>'; }).join('') +
+    '</tr></thead><tbody>' +
+    (rows.length ? rows.map(function(r){
+      return '<tr>' + heads.map(function(_, i){
+        var v = String(r[i] == null ? '' : r[i]);
+        return '<td title="' + esc(v) + '">' + esc(v) + '</td>';
+      }).join('') + '</tr>';
+    }).join('') : '<tr><td colspan="' + heads.length + '" class="hint">暂无数据</td></tr>') +
+    '</tbody></table></div>';
+}
+function renderDownloadPreviews(holder, outputs){
+  if(!holder) return;
+  (outputs || []).forEach(function(x){
+    if(x.kind !== 'file' || !x.preview) return;
+    _previewRegister(x);
+    var p = x.preview;
+    var rows = (p.rows || []).length;
+    var card = document.createElement('div');
+    card.className = 'dlprev-card';
+    card.innerHTML =
+      '<div class="dlprev-head"><b>' + esc(p.title || x.previewTitle || x.label) + '</b>' +
+        '<span>共 ' + Number(p.total || 0) + ' 行' +
+          (p.truncated ? (' · 预览前 ' + rows + ' 行') : '') + '</span></div>' +
+      _previewTableHtml(p, 20) +
+      '<div class="dlprev-actions">' +
+        '<button class="btn sm primary" data-out-dl="' + esc(x.url) +
+          '" data-out-name="' + esc(x.label) + '">下载 Excel</button>' +
+        '<button class="btn sm" data-out-preview="' + esc(x.url) + '">展开完整预览</button>' +
+        '<button class="btn sm" data-preview-copy="' + esc(x.url) + '">复制表格</button>' +
+      '</div>';
+    holder.appendChild(card);
+  });
+}
+function openExportPreview(item){
+  if(!item || !item.preview) return;
+  window.__PREVIEW_ITEM = item;
+  _previewRegister(item);
+  var p = item.preview;
+  openProgDlg(p.title || item.previewTitle || item.label || '导出预览',
+    '<div class="dlprev-dlg" id="dlprevDlg">' +
+      '<div class="dlprev-sub">共 ' + Number(p.total || 0) + ' 行' +
+        (p.truncated ? (' · 预览前 ' + ((p.rows || []).length) + ' 行，完整文件请下载 Excel') : '') +
+      '</div>' +
+      _previewTableHtml(p, 500) +
+    '</div>' +
+    '<div class="dbar dlprev-actions">' +
+      '<button class="btn primary" data-out-dl="' + esc(item.url) +
+        '" data-out-name="' + esc(item.label) + '">下载 Excel</button>' +
+      '<button class="btn" onclick="copyExportPreview()">复制表格</button>' +
+      '<button class="btn" onclick="closeProgDlg()">关闭</button>' +
+    '</div>');
+  var dlg = document.querySelector('#mask .dlg');
+  if(dlg) dlg.classList.add('outline-dlg-modal');
+}
+function copyExportPreview(){
+  var item = window.__PREVIEW_ITEM;
+  if(!item || !item.preview){ toast('没有可复制的预览表格', 'warn'); return; }
+  var p = item.preview, lines = [];
+  if((p.headers || []).length) lines.push(p.headers.join('\t'));
+  (p.rows || []).forEach(function(r){
+    lines.push((p.headers || []).map(function(_, i){
+      return String(r[i] == null ? '' : r[i]);
+    }).join('\t'));
+  });
+  copyText(lines.join('\n'));
+}
+document.addEventListener('click', function(ev){
+  var t = ev.target;
+  if(!t || !t.closest) return;
+  var cp = t.closest('[data-preview-copy]');
+  if(cp){
+    var it = window.__OUTPUT_PREVIEWS[cp.getAttribute('data-preview-copy')];
+    if(it){ window.__PREVIEW_ITEM = it; copyExportPreview(); }
+    return;
+  }
+  var pv = t.closest('[data-out-preview]');
+  if(pv){
+    var it2 = window.__OUTPUT_PREVIEWS[pv.getAttribute('data-out-preview')];
+    if(it2) openExportPreview(it2);
+  }
+});
 function renderOutputs(r, reset){
   var box = document.getElementById('chatOutputs');
   if(!box) return;
@@ -11382,9 +11708,11 @@ function renderOutputs(r, reset){
     box.innerHTML = '<div class="hint">当前对话还没有下载 / 草稿</div>';
     return;
   }
+  items.forEach(function(x){ if(x.kind === 'file' && x.preview) _previewRegister(x); });
   box.innerHTML = items.map(function(x){
     if(x.kind === 'file'){
-      return '<button class="outitem" data-out-dl="' + esc(x.url) +
+      var attr = x.preview ? 'data-out-preview' : 'data-out-dl';
+      return '<button class="outitem" ' + attr + '="' + esc(x.url) +
         '" data-out-name="' + esc(x.label) + '"><span class="outicon">↓</span>' +
         '<span class="outname">' + esc(x.label) + '</span>' +
         '<span class="outtag">' + esc(x.tag) + '</span></button>';
@@ -11771,6 +12099,7 @@ function renderChatMessages(hmsgs){
       lastAsst = m;
     }
     if((m.drafts || []).length) renderDraftCards(node, m.drafts);
+    if(m.role === 'assistant') renderDownloadPreviews(node, collectOutputs(m));
     if((m.proposals || []).length) renderProposalCards(node, m.proposals);
     if(m.role === 'assistant' && _idx === ((hmsgs || []).length - 1) &&
        m.metrics && ['time','no_progress'].indexOf(m.metrics.stop_reason) >= 0){
@@ -12108,6 +12437,7 @@ function renderAgentResult(holder, r, q){
   if(r.run_id) holder.setAttribute('data-run-id', r.run_id);
   rememberTurn(q, r.answer || '');
   if((r.drafts || []).length) renderDraftCards(holder, r.drafts);
+  renderDownloadPreviews(holder, collectOutputs(r));
   if((r.pending_proposals || []).length) renderProposalCards(holder, r.pending_proposals);
   if(r.session_id) CHAT_CONV_ID = r.session_id;
   finishLiveMessage(holder, q, r.run_id);

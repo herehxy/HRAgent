@@ -76,6 +76,17 @@ class SystemOptimizationTest(unittest.TestCase):
         self.assertEqual(probe.call_count, 1)
         self.assertIsNotNone(cid)
 
+    def test_export_preview_payload_truncates_rows(self):
+        from app import export
+        p = export.preview_payload(["姓名", "岗位"], [["甲", "工艺"], ["乙", "科研"], ["丙", "检验"]],
+                                   max_rows=2, title="名单")
+        self.assertEqual(p["total"], 3)
+        self.assertTrue(p["truncated"])
+        self.assertEqual(len(p["rows"]), 2)
+        self.assertEqual(p["rows"][0], ["甲", "工艺"])
+        self.assertEqual(p["title"], "名单")
+
+
 
 if __name__ == "__main__":
     unittest.main()

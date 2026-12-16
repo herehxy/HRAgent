@@ -4509,6 +4509,8 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             url = "/api/export/roster?" + "&".join(qs)
             return _ok({"count": n, "scope": label,
                         "download_url": url,
+                        "preview": export_mod.preview_payload(
+                            headers, rows, total=n, title=label + "名单"),
                         "markdown": f"[下载{label}名单]({url})",
                         "note": ("名单已生成下载链接；请把 download_url / markdown 原样给 HR。"
                                  "登录模式下如链接需要登录，请从人才库「导出名单」按钮下载。")})
@@ -4546,6 +4548,8 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             url = "/api/export/interview-schedule?" + "&".join(qs)
             return _ok({"count": n, "scope": label,
                         "download_url": url,
+                        "preview": export_mod.preview_payload(
+                            _h, _r, total=n, title=label),
                         "markdown": f"[下载{label} Excel]({url})",
                         "note": "把 download_url / markdown 原样给 HR；"
                                 "下载后可直接筛选、打印或发群。"})
