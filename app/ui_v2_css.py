@@ -8240,14 +8240,76 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 }
 .mail-send-pane .medit > *{flex-shrink:0}
 .mail-send-pane .medit #mBody{flex:1 0 260px!important;min-height:260px!important}
-.mail-ai-bar{margin:0 0 10px!important;padding:7px 10px!important}
-.mail-ai-note{margin-top:6px}
+.mail-ai-bar{
+  margin:0 0 12px!important;padding:10px 12px!important;border-radius:12px!important;
+  background:linear-gradient(135deg,#f2f6ff 0%,#f5f2ff 55%,#eef9ff 100%)!important;
+  border:1px solid #c7d7fe!important;
+  box-shadow:0 2px 10px rgba(79,70,229,0.08)!important;
+}
+:root[data-theme="dark"] .mail-ai-bar{
+  background:linear-gradient(135deg,rgba(37,99,235,0.16) 0%,rgba(99,102,241,0.14) 55%,rgba(14,165,233,0.12) 100%)!important;
+  border-color:rgba(129,140,248,0.35)!important;
+}
+.mail-ai-badge{
+  display:inline-flex!important;align-items:center;gap:5px;
+  padding:4px 10px!important;border-radius:999px!important;
+  background:linear-gradient(135deg,#2563eb,#6366f1)!important;
+  color:#fff!important;font-weight:600!important;letter-spacing:.2px;
+  box-shadow:0 2px 6px rgba(79,70,229,0.22);
+}
+.mail-ai-bar-top input{
+  height:34px!important;padding:0 12px!important;border-radius:9px!important;
+  border:1px solid #c7d7fe!important;background:rgba(255,255,255,0.94)!important;
+  transition:border-color .15s,box-shadow .15s;
+}
+.mail-ai-bar-top input:focus{
+  outline:none;border-color:#6366f1!important;
+  box-shadow:0 0 0 3px rgba(99,102,241,0.15)!important;
+}
+.mail-ai-go{
+  flex:none;height:34px!important;padding:0 14px!important;border-radius:9px!important;
+  border:none!important;color:#fff!important;font-weight:600!important;
+  background:linear-gradient(135deg,#2563eb,#4f46e5)!important;
+  box-shadow:0 2px 8px rgba(79,70,229,0.28);
+  transition:transform .12s,box-shadow .15s,filter .15s;
+}
+.mail-ai-go:hover:not(:disabled){
+  filter:brightness(1.06);box-shadow:0 4px 12px rgba(79,70,229,0.34);transform:translateY(-1px);
+}
+.mail-ai-go:disabled{opacity:.65;cursor:wait}
+.mail-ai-chips{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;
+}
+.mail-ai-chips-lbl{
+  font-size:calc(11px * var(--ui-fs, 1));font-weight:600;color:#6366f1;margin-right:2px;
+}
+.mail-ai-chip{
+  padding:2px 9px;border-radius:999px;cursor:pointer;
+  border:1px solid #dbe4ff;background:rgba(255,255,255,0.86);color:#374151;
+  font-size:calc(11.5px * var(--ui-fs, 1));line-height:1.5;
+  transition:all .12s ease;
+}
+.mail-ai-chip:hover{
+  background:#eef2ff;border-color:#818cf8;color:#4338ca;
+}
+.mail-ai-note{margin-top:8px}
 .mail-ai-note-in{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
-  padding:5px 8px;border-radius:7px;background:var(--surface);border:1px solid var(--line-soft);
+  padding:6px 10px;border-radius:8px;
+  background:rgba(255,255,255,0.88);
+  border:1px solid #dbe4ff;border-left:3px solid #4f46e5;
   font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-2);
 }
-.mail-ai-note-txt{flex:1;min-width:180px;line-height:1.45}
+.mail-ai-dot{
+  width:7px;height:7px;border-radius:999px;flex:none;
+  background:#4f46e5;box-shadow:0 0 0 3px rgba(79,70,229,0.18);
+}
+.mail-ai-mode-tag{
+  flex:none;padding:1px 7px;border-radius:999px;
+  background:#eef2ff;color:#4338ca;font-weight:600;
+  font-size:calc(11px * var(--ui-fs, 1));
+}
+.mail-ai-note-txt{flex:1;min-width:180px;line-height:1.45;color:var(--ink)}
 .mail-ai-wfold{position:relative}
 .mail-ai-wfold summary{
   cursor:pointer;list-style:none;color:#b45309;font-weight:600;

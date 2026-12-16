@@ -7129,11 +7129,25 @@ function renderMail(){
       '</div>' +
       '<div class="mail-ai-bar" id="mailAiBar">' +
         '<div class="mail-ai-bar-top">' +
-          '<span class="mail-ai-badge">AI 发信</span>' +
-          '<input id="mAiGoal" type="text" placeholder="可选：输入写信意图（如“问期望薪资”“发Offer”“润色当前正文”）…" ' +
+          '<span class="mail-ai-badge">' +
+            '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+              '<path d="M12 2l2.1 6.2L20 10l-5.9 1.8L12 18l-2.1-6.2L4 10l5.9-1.8L12 2zm7 12l1.1 3.1L23 18l-2.9.9L19 22l-1.1-3.1L15 18l2.9-.9L19 14z"/>' +
+            '</svg>AI 邮件助手' +
+          '</span>' +
+          '<input id="mAiGoal" type="text" placeholder="告诉 AI 想写什么（如：问期望薪资与到岗时间、通知改期、润色当前正文）…" ' +
             'oninput="window.MAIL_REPLY_MID=\'\'" ' +
             'onkeydown="if(event.key===\'Enter\'&&!event.isComposing){aiDraftMail()}">' +
-          '<button type="button" class="btn sm primary" id="btnMailAiTop" onclick="aiDraftMail()">智能填充</button>' +
+          '<button type="button" class="btn sm mail-ai-go" id="btnMailAiTop" onclick="aiDraftMail()">✦ AI 生成</button>' +
+        '</div>' +
+        '<div class="mail-ai-chips">' +
+          '<span class="mail-ai-chips-lbl">快捷指令</span>' +
+          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'面试邀请\')">约面试</button>' +
+          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'询问期望薪资和最快到岗时间\')">问薪资/到岗</button>' +
+          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'沟通面试改期并确认新时间\')">面试改期</button>' +
+          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'请候选人补充应聘材料\')">补充材料</button>' +
+          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'发Offer\')">发 Offer</button>' +
+          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'婉拒候选人\')">婉拒</button>' +
+          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'润色优化当前正文，语气更专业自然\')">润色正文</button>' +
         '</div>' +
         '<div class="mail-ai-note" id="mailAiCard" hidden></div>' +
       '</div>' +
@@ -15843,7 +15857,13 @@ function _matchBestTemplate(goalText, stage){
   }
   return null;
 }
-function _renderMailAiNote(summaryText, warnings){
+function quickMailIntent(text){
+  window.MAIL_REPLY_MID = '';
+  var g = document.getElementById('mAiGoal');
+  if(g) g.value = text || '';
+  aiDraftMail();
+}
+function _renderMailAiNote(summaryText, warnings, modeTag){
   var card = document.getElementById('mailAiCard');
   if(!card) return;
   warnings = (warnings || []).filter(Boolean);
@@ -15852,8 +15872,12 @@ function _renderMailAiNote(summaryText, warnings){
     ? '<details class="mail-ai-wfold"><summary>⚠ ' + warnings.length + ' 条提醒</summary>' +
         warnings.map(function(w){ return '<div class="mail-ai-warn">' + esc(w) + '</div>'; }).join('') +
       '</details>' : '';
+  var tagHtml = modeTag
+    ? '<span class="mail-ai-mode-tag">' + esc(modeTag) + '</span>' : '';
   card.innerHTML =
     '<div class="mail-ai-note-in">' +
+      '<span class="mail-ai-dot" aria-hidden="true"></span>' +
+      tagHtml +
       '<span class="mail-ai-note-txt">' + esc(summaryText) + '</span>' +
       wHtml +
       '<button type="button" class="ov-dismiss" onclick="resetMailAiPanel()" title="收起">×</button>' +
@@ -15881,7 +15905,7 @@ async function aiDraftMail(){
   var bodyEl = document.getElementById('mBody');
   var goal = goalEl ? String(goalEl.value || '').trim() : '';
   var stage = (M_CAND && M_CAND.stage) ? String(M_CAND.stage) : '';
-  if(btnTop){ btnTop.disabled = true; btnTop.textContent = '填充中…'; }
+  if(btnTop){ btnTop.disabled = true; btnTop.textContent = 'AI 思考中…'; }
   try{
     /* 1) 非回复具体来信时：无意图优先套用当前/阶段匹配模板；简短纯模板意图（如“发Offer”“婉拒”）自动切换对应模板并填参 */
     var isPolish = /润色|优化|改写|精简|委婉|正式|通顺|语气/.test(goal);
@@ -15903,7 +15927,10 @@ async function aiDraftMail(){
       renderMailVars();
       if(M_CAND) autofillInterviewVars(M_CAND);
       await genDraft();
-      _renderMailAiNote((goal ? ('已按意图套用模板「' + matchedTpl.name + '」') : ('已自动套用模板「' + matchedTpl.name + '」')) + '并填充候选人信息（可继续编辑后手动发送）', []);
+      _renderMailAiNote(
+        (goal ? ('已匹配模板「' + matchedTpl.name + '」') : ('已套用模板「' + matchedTpl.name + '」')) + '并自动带入候选人档案信息，可继续编辑后手动发送',
+        [], '模板直出'
+      );
       toast('已套用模板「' + matchedTpl.name + '」并自动填参', 'ok');
       return;
     }
@@ -15929,15 +15956,16 @@ async function aiDraftMail(){
     window.MAIL_AI_SUGGEST = r;
     applyMailAiSuggest(false);
     var cs = r.context_summary || {};
-    var tag = (r.source === 'model' ? 'AI 已结合' : '已按规则结合') +
+    var tag = (r.source === 'model' ? '已综合' : '已按规则结合') +
       '档案' + (cs.has_resume ? '、简历' : '') +
       (cs.inbound_count ? ('、' + cs.inbound_count + ' 封来信') : '') +
       (cs.outbound_count ? ('、' + cs.outbound_count + ' 封发信') : '') +
-      '填充草稿（' + (r.recommended_goal || '请核对后发送') + '）';
-    _renderMailAiNote(tag, r.warnings || []);
+      '生成草稿 · ' + (r.recommended_goal || '请核对后手动发送');
+    var mLabel = polishMode ? 'AI 润色' : (window.MAIL_REPLY_MID ? 'AI 写回复' : (r.source === 'model' ? 'AI 起草' : '规则兜底'));
+    _renderMailAiNote(tag, r.warnings || [], mLabel);
     toast('已自动填入建议草稿，请核对后手动发送', 'ok');
   }finally{
-    if(btnTop){ btnTop.disabled = false; btnTop.textContent = '智能填充'; }
+    if(btnTop){ btnTop.disabled = false; btnTop.textContent = '✦ AI 生成'; }
   }
 }
 
