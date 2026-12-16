@@ -7936,11 +7936,15 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 .copilot-source[hidden]{display:none!important}
 .copilot-result-actions{flex-wrap:wrap}
 .copilot-fb{
-  height:26px;padding:0 9px;border-radius:999px;border:1px solid transparent;
-  background:transparent;color:var(--ink-3);font:inherit;
-  font-size:calc(11.5px * var(--ui-fs, 1));cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+  width:28px;height:28px;padding:0;border-radius:8px;border:1px solid transparent;
+  background:transparent;color:var(--ink-3);cursor:pointer;
+  transition:all .14s var(--ease);
 }
+.copilot-fb svg{width:15px;height:15px}
 .copilot-fb:hover{background:var(--surface-2);border-color:var(--line);color:var(--ink)}
+.copilot-fb.fb-up.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink)}
+.copilot-fb.fb-down.on{background:#fef2f2;border-color:#fecaca;color:#dc2626}
 .agent-mem-row{
   display:flex;align-items:center;justify-content:space-between;gap:10px;
   padding:8px 12px;margin-bottom:6px;border:1px solid var(--line-soft);border-radius:10px;

@@ -3318,8 +3318,12 @@ function _cockpitSideHtml(d){
     '<div class="copilot-result-actions">' +
       '<button type="button" class="btn sm" onclick="copilotCopy()">一键复制</button>' +
       '<button type="button" class="btn sm" onclick="copilotToChat()">带入完整对话</button>' +
-      '<button type="button" class="copilot-fb" onclick="copilotFeedback(1)" title="有帮助">有用</button>' +
-      '<button type="button" class="copilot-fb" onclick="copilotFeedback(-1)" title="没帮助">没用</button>' +
+      '<button type="button" class="copilot-fb fb-up" id="copilotFbUp" onclick="copilotFeedback(1)" title="有用" aria-label="有用">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg></button>' +
+      '<button type="button" class="copilot-fb fb-down" id="copilotFbDown" onclick="copilotFeedback(-1)" title="没用" aria-label="没用">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg></button>' +
     '</div>' +
   '</div>';
   var ask = '<div class="copilot-ask">' +
@@ -3443,6 +3447,8 @@ async function copilotRun(cid, action, question){
   ans.innerHTML = '<span class="hint">正在分析当前候选人…</span>';
   _copilotRenderEvidence([]);
   _copilotRenderActions([]);
+  var _fbu = document.getElementById('copilotFbUp'); if(_fbu) _fbu.classList.remove('on');
+  var _fbd = document.getElementById('copilotFbDown'); if(_fbd) _fbd.classList.remove('on');
   var srcEl = document.getElementById('copilotSource');
   if(srcEl){ srcEl.hidden = true; srcEl.textContent = ''; srcEl.className = 'copilot-source'; }
   var input = document.getElementById('copilotInput');
@@ -3544,6 +3550,10 @@ async function copilotFeedback(ok){
       snippet: COPILOT_STATE.answer.slice(0, 500), note: note})
   });
   if(r && r.__err){ toast(r.__err, 'danger'); return; }
+  var _fbu = document.getElementById('copilotFbUp');
+  var _fbd = document.getElementById('copilotFbDown');
+  if(_fbu) _fbu.classList.toggle('on', ok > 0);
+  if(_fbd) _fbd.classList.toggle('on', ok < 0);
   if(!ok && note){
     var keep = await askConfirm({
       title: '沉淀为 Agent 长期偏好？',
