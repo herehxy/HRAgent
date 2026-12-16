@@ -8132,16 +8132,10 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink);
 }
 
-/* 71. AI 副驾区域加宽 + 内部按钮与回答区自适应布局 */
-@media (min-width:1101px){
-  .cockpit-on{
-    grid-template-columns:minmax(0,1fr) clamp(340px, 30vw, 400px)!important;
-    gap:20px!important;
-  }
-}
+/* 71. AI 副驾区域布局：默认保持较窄，点击副驾/开始对话后再自动加宽 */
 @media (min-width:1400px){
   .cockpit-on{
-    grid-template-columns:minmax(0,1fr) clamp(420px, 32vw, 520px)!important;
+    grid-template-columns:minmax(0,1fr) clamp(370px, 28vw, 440px)!important;
     gap:20px!important;
   }
 }
