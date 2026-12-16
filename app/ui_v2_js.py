@@ -3004,13 +3004,14 @@ function fullDetail(d){
     /* 荣誉 / 论文 / 专利 + **英语四六级**（业务方 2026-10-21：四六级从头部挪到这里 ——
        它是"资质"，和荣誉/论文/专利是同一类东西；放在姓名下面那排身份信息里显得突兀）。
        标题也跟着改成实情，不再只写三项。 */
-    '<div class="sec honosec profile-wide"><h3>荣誉 / 论文 / 专利 / 英语四六级 / 证书</h3>' + honorHtml +
+    '<div class="sec honosec profile-wide"><h3>荣誉 / 论文 / 专利 / 英语四六级 / 证书</h3>' +
       '<div class="ev cetrow' + (d.cet_level ? ' cet-pass' : '') + '"><b>英语四六级</b>：' +
         edSel('edCetLv', [['', '未识别'], ['六级', '六级'], ['四级', '四级'],
                           ['专业八级', '专业八级'], ['专业四级', '专业四级'],
                           ['考研英语', '考研英语']], d.cet_level, 92) +
         '<span class="cet-badge" id="cetPassBadge"' + (d.cet_level ? '' : ' hidden') + '>✓ 已通过</span>' +
       '</div>' +
+      honorHtml +
       certHtml +
     '</div>' +
 
@@ -7129,7 +7130,8 @@ function renderMail(){
       '<div class="mail-ai-bar" id="mailAiBar">' +
         '<div class="mail-ai-bar-top">' +
           '<span class="mail-ai-badge">AI 发信</span>' +
-          '<input id="mAiGoal" type="text" placeholder="可选：输入写信意图（有匹配模板直接套用填参，无模板则由 AI 起草）…" ' +
+          '<input id="mAiGoal" type="text" placeholder="可选：输入写信意图（如“问期望薪资”“发Offer”“润色当前正文”）…" ' +
+            'oninput="window.MAIL_REPLY_MID=\'\'" ' +
             'onkeydown="if(event.key===\'Enter\'&&!event.isComposing){aiDraftMail()}">' +
           '<button type="button" class="btn sm primary" id="btnMailAiTop" onclick="aiDraftMail()">智能填充</button>' +
         '</div>' +
@@ -14696,11 +14698,12 @@ function waitFor(cond, timeout){
     })();
   });
 }
-async function mailReplyFor(cid, goal){
-  await mailFor(cid);
+async function mailReplyFor(cid, goal, replyMid){
+  await mailFor(cid, {skipAutoTpl: true});
+  window.MAIL_REPLY_MID = replyMid ? String(replyMid) : '';
   var g = document.getElementById('mAiGoal');
-  if(g && goal) g.value = String(goal);
-  if(M_CID) aiDraftMail();
+  if(g) g.value = goal ? String(goal) : '';
+  if(M_CID) await aiDraftMail();
 }
 async function refreshAgentPulse(){
   var el = document.getElementById('ovAgentPulse');
@@ -14722,22 +14725,23 @@ async function refreshAgentPulse(){
     el.innerHTML = '';
   }
 }
-async function mailFor(cid){
+async function mailFor(cid, opts){
+  opts = opts || {};
   MAIL_JUMP_CID = cid;
   window.MAIL_TAB = 'send';
   setView('mail');
   setMailTab('send');
-  /* initMail 是异步的，setView 不 await 它 —— 等页面真正画出来再选人 */
   var ready = await waitFor(function(){ return !!document.getElementById('mCandInput'); });
-  if(!ready){ toast('写邮件页没打开，请从左侧「写邮件」重试', 'warn'); return; }
-  if(MAIL_JUMP_CID !== cid) return;        /* 中途又点了别人 → 以后来的为准 */
+  if(!ready){ toast('邮件页没打开，请从左侧「邮件」重试', 'warn'); return; }
+  if(MAIL_JUMP_CID !== cid) return;
   await pickCand(cid);
   var sel = document.getElementById('mTpl');
-  if(sel && !sel.value){
-    var tid = mailTplInterviewId();
+  if(sel && !opts.skipAutoTpl && !sel.value){
+    var stg = (M_CAND && M_CAND.stage) ? String(M_CAND.stage) : '';
+    var autoTpl = _matchBestTemplate('', stg);
+    var tid = autoTpl ? String(autoTpl.id) : mailTplInterviewId();
     if(tid){
       sel.value = tid;
-      /* 手动派发 change：让"换模板 → 重画变量 → 带出面试信息 → 生成草稿"这条链跑起来 */
       sel.dispatchEvent(new Event('change', {bubbles: true}));
     }
   }
@@ -15662,12 +15666,34 @@ function setMailInboxMode(showAll){
   if(b2) b2.classList.toggle('on', MAIL_AGENT_SHOW_ALL);
   loadMailAgentInbox();
 }
+async function viewMailFullBody(mid, cid, replyGoal){
+  if(!mid) return;
+  openProgDlg('查看来信原文', '<div class="hint" style="padding:12px 0">正在读取邮件正文…</div>');
+  var r = await api('/api/mail/agent/message?message_id=' + encodeURIComponent(mid));
+  if(!r || r.__err || !r.ok){
+    openProgDlg('查看来信原文', '<div class="hint">' + esc((r && (r.__err || r.detail)) || '读取失败') + '</div>');
+    return;
+  }
+  openProgDlg(r.subject || '来信原文',
+    '<div class="mag-full-meta">' +
+      '<div><b>发件人：</b>' + esc(r.from_addr || '未知') + '</div>' +
+      '<div><b>时间：</b>' + esc(String(r.received_at || '').slice(0, 19)) + '</div>' +
+    '</div>' +
+    '<pre class="mag-full-body">' + esc(r.body_text || '（邮件正文为空）') + '</pre>' +
+    '<div class="dbar" style="margin-top:12px;justify-content:flex-end">' +
+      (cid ? '<button type="button" class="btn primary" onclick="closeProgDlg();mailReplyFor(' + Number(cid) + ',' + JSON.stringify(replyGoal || '').replace(/"/g, '&quot;') + ',' + JSON.stringify(mid).replace(/"/g, '&quot;') + ')">AI 写回复</button>' : '') +
+      '<button type="button" class="btn" onclick="closeProgDlg()">关闭</button>' +
+    '</div>');
+  var dlg = document.querySelector('#mask .dlg');
+  if(dlg) dlg.classList.add('outline-dlg-modal');
+}
 function _mailAgentItemHtml(x){
   var hasCls = !!x.intent;
   var cls = hasCls ? ('intent-' + esc(x.intent)) : '';
   var todo = x.todo || {};
+  var isHigh = !!x.high_value;
   var parts = [];
-  if(todo.action) parts.push(esc(todo.action));
+  if(isHigh && todo.action) parts.push(esc(todo.action));
   if(todo.due_date) parts.push('截止：' + esc(todo.due_date));
   if(todo.materials && todo.materials.length) parts.push('材料：' + esc(todo.materials.join('、')));
   var todoLine = parts.length ? '<div class="mag-todo">' + parts.join(' · ') + '</div>' : '';
@@ -15675,7 +15701,22 @@ function _mailAgentItemHtml(x){
   var who = x.candidate_name
     ? ('<div class="mag-who">候选人：<b>' + esc(x.candidate_name) + '</b>' + (cid ? '' : '（未在人才库匹配）') + '</div>')
     : '';
-  var replyGoal = '回复来信《' + String(x.subject || '').slice(0, 40) + '》' + (todo.action ? ('：' + todo.action) : '');
+  var cleanGoalMap = {
+    reschedule: '回应候选人面试改期请求',
+    supplement: '确认收到补充材料并说明下一步',
+    offer_accept: '欢迎接受 Offer 并说明签约入职安排',
+    offer_decline: '礼貌回应候选人放弃意向',
+    inquiry: '回复候选人招聘进度咨询'
+  };
+  var replyGoal = cleanGoalMap[x.intent] || '';
+  var midJson = JSON.stringify(String(x.message_id || '')).replace(/"/g, '&quot;');
+  var goalJson = JSON.stringify(replyGoal).replace(/"/g, '&quot;');
+  var primaryAct = '';
+  if(cid && isHigh){
+    primaryAct = '<button type="button" class="btn sm primary" onclick="mailReplyFor(' + cid + ',' + goalJson + ',' + midJson + ')">AI 写回复</button>';
+  }else if(cid && x.intent === 'application'){
+    primaryAct = '<button type="button" class="btn sm primary" onclick="mailFor(' + cid + ')">发面试邀请</button>';
+  }
   return '<div class="mag-item" data-mid="' + esc(x.message_id) + '">' +
     '<div class="mag-head">' +
       '<b class="mag-subj" title="' + esc(x.subject || '') + '">' + esc(x.subject || '(无主题)') + '</b>' +
@@ -15689,11 +15730,11 @@ function _mailAgentItemHtml(x){
             : '<div class="mag-summary hint">' + esc(String(x.snippet || '').slice(0, 140)) + '</div>') +
     todoLine + who +
     '<div class="mag-actions">' +
-      (cid ? '<button type="button" class="btn sm primary" onclick="mailReplyFor(' + cid + ',' + JSON.stringify(replyGoal).replace(/"/g, '&quot;') + ')">AI 写回复</button>' : '') +
-      (cid ? '<button type="button" class="btn sm" onclick="_ovOpenCandidate(' + cid + ')">查看档案</button>' : '') +
-      (x.proposal_id
-        ? '<span class="mag-done">已入待办</span>'
-        : '<button type="button" class="btn sm" data-mag-todo="1">加入待办</button>') +
+      primaryAct +
+      '<button type="button" class="btn sm" onclick="viewMailFullBody(' + midJson + ',' + cid + ',' + goalJson + ')">查看全文</button>' +
+      (cid ? '<button type="button" class="btn sm" onclick="_ovOpenCandidate(' + cid + ')">档案</button>' : '') +
+      (isHigh && !x.proposal_id ? '<button type="button" class="btn sm" data-mag-todo="1">加入待办</button>' : '') +
+      (x.proposal_id ? '<span class="mag-done">已入待办</span>' : '') +
       '<button type="button" class="btn sm ghost" data-mag-cls="1">' + (hasCls ? '重分类' : 'AI 分类') + '</button>' +
     '</div>' +
   '</div>';
@@ -15770,8 +15811,10 @@ async function mailAgentBatch(){
 
 /* ---------- 邮件 Agent：模板优先 + AI 补位自动填充（不占编辑器空间，绝不自动发送） ---------- */
 window.MAIL_AI_SUGGEST = null;
+window.MAIL_REPLY_MID = '';
 function resetMailAiPanel(){
   window.MAIL_AI_SUGGEST = null;
+  window.MAIL_REPLY_MID = '';
   var card = document.getElementById('mailAiCard');
   if(card){ card.hidden = true; card.innerHTML = ''; }
   var goal = document.getElementById('mAiGoal');
@@ -15840,33 +15883,47 @@ async function aiDraftMail(){
   var stage = (M_CAND && M_CAND.stage) ? String(M_CAND.stage) : '';
   if(btnTop){ btnTop.disabled = true; btnTop.textContent = '填充中…'; }
   try{
-    /* 1) 有合适模板且不是特殊回复意图：直接选中模板、自动带入档案信息并渲染进编辑器 */
+    /* 1) 非回复具体来信时：无意图优先套用当前/阶段匹配模板；简短纯模板意图（如“发Offer”“婉拒”）自动切换对应模板并填参 */
+    var isPolish = /润色|优化|改写|精简|委婉|正式|通顺|语气/.test(goal);
+    var isCustomIntent = /改期|改时间|推迟|回复来信|咨询|补材料|补充|薪资|薪酬|待遇|到岗|期望|问题|说明|核对|润色|优化|改写|精简|委婉/.test(goal);
     var matchedTpl = null;
-    if(!(/改期|改时间|推迟|回复来信|咨询|补材料|补充/.test(goal))){
-      if(tplEl && tplEl.value){
-        matchedTpl = (MAIL_TPL || []).filter(function(t){ return String(t.id) === String(tplEl.value); })[0] || null;
-      }else{
-        matchedTpl = _matchBestTemplate(goal, stage);
+    if(!window.MAIL_REPLY_MID && !isCustomIntent){
+      if(!goal){
+        if(tplEl && tplEl.value){
+          matchedTpl = (MAIL_TPL || []).filter(function(t){ return String(t.id) === String(tplEl.value); })[0] || null;
+        }else{
+          matchedTpl = _matchBestTemplate('', stage);
+        }
+      }else if(goal.length <= 12){
+        matchedTpl = _matchBestTemplate(goal, '');
       }
     }
-    if(matchedTpl && tplEl && !goal){
+    if(matchedTpl && tplEl && !window.MAIL_REPLY_MID){
       tplEl.value = String(matchedTpl.id);
       renderMailVars();
       if(M_CAND) autofillInterviewVars(M_CAND);
       await genDraft();
-      _renderMailAiNote('已自动套用模板「' + matchedTpl.name + '」并填充候选人信息（可继续编辑后手动发送）', []);
+      _renderMailAiNote((goal ? ('已按意图套用模板「' + matchedTpl.name + '」') : ('已自动套用模板「' + matchedTpl.name + '」')) + '并填充候选人信息（可继续编辑后手动发送）', []);
       toast('已套用模板「' + matchedTpl.name + '」并自动填参', 'ok');
       return;
     }
-    /* 2) 无匹配模板或有自定义沟通意图：调用全量上下文 AI 起草并直接填入编辑器 */
+    /* 2) 自定义意图、润色正文或回复具体来信：调用全量上下文 AI 起草并直接填入编辑器 */
     var subj = subjEl ? String(subjEl.value || '') : '';
     var body = bodyEl ? String(bodyEl.innerText || '') : '';
     var tid = (tplEl && tplEl.value) ? Number(tplEl.value) : null;
-    var mode = (body.trim() && !goal ? 'polish' : 'draft');
+    var polishMode = isPolish || (!goal && !window.MAIL_REPLY_MID && !!body.trim());
+    var mode = polishMode ? 'polish' : 'draft';
     var r = await api('/api/mail/ai-draft', {method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({candidate_id: Number(M_CID), subject: subj, body: body,
-                            instruction: goal, mode: mode, template_id: tid})});
+      body: JSON.stringify({
+        candidate_id: Number(M_CID),
+        subject: polishMode ? subj : '',
+        body: polishMode ? body : '',
+        instruction: goal,
+        mode: mode,
+        template_id: polishMode ? tid : null,
+        reply_message_id: window.MAIL_REPLY_MID || null
+      })});
     if(r && r.__err){ toast(r.__err, 'danger'); return; }
     if(!r || !r.ok){ toast((r && r.error) || 'AI 起草失败', 'danger'); return; }
     window.MAIL_AI_SUGGEST = r;

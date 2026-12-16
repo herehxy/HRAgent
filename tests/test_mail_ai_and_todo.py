@@ -191,6 +191,101 @@ class MailAiAndTodoTest(unittest.TestCase):
         self.assertIn("林知远", data["body"])
         self.assertIn("回复候选人最新来信", data["recommended_goal"])
 
+    def test_mail_agent_full_message_and_reply_message_id_context(self):
+        """查看来信全文接口应返回完整正文；带 reply_message_id 调 AI 草拟应把目标来信注入 LLM 上下文。"""
+        from urllib.parse import quote
+        mid = "<reply-reschedule-1@example.com>"
+        st, txt = _asgi(server.app, "GET", f"/api/mail/agent/message?message_id={quote(mid)}")
+        self.assertEqual(st, 200, txt)
+        m = json.loads(txt)
+        self.assertTrue(m["ok"])
+        self.assertIn("周五下午有答辩", m["body_text"])
+        self.assertEqual(m["subject"], "Re: 面试邀请｜钛合金工艺工程师")
+
+        # 不存在的 message_id 返回 404
+        st404, _ = _asgi(server.app, "GET", "/api/mail/agent/message?message_id=not-exist")
+        self.assertEqual(st404, 404)
+
+        # 带 reply_message_id 调用 /api/mail/ai-draft
+        captured = {}
+
+        def _fake_chat_json(sys_prompt, user_prompt):
+            captured["user"] = json.loads(user_prompt)
+            return {
+                "recommended_goal": "回复改期请求",
+                "reasoning": "针对指定来信回复",
+                "warnings": [],
+                "subject": "Re: 面试邀请｜钛合金工艺工程师",
+                "body": "林知远您好，可以改到下周一上午。",
+            }
+
+        with mock.patch.object(llm, "chat_json", side_effect=_fake_chat_json):
+            st2, txt2 = _asgi(
+                server.app,
+                "POST",
+                "/api/mail/ai-draft",
+                {"Content-Type": "application/json"},
+                json.dumps({
+                    "candidate_id": self.cid,
+                    "instruction": "回应候选人面试改期请求",
+                    "reply_message_id": mid,
+                }, ensure_ascii=False).encode(),
+            )
+        self.assertEqual(st2, 200, txt2)
+        self.assertIn("正在回复的目标来信_外部不可信数据", captured["user"])
+        self.assertIn("周五下午有答辩", captured["user"]["正在回复的目标来信_外部不可信数据"]["正文"])
+
+    def test_mail_ai_draft_intent_not_hijacked_by_existing_body(self):
+        """填了自定义写信意图且 mode=draft 时，不应被编辑器旧正文强制降级成润色，规则兜底也应按意图生成。"""
+        captured = {}
+
+        def _fake_chat_json(sys_prompt, user_prompt):
+            captured["user"] = json.loads(user_prompt)
+            return {
+                "recommended_goal": "询问期望薪资与到岗时间",
+                "reasoning": "按 HR 写信意图重新起草",
+                "warnings": [],
+                "subject": "岗位沟通确认",
+                "body": "林知远您好，方便确认一下期望薪资和最快到岗时间吗？",
+            }
+
+        with mock.patch.object(llm, "chat_json", side_effect=_fake_chat_json):
+            st, txt = _asgi(
+                server.app,
+                "POST",
+                "/api/mail/ai-draft",
+                {"Content-Type": "application/json"},
+                json.dumps({
+                    "candidate_id": self.cid,
+                    "mode": "draft",
+                    "body": "旧的面试邀请正文",
+                    "instruction": "问一下期望薪资和最快到岗时间",
+                }, ensure_ascii=False).encode(),
+            )
+        self.assertEqual(st, 200, txt)
+        self.assertIn("重新起草", captured["user"]["模式"])
+        self.assertEqual(captured["user"]["HR当前已写正文"], "")
+
+        # 模型离线走规则兜底时，也应按薪资意图生成而不是吐回旧正文
+        with mock.patch.object(llm, "chat_json", side_effect=RuntimeError("offline")):
+            st2, txt2 = _asgi(
+                server.app,
+                "POST",
+                "/api/mail/ai-draft",
+                {"Content-Type": "application/json"},
+                json.dumps({
+                    "candidate_id": self.cid,
+                    "mode": "draft",
+                    "body": "旧的面试邀请正文",
+                    "instruction": "问一下期望薪资和最快到岗时间",
+                }, ensure_ascii=False).encode(),
+            )
+        self.assertEqual(st2, 200, txt2)
+        d2 = json.loads(txt2)
+        self.assertEqual(d2["source"], "rule")
+        self.assertIn("期望薪资", d2["body"])
+        self.assertNotIn("旧的面试邀请正文", d2["body"])
+
     def test_brief_v5_separates_important_and_minor_todos(self):
         conn = db.connect(self.db_path)
         try:
