@@ -8133,9 +8133,15 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 }
 
 /* 71. AI 副驾区域加宽 + 内部按钮与回答区自适应布局 */
+@media (min-width:1101px){
+  .cockpit-on{
+    grid-template-columns:minmax(0,1fr) clamp(340px, 30vw, 400px)!important;
+    gap:20px!important;
+  }
+}
 @media (min-width:1400px){
   .cockpit-on{
-    grid-template-columns:minmax(0,1fr) clamp(370px, 28vw, 440px)!important;
+    grid-template-columns:minmax(0,1fr) clamp(420px, 32vw, 520px)!important;
     gap:20px!important;
   }
 }
@@ -8165,7 +8171,7 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 .copilot-result-actions .fb-up{margin-left:auto}
 @media (min-width:1101px){
   body.copilot-expand .cockpit-on{
-    grid-template-columns:minmax(0,1fr) clamp(480px, 44vw, 660px)!important;
+    grid-template-columns:minmax(0,1fr) clamp(560px, 50vw, 780px)!important;
     gap:22px!important;
   }
   body.copilot-expand .copilot-acts{
@@ -8334,6 +8340,31 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 @media (max-width:1100px){
   .mail-send-pane{grid-template-columns:1fr;overflow-y:auto}
   .mail-inbox-grid{grid-template-columns:1fr}
+}
+
+
+
+/* 73. AI 副驾面板贴合视口高度：结果区内部滚动，追问框始终可见，不把底部顶出页面 */
+.cockpit-on > .cockpit-side{overflow:hidden!important}
+.cockpit-side-in{height:100%;min-height:0;display:flex!important;flex-direction:column;gap:12px}
+.copilot-head,.copilot-acts,.copilot-ask{flex:0 0 auto}
+.copilot-result{
+  flex:1 1 0!important;min-height:0!important;
+  display:flex;flex-direction:column;overflow:hidden;
+}
+.copilot-result[hidden]{display:none!important}
+.copilot-result-head,.copilot-result-actions{flex:0 0 auto}
+.copilot-answer{
+  flex:1 1 auto!important;min-height:0!important;
+  max-height:none!important;overflow-y:auto!important;
+}
+.copilot-evidence{flex:0 0 auto;max-height:120px;overflow-y:auto}
+.cockpit-similar{flex:0 1 auto;min-height:0;max-height:34%;overflow-y:auto}
+@media (max-width:1100px){
+  .cockpit-side-in{height:auto}
+  .copilot-result{flex:0 0 auto!important}
+  .copilot-answer{max-height:45vh!important}
+  .cockpit-similar{max-height:none;overflow-y:visible}
 }
 
 """

@@ -3333,7 +3333,7 @@ function _cockpitSideHtml(d){
     '<button type="button" class="copilot-act act-next" onclick="copilotRun(' + id + ',\'next_step\')">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
         '<path d="M5 12h14M13 6l6 6-6 6"/></svg><span>下一步建议</span></button>' +
-    '<button type="button" class="copilot-act act-outline" onclick="getOutline(' + id + ')">' +
+    '<button type="button" class="copilot-act act-outline" onclick="copilotRun(' + id + ',\'outline\')">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
         '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>' +
         '<path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>面试提纲</span></button>' +
@@ -15113,8 +15113,18 @@ async function saveIvReview(){
   }
 }
 async function getOutline(cid){
-  /* 面试提纲改在居中弹窗展示：原实现只写进详情页最底部的 #mOutline，
-     右侧检查器点击后看不见任何反馈，像“没反应”。 */
+  cid = Number(cid || 0);
+  if(cid && MODE !== 'compare'){
+    if(Number(CUR) !== cid){
+      setView('pool');
+      try{ await pick(cid); }catch(e){}
+    }
+    if(Number(CUR) === cid && document.getElementById('copilotResult')){
+      await copilotRun(cid, 'outline');
+      return;
+    }
+  }
+  /* 兜底：当前不在候选人副驾上下文（如对比页）时仍用弹窗展示。 */
   window.OUTLINE_CTX = null;
   openProgDlg('面试提纲',
     '<div class="outline-dlg" id="outlineDlg">' +
