@@ -2978,11 +2978,11 @@ function fullDetail(d){
        四六级已挪到「荣誉 / 论文 / 专利」那一块：它是**资质**，不属于身份信息。 */
     '<div class="dmeta">' +
       '<span class="dfacts">' +
-        (d.age
-          ? '<span class="chipl agechip" title="年龄来自简历">' + esc(String(d.age)) +
-            '岁</span><i class="fdsep"></i>' : '') +
         edSel('edGender', [['', '性别'], ['男', '男'], ['女', '女']],
               (d.gender || '').trim(), 54) +
+        (d.age
+          ? '<i class="fdsep"></i><span class="chipl agechip" title="年龄来自简历">' +
+            esc(String(d.age)) + '岁</span>' : '') +
         '<i class="fdsep"></i>' +
         (app0.job_title
           ? '<button class="chipl jchip" title="点击修改岗位" ' +
