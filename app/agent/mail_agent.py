@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import datetime
+from email.utils import parseaddr
 
-from .. import db
+from .. import crypto, db
+
+_AUTO_CLASSIFY_LOCK = threading.Lock()
 
 MAIL_INTENT_LABELS = {
     "application": "投递简历",
@@ -53,7 +57,7 @@ def _rule_classify(subject: str, body: str, from_addr: str = "") -> dict:
         ("supplement", ("补充材料", "补交", "补寄", "补充一下", "缺少", "补材料",
                         "成绩单", "推荐表", "三方协议", "体检报告", "学历证明", "获奖证书")),
         ("application", ("简历", "应聘", "投递", "求职", "个人简历")),
-        ("inquiry", ("请问", "咨询", "流程", "待遇", "薪资", "多久", "什么时候", "怎么")),
+        ("inquiry", ("请问", "咨询", "招聘进度", "面试进度", "薪资待遇", "录用结果", "有没有收到")),
     ]
     if resume_subject:
         intent = "application"
@@ -134,18 +138,67 @@ def classify_fields(subject: str, body: str, from_addr: str = "") -> dict:
     return rule
 
 
-def _match_candidate(conn, name: str) -> int:
+def _extract_email_addr(from_addr: str) -> str:
+    _, addr = parseaddr(str(from_addr or ""))
+    addr = (addr or "").strip().lower()
+    if "@" in addr:
+        return addr
+    m = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", str(from_addr or ""))
+    return m.group(0).lower() if m else ""
+
+
+def _match_candidate(conn, name: str, from_addr: str = "") -> tuple[int, str]:
+    """优先按发件人邮箱盲索引/历史来源邮件匹配候选人，再回退姓名精确匹配。"""
+    em = _extract_email_addr(from_addr)
+    if em:
+        try:
+            bidx = crypto.blind_index(em)
+            if bidx:
+                hit = conn.execute(
+                    "SELECT id, name FROM candidates WHERE email_bidx = ? AND COALESCE(archived_at,'')='' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (bidx,),
+                ).fetchone()
+                if hit:
+                    return int(hit["id"]), str(hit["name"] or name or "")
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            hit2 = conn.execute(
+                """SELECT c.id, c.name
+                   FROM documents d
+                   JOIN email_messages em ON em.message_id = d.source_message_id
+                   JOIN candidates c ON c.id = d.candidate_id
+                   WHERE LOWER(COALESCE(em.from_addr, '')) LIKE ?
+                     AND COALESCE(c.archived_at, '') = ''
+                   ORDER BY d.id DESC LIMIT 1""",
+                (f"%{em}%",),
+            ).fetchone()
+            if hit2:
+                return int(hit2["id"]), str(hit2["name"] or name or "")
+        except Exception:                                    # noqa: BLE001
+            pass
     name = str(name or "").strip()
     if not name:
-        return 0
+        return 0, ""
     hit = conn.execute(
-        "SELECT id FROM candidates WHERE name = ? AND COALESCE(archived_at,'')='' LIMIT 1",
+        "SELECT id, name FROM candidates WHERE name = ? AND COALESCE(archived_at,'')='' LIMIT 1",
         (name,)).fetchone()
-    return int(hit["id"]) if hit else 0
+    return (int(hit["id"]), str(hit["name"] or name)) if hit else (0, name)
 
 
 def _propose_todo(conn, mid: str, cls: dict, cand_id: int, cand_name: str,
                   operator: str = "system", role: str = "system") -> int:
+    dkey = f"mail_todo:{mid}"
+    # 防重：同邮件已存在未决或近期去重窗口内的提案时，不再重复创建
+    existing = conn.execute(
+        "SELECT id FROM proposals WHERE dedup_key = ? AND status = '待确认' ORDER BY id DESC LIMIT 1",
+        (dkey,),
+    ).fetchone()
+    if existing:
+        return int(existing["id"])
+    if db.recent_proposal_exists(conn, dkey, 14):
+        return 0
     app = conn.execute(
         "SELECT id FROM applications WHERE candidate_id = ? ORDER BY id DESC LIMIT 1",
         (cand_id,)).fetchone()
@@ -158,7 +211,7 @@ def _propose_todo(conn, mid: str, cls: dict, cand_id: int, cand_name: str,
         conn, "mail-agent-auto", "add_note",
         {"application_id": int(app["id"]), "candidate_id": str(cand_id), "note": note[:1500]},
         f"邮件待办：{cand_name or cls.get('summary') or ''} · {cls['intent_label']}",
-        "低", source="agent_auto", dedup_key=f"mail_todo:{mid}")
+        "低", source="agent_auto", dedup_key=dkey)
     return int(pid or 0)
 
 
@@ -208,10 +261,13 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
         }
         if create_todo and not out["proposal_id"]:
             _mid = int(out["candidate_id"] or 0)
-            if not _mid and out.get("candidate_name"):
-                _mid = _match_candidate(conn, out["candidate_name"])
+            if not _mid:
+                _mid, _mname = _match_candidate(conn, out.get("candidate_name") or "", out.get("from_addr") or "")
                 if _mid:
-                    out["candidate_id"] = _mid; out["matched"] = True
+                    out["candidate_id"] = _mid
+                    if _mname:
+                        out["candidate_name"] = _mname
+                    out["matched"] = True
             should = (_mid and out.get("intent") in HIGH_VALUE_INTENTS) if auto else bool(_mid)
             if should:
                 cls = {"intent_label": out["intent_label"], "action": out["todo"].get("action") or "",
@@ -229,8 +285,8 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
     from_addr = str(row["from_addr"] or "")
     subject = str(row["subject"] or "")
     cls = classify_fields(subject, body, from_addr)
-    cand_name = cls.get("candidate_name") or ""
-    cand_id = _match_candidate(conn, cand_name)
+    cand_id, matched_name = _match_candidate(conn, cls.get("candidate_name") or "", from_addr)
+    cand_name = matched_name or cls.get("candidate_name") or ""
     todo = {"action": cls["action"], "due_date": cls["due_date"], "materials": cls["materials"]}
     stamp = db.now()
     conn.execute(
@@ -279,27 +335,28 @@ def auto_classify_pending(db_path: str, message_ids: list[str], limit: int = 30)
     mids = mids[:max(1, int(limit or 30))]
     if not mids:
         return {"ok": True, "classified": 0, "proposed": 0}
-    conn = db.connect(db_path)
-    classified = proposed = 0
-    try:
-        for mid in mids:
-            try:
-                r = classify_one(conn, mid, create_todo=True, auto=True,
-                                 operator="system", role="system")
-                if r.get("ok"):
-                    classified += 1
-                    if r.get("proposal_id"):
-                        proposed += 1
-            except Exception as exc:  # noqa: BLE001
-                print(f"[mail_agent] 自动分类 {mid} 失败：{type(exc).__name__}: {exc}")
-        if proposed:
-            db.add_audit(conn, "agent", "mail", "auto_classify", "",
-                         f"邮件同步后自动分类 {classified} 封，生成 {proposed} 条待办提案",
-                         "system", "system")
-            conn.commit()
-    finally:
-        conn.close()
-    return {"ok": True, "classified": classified, "proposed": proposed}
+    with _AUTO_CLASSIFY_LOCK:
+        conn = db.connect(db_path)
+        classified = proposed = 0
+        try:
+            for mid in mids:
+                try:
+                    r = classify_one(conn, mid, create_todo=True, auto=True,
+                                     operator="system", role="system")
+                    if r.get("ok"):
+                        classified += 1
+                        if r.get("proposal_id"):
+                            proposed += 1
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[mail_agent] 自动分类 {mid} 失败：{type(exc).__name__}: {exc}")
+            if proposed:
+                db.add_audit(conn, "agent", "mail", "auto_classify", "",
+                             f"邮件同步后自动分类 {classified} 封，生成 {proposed} 条待办提案",
+                             "system", "system")
+                conn.commit()
+        finally:
+            conn.close()
+        return {"ok": True, "classified": classified, "proposed": proposed}
 
 def refresh_rule_rows(conn) -> None:
     """把旧规则缓存重新校验一遍（只重算规则判定，不触发模型调用/建提案）。"""

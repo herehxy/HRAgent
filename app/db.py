@@ -5090,6 +5090,100 @@ def candidate_email_state(conn: sqlite3.Connection, cid: int) -> dict:
             "items": items[:20]}
 
 
+def candidate_mail_history(conn: sqlite3.Connection, cid: int,
+                           email_plain: str = "", limit: int = 8) -> dict:
+    """汇总候选人的全部历史来信（inbound）与发信（outbound），供发信 AI 建议参考。"""
+    inbound: list[dict] = []
+    seen_mids: set[str] = set()
+    try:
+        # 1) 关联简历附件的来源邮件
+        doc_rows = conn.execute(
+            """SELECT DISTINCT em.message_id, em.subject, em.from_addr,
+                      em.received_at, em.body_text
+               FROM documents d
+               JOIN email_messages em ON em.message_id = d.source_message_id
+               WHERE d.candidate_id = ? AND COALESCE(d.source_message_id, '') != ''
+               ORDER BY COALESCE(em.received_at, '') DESC LIMIT ?""",
+            (int(cid), int(limit)),
+        ).fetchall()
+        for r in doc_rows:
+            mid = str(r["message_id"] or "")
+            if mid and mid in seen_mids:
+                continue
+            if mid:
+                seen_mids.add(mid)
+            inbound.append({
+                "message_id": mid,
+                "received_at": str(r["received_at"] or ""),
+                "from": str(r["from_addr"] or ""),
+                "subject": str(r["subject"] or ""),
+                "body": str(r["body_text"] or "")[:1000],
+            })
+        # 2) 按候选人邮箱补充同发件人的所有历史来信（如改期、补材料、进度咨询）
+        em_addr = str(email_plain or "").strip().lower()
+        if em_addr and "@" in em_addr:
+            addr_rows = conn.execute(
+                """SELECT message_id, subject, from_addr, received_at, body_text
+                   FROM email_messages
+                   WHERE LOWER(COALESCE(from_addr, '')) LIKE ?
+                   ORDER BY COALESCE(received_at, '') DESC LIMIT ?""",
+                (f"%{em_addr}%", int(limit)),
+            ).fetchall()
+            for r in addr_rows:
+                mid = str(r["message_id"] or "")
+                if mid and mid in seen_mids:
+                    continue
+                if mid:
+                    seen_mids.add(mid)
+                inbound.append({
+                    "message_id": mid,
+                    "received_at": str(r["received_at"] or ""),
+                    "from": str(r["from_addr"] or ""),
+                    "subject": str(r["subject"] or ""),
+                    "body": str(r["body_text"] or "")[:1000],
+                })
+        inbound.sort(key=lambda x: x.get("received_at") or "", reverse=True)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+    outbound: list[dict] = []
+    try:
+        out_rows = conn.execute(
+            """SELECT id, subject, body_text, ok, created_at, attachments_json
+               FROM mail_sends WHERE candidate_id = ?
+               ORDER BY id DESC LIMIT ?""",
+            (int(cid), int(limit)),
+        ).fetchall()
+        for r in out_rows:
+            try:
+                atts = json.loads(r["attachments_json"] or "[]")
+            except (TypeError, ValueError):
+                atts = []
+            outbound.append({
+                "send_id": r["id"],
+                "sent_at": str(r["created_at"] or ""),
+                "ok": bool(r["ok"]),
+                "subject": str(r["subject"] or ""),
+                "body": str(r["body_text"] or "")[:1000],
+                "attachments": [a.get("filename") for a in atts if isinstance(a, dict) and a.get("filename")],
+            })
+        if not outbound:
+            st = candidate_email_state(conn, int(cid))
+            for it in (st.get("items") or [])[:int(limit)]:
+                outbound.append({
+                    "send_id": it.get("send_id"),
+                    "sent_at": str(it.get("at") or ""),
+                    "ok": bool(it.get("ok")),
+                    "subject": str(it.get("subject") or ""),
+                    "body": "",
+                    "attachments": list(it.get("attachments") or []),
+                })
+    except Exception:                                        # noqa: BLE001
+        pass
+
+    return {"inbound": inbound[:int(limit)], "outbound": outbound[:int(limit)]}
+
+
 # ============================================================
 # 提案（写入类工具的前置确认）
 # ============================================================
@@ -5669,39 +5763,54 @@ def pending_workload(conn: sqlite3.Connection, stuck_days: int = 7,
            WHERE COALESCE(c.archived_at, '') = ''
              AND a.job_id IS NULL AND a.suggested_job_id IS NOT NULL
            ORDER BY a.score DESC LIMIT ?""", (int(limit),)).fetchall()
-    # 3) 停滞投递（非终点阶段、超期未动）
+    # 3) 重要节点停滞（只含已进入流程的关键环节，排除「新投递」「待入职」「已结束」
+    #    及已明确否定结论「不录用/拒签/毁约」的投递）
+    _active_flow = ("初筛通过", "待面试", "已面试", "已发放offer")
+    _neg_outcomes = ("不录用", "拒签", "毁约")
     stuck = conn.execute(
-        f"""SELECT a.id, a.candidate_id, c.name, a.score, a.tier_final, a.stage,
-                   a.job_id, j.title AS job_title,
+        f"""SELECT a.id, a.candidate_id, c.name, a.score, a.tier_suggested,
+                   a.tier_final, a.stage, a.outcome, a.job_id, j.title AS job_title,
                    COALESCE(a.stage_changed_at, a.applied_at, a.created_at) AS since
-            {base} AND a.stage NOT IN ({','.join('?' * len(_FINISHED_STAGES))})
+            {base} AND a.stage IN ({','.join('?' * len(_active_flow))})
+                  AND COALESCE(a.outcome, '') NOT IN ({','.join('?' * len(_neg_outcomes))})
                   AND COALESCE(a.stage_changed_at, a.applied_at, a.created_at) <= ?
             ORDER BY since ASC LIMIT ?""",
-        (*_FINISHED_STAGES, threshold, int(limit))).fetchall()
-    # 4) 待人工判读（解析失败，原件还在，等人看一眼）
+        (*_active_flow, *_neg_outcomes, threshold, int(limit))).fetchall()
+    # 3b) 新投递积压（超期未初筛的非 A 档新投递：归为次要待整理，不混入流程停滞）
+    new_backlog = conn.execute(
+        f"""SELECT a.id, a.candidate_id, c.name, a.tier_suggested, a.stage,
+                   a.job_id, j.title AS job_title,
+                   COALESCE(a.applied_at, a.created_at) AS since
+            {base} AND a.stage = '新投递'
+                  AND COALESCE(a.tier_suggested, '') != 'A'
+                  AND COALESCE(a.tier_final, '') != 'A'
+                  AND COALESCE(a.applied_at, a.created_at) <= ?
+            ORDER BY since DESC LIMIT ?""",
+        (threshold, int(limit))).fetchall()
+    # 4) 待人工判读（信息缺失，等人看一眼）
     review = conn.execute(
         f"""SELECT a.id, a.candidate_id, c.name, a.stage, a.needs_review,
                    COALESCE(a.applied_at, a.created_at) AS since
             {base} AND a.needs_review = 1
-            ORDER BY since ASC LIMIT ?""", (int(limit),)).fetchall()
-    # 5) 高分未确认（最该先看的那批）
-    #    v1.13：v1.12 删掉加权打分后 `score` 恒为 NULL，原来按「分数 ≥ 0.85」永远选不出人，
-    #    这条待办实际上死掉了（HR 再也看不到"很合适但没背书"的提醒）。
-    #    新口径 = **建议档 A 且未确认**；同时保留 `score ≥ 0.85` 分支兼容**老库**里
-    #    还带着分数的历史投递（不因为口径升级就把老数据漏掉）。
+            ORDER BY since DESC LIMIT ?""", (int(limit),)).fetchall()
+    # 5) 高分未确认（最该先看的那批：A 档优先，排除已否定结论）
     high = conn.execute(
-        f"""SELECT a.id, a.candidate_id, c.name, a.score, a.tier_suggested, a.stage
+        f"""SELECT a.id, a.candidate_id, c.name, a.score, a.tier_suggested, a.stage,
+                   a.job_id, j.title AS job_title,
+                   COALESCE(a.applied_at, a.created_at) AS since
             {base} AND a.tier_final IS NULL
                   AND (a.tier_suggested = 'A' OR a.score >= 0.85)
-            ORDER BY COALESCE(a.applied_at, a.created_at) ASC LIMIT ?""",
-        (int(limit),)).fetchall()
+                  AND COALESCE(a.outcome, '') NOT IN ({','.join('?' * len(_neg_outcomes))})
+                  AND a.stage NOT IN ({','.join('?' * len(_FINISHED_STAGES))})
+            ORDER BY COALESCE(a.applied_at, a.created_at) DESC LIMIT ?""",
+        (*_neg_outcomes, *_FINISHED_STAGES, int(limit))).fetchall()
 
     def rows(rs) -> list[dict]:
         return [dict(r) for r in rs]
 
     items = {"pending_confirm": rows(confirm), "pending_job": rows(pending_job),
-             "stuck": rows(stuck), "needs_review": rows(review),
-             "high_score": rows(high)}
+             "stuck": rows(stuck), "new_backlog": rows(new_backlog),
+             "needs_review": rows(review), "high_score": rows(high)}
     counts = {k: len(v) for k, v in items.items()}
     return {"stuck_days": int(stuck_days), "threshold": threshold,
             "counts": counts, "items": items}
@@ -6095,6 +6204,36 @@ def set_user_memory(conn: sqlite3.Connection, operator: str, items: list[str]) -
     clean = [str(x).strip() for x in (items or []) if str(x).strip()][-20:]
     set_setting(conn, f"user_memory:{str(operator or 'HR')[:64]}",
                 json.dumps(clean, ensure_ascii=False))
+
+
+def get_effective_preferences(conn: sqlite3.Connection, operator: str = "HR",
+                              job_title: str = "", limit: int = 6) -> list[str]:
+    """取出对当前场景生效的偏好记忆：岗位级匹配项优先，其次全局偏好。"""
+    raw = get_user_memory(conn, operator or "HR")
+    if not raw and (operator or "HR") != "HR":
+        raw = get_user_memory(conn, "HR")
+    jt = str(job_title or "").strip().lower()
+    scoped: list[str] = []
+    global_prefs: list[str] = []
+    for item in raw:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        m = re.match(r"^[\[【]岗位[:：]\s*([^\]】]+)[\]】]\s*(.*)$", s)
+        if m:
+            target_job = m.group(1).strip().lower()
+            content = m.group(2).strip() or s
+            if jt and target_job and (target_job in jt or jt in target_job):
+                scoped.append(f"[{m.group(1).strip()}] {content}")
+        else:
+            global_prefs.append(s)
+    merged: list[str] = []
+    for x in scoped + global_prefs:
+        if x not in merged:
+            merged.append(x)
+            if len(merged) >= max(1, int(limit)):
+                break
+    return merged
 
 
 def log_agent_run(conn: sqlite3.Connection, rec: dict) -> int:

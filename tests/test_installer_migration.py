@@ -8,8 +8,11 @@ import unittest
 
 from tests.test_profile_migrate import ProfileMigrationTest
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "repo_src" / "app"))
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "app") not in sys.path:
+    sys.path.insert(0, str(ROOT / "app"))
 spec = importlib.util.spec_from_file_location("setup_wizard", ROOT / "installer" / "setup_wizard.py")
 setup_wizard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(setup_wizard)

@@ -2178,20 +2178,19 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                 # 按 uid 一起清，否则它每一批都会被当死信重新抓。
                 db.clear_dead_by_uid(conn, mail.get("mailbox"), mail.get("uid"))
         # 入库完成 → 后台异步做分析（不阻断本次返回，失败也不影响上面这些计数）。
-        # spawn=False 时（逐封调用的批次）由调用方在整批结束后挂一次分析（v1.29.4）。
+        # spawn=False 时（逐封调用的批次或单测）不启动后台线程，由整批结束时统一触发。
         if spawn:
             spawn_auto_analysis(db_path, report)
-        # 邮件同步完成后：后台自动分类新邮件；高价值意图自动生成待确认待办提案。
-        if _mail_ids:
-            try:
-                from .agent import mail_agent as _mail_agent
-                threading.Thread(
-                    target=_mail_agent.auto_classify_pending,
-                    args=(db_path, _mail_ids, 30),
-                    name="mail-agent-auto", daemon=True).start()
-            except Exception as _exc:                       # noqa: BLE001
-                print(f"[mail_agent] 自动分类线程启动失败：{type(_exc).__name__}: {_exc}",
-                      file=sys.stderr)
+            if _mail_ids:
+                try:
+                    from .agent import mail_agent as _mail_agent
+                    threading.Thread(
+                        target=_mail_agent.auto_classify_pending,
+                        args=(db_path, _mail_ids, 30),
+                        name="mail-agent-auto", daemon=True).start()
+                except Exception as _exc:                       # noqa: BLE001
+                    print(f"[mail_agent] 自动分类线程启动失败：{type(_exc).__name__}: {_exc}",
+                          file=sys.stderr)
         return report
     finally:
         conn.close()

@@ -15,9 +15,19 @@ from datetime import datetime
 
 from .. import db
 
-#: 摘要结构版本。凡是"字段含义/措辞"变动（例如标题里要带姓名）都要 +1，
+#: 摘要结构版本。凡是"字段含义/措辞"变动（例如分类标签与重要度分级）都要 +1，
 #: 服务端据此判断"库里那份是不是旧结构"，旧的就重算，避免页面一直显示旧措辞。
-BRIEF_VERSION = 4
+BRIEF_VERSION = 5
+
+#: 待办分类元信息：分类键 → (显示标签, 默认优先级, 默认动作类型)
+CATEGORY_META = {
+    "interview_flow": ("流程跟进", "high", "pipeline"),
+    "tier_a": ("A 档优先", "high", "tier_a"),
+    "pending_job": ("待归岗", "normal", "assign_job"),
+    "info_missing": ("信息补全", "normal", "review"),
+    "new_backlog": ("新投递积压", "normal", "screen_new"),
+    "pending_confirm": ("待定档", "normal", "confirm_tier"),
+}
 
 _BRIEF_SYSTEM = (
     "你是企业人才库智能体的 HR 助手。下面是今天的待办统计与明细，"
@@ -55,67 +65,193 @@ def _who(items: list[dict], limit: int = 3) -> str:
     return "、".join(names[:limit]) + f" 等 {len(names)} 位"
 
 
-def _rule_priorities(workload: dict) -> list[dict]:
-    """规则降级：按「影响面 × 紧急度」排，不假装是判断。
+def _cids(items: list[dict], limit: int = 8) -> list[int]:
+    seen: set[int] = set()
+    out: list[int] = []
+    for it in (items or []):
+        cid = it.get("candidate_id")
+        if cid is None:
+            continue
+        try:
+            n = int(cid)
+        except (TypeError, ValueError):
+            continue
+        if n not in seen:
+            seen.add(n)
+            out.append(n)
+            if len(out) >= limit:
+                break
+    return out
 
-    每条**带上当事人姓名**：只说"确认 1 位高分候选人的档位"，HR 还得自己去列表里翻；
-    直接写"确认「张一鸣」的档位（0.92 · B）"，点一下就能办。
-    """
+
+def _rule_priorities(workload: dict) -> list[dict]:
+    """规则降级：按「重要节点优先，次要待整理不漏掉」输出带分类标签的待办。"""
     c = workload["counts"]
     items = workload.get("items") or {}
     out: list[dict] = []
+
+    if c.get("stuck"):
+        _st = items.get("stuck") or []
+        by_stage: dict[str, list[dict]] = {}
+        for it in _st:
+            sg = str(it.get("stage") or "流程中")
+            by_stage.setdefault(sg, []).append(it)
+        stage_order = [
+            ("已发放offer", "跟进「{who}」的 Offer 签约", "Offer 已发放超期未签约，及时沟通避免拒签/流失", "打开档案发邮件或电话跟进签约"),
+            ("已面试", "敲定「{who}」的面试结论", "面试已完成超期未定结论，拖久易流失意向候选人", "打开档案填写录用结论或发放 Offer"),
+            ("待面试", "跟进「{who}」的面试安排", "进入待面试已超期，请确认是否已约面或记录反馈", "在投递管道核对面试进度"),
+            ("初筛通过", "为「{who}」安排面试", "初筛通过已超期未约面，趁热推进避免流失", "打开投递管道安排面试或发邀请"),
+        ]
+        for sg, tpl, why, act in stage_order:
+            grp = by_stage.get(sg)
+            if not grp:
+                continue
+            who = _who(grp)
+            out.append({
+                "category": "interview_flow",
+                "category_label": f"流程跟进 · {sg}",
+                "priority": "high",
+                "action_type": "pipeline",
+                "stage": sg,
+                "title": tpl.format(who=who) if who else f"跟进 {len(grp)} 位「{sg}」候选人",
+                "why": f"{why}（超 {workload['stuck_days']} 天）",
+                "action": act,
+                "names": [i.get("name") for i in grp if i.get("name")][:8],
+                "candidate_ids": _cids(grp),
+                "count": len(grp),
+            })
+
     if c.get("high_score"):
         _hs = items.get("high_score") or []
         who = _who(_hs)
-        detail = ""
-        if len(_hs) == 1:
-            _i = _hs[0]
-            detail = ""      # v1.13.6：打分已删，不再往待办标题里塞分数
-        out.append({"title": (f"确认「{who}」的档位{detail}" if who
-                              else f"确认 {c['high_score']} 位高分候选人的档位"),
-                    "why": "匹配度已达标但未确认，拖久了人才容易流失",
-                    "action": "打开人才库按匹配度排序，逐条确认档位",
-                    "names": [i.get("name") for i in _hs if i.get("name")],
-                    "count": c["high_score"]})
-    if c.get("stuck"):
-        _st = items.get("stuck") or []
-        who = _who(_st)
-        out.append({"title": (f"推进「{who}」的停滞投递" if who
-                              else f"处理 {c['stuck']} 条停滞投递"),
-                    "why": f"已在同一阶段停留超过 {workload['stuck_days']} 天",
-                    "action": "看「投递管道」视图，逐条决定推进或结束",
-                    "names": [i.get("name") for i in _st if i.get("name")],
-                    "count": c["stuck"]})
-    if c.get("needs_review"):
-        _nr = items.get("needs_review") or []
-        who = _who(_nr)
-        # 口径对齐 v1.24.9：needs_review = 信息缺失（简历读出来了但字段没抽到），
-        # 不是"解析失败"。补齐字段即可，不用去看原件。
-        out.append({"title": (f"补齐「{who}」的缺失字段" if who
-                              else f"{c['needs_review']} 份简历有字段没抽到"),
-                    "why": "姓名/年限/技能有缺失，系统不敢据此判档；补上就能正常分析",
-                    "action": "打开档案手动更正缺失字段",
-                    "names": [i.get("name") for i in _nr if i.get("name")],
-                    "count": c["needs_review"]})
+        out.append({
+            "category": "tier_a",
+            "category_label": "A 档优先",
+            "priority": "high",
+            "action_type": "tier_a",
+            "title": (f"优先推进「{who}」（A 档匹配）" if who
+                      else f"优先推进 {c['high_score']} 位 A 档候选人"),
+            "why": "系统判定高匹配但尚未确认/推进，拖久了人才容易流失",
+            "action": "筛选 A 档候选人，快速查看并推进初筛",
+            "names": [i.get("name") for i in _hs if i.get("name")][:8],
+            "candidate_ids": _cids(_hs),
+            "count": c["high_score"],
+        })
+
     if c.get("pending_job"):
         _pj = items.get("pending_job") or []
         who = _who(_pj)
-        out.append({"title": (f"给「{who}」指定岗位" if who
-                              else f"为 {c['pending_job']} 条投递指定岗位"),
-                    "why": "未归岗的投递不会进入任何岗位的选拔流程",
-                    "action": "在人才库卡片上采纳系统建议岗位或自行指定",
-                    "names": [i.get("name") for i in _pj if i.get("name")],
-                    "count": c["pending_job"]})
+        out.append({
+            "category": "pending_job",
+            "category_label": "待归岗",
+            "priority": "normal",
+            "action_type": "assign_job",
+            "title": (f"给「{who}」指定岗位" if who
+                      else f"为 {c['pending_job']} 条投递指定岗位"),
+            "why": "未归岗的投递不会进入对应岗位的选拔流程",
+            "action": "打开人才库采纳建议岗位或手动指定",
+            "names": [i.get("name") for i in _pj if i.get("name")][:8],
+            "candidate_ids": _cids(_pj),
+            "count": c["pending_job"],
+        })
+
+    if c.get("needs_review"):
+        _nr = items.get("needs_review") or []
+        who = _who(_nr)
+        out.append({
+            "category": "info_missing",
+            "category_label": "信息补全",
+            "priority": "normal",
+            "action_type": "review",
+            "title": (f"补齐「{who}」的缺失字段" if who
+                      else f"{c['needs_review']} 份简历有关键字段缺失"),
+            "why": "姓名/年限/技能存在缺失，补齐后才能准确归岗与分析",
+            "action": "进入待复核列表补充字段",
+            "names": [i.get("name") for i in _nr if i.get("name")][:8],
+            "candidate_ids": _cids(_nr),
+            "count": c["needs_review"],
+        })
+
+    if c.get("new_backlog"):
+        _nb = items.get("new_backlog") or []
+        who = _who(_nb)
+        out.append({
+            "category": "new_backlog",
+            "category_label": "新投递积压",
+            "priority": "normal",
+            "action_type": "screen_new",
+            "title": (f"集中初筛「{who}」等积压新投递" if who
+                      else f"有 {c['new_backlog']} 份新投递超 {workload['stuck_days']} 天未处理"),
+            "why": f"停留「新投递」已超过 {workload['stuck_days']} 天，可批量初筛或归档清理",
+            "action": "在人才库筛选「新投递」集中处理",
+            "names": [i.get("name") for i in _nb if i.get("name")][:8],
+            "candidate_ids": _cids(_nb),
+            "count": c["new_backlog"],
+        })
+
     if c.get("pending_confirm") and not c.get("high_score"):
         _pc = items.get("pending_confirm") or []
         who = _who(_pc)
-        out.append({"title": (f"确认「{who}」的档位" if who
-                              else f"确认 {c['pending_confirm']} 条待确认档位"),
-                    "why": "系统已给出建议档位，等 HR 背书",
-                    "action": "打开人才库逐条确认档位",
-                    "names": [i.get("name") for i in _pc if i.get("name")],
-                    "count": c["pending_confirm"]})
-    return out[:6]
+        out.append({
+            "category": "pending_confirm",
+            "category_label": "待定档",
+            "priority": "normal",
+            "action_type": "confirm_tier",
+            "title": (f"确认「{who}」的档位" if who
+                      else f"确认 {c['pending_confirm']} 条待确认档位"),
+            "why": "系统已给出建议档位，等待 HR 背书",
+            "action": "打开人才库逐条确认档位",
+            "names": [i.get("name") for i in _pc if i.get("name")][:8],
+            "candidate_ids": _cids(_pc),
+            "count": c["pending_confirm"],
+        })
+
+    return out[:10]
+
+
+def _enrich_llm_priorities(raw_list: list[dict], workload: dict) -> list[dict]:
+    """为模型生成的待办自动补全分类标签、重要度、操作类型和候选人 ID。"""
+    items = workload.get("items") or {}
+    name_to_cid: dict[str, int] = {}
+    for bucket in items.values():
+        for it in (bucket or []):
+            nm = str(it.get("name") or "").strip()
+            if nm and it.get("candidate_id"):
+                name_to_cid.setdefault(nm, int(it["candidate_id"]))
+
+    out: list[dict] = []
+    for p in (raw_list or [])[:8]:
+        if not isinstance(p, dict) or not p.get("title"):
+            continue
+        text = " ".join(str(p.get(k) or "") for k in ("title", "why", "action"))
+        cat = str(p.get("category") or "").strip()
+        if cat not in CATEGORY_META:
+            if any(k in text for k in ("面试", "Offer", "offer", "签约", "初筛通过", "停滞", "管道")):
+                cat = "interview_flow"
+            elif any(k in text for k in ("A档", "A 档", "高分", "高匹配", "定档", "档位")):
+                cat = "tier_a"
+            elif any(k in text for k in ("岗位", "归岗")):
+                cat = "pending_job"
+            elif any(k in text for k in ("缺失", "补齐", "补信息", "联系方式", "字段")):
+                cat = "info_missing"
+            elif "新投递" in text:
+                cat = "new_backlog"
+            else:
+                cat = "interview_flow"
+        label, default_prio, act_type = CATEGORY_META[cat]
+        names = [str(x).strip() for x in (p.get("names") or []) if str(x).strip()]
+        if not names:
+            names = [nm for nm in name_to_cid if nm in text][:6]
+        cids = [name_to_cid[nm] for nm in names if nm in name_to_cid]
+        item = dict(p)
+        item.setdefault("category", cat)
+        item.setdefault("category_label", label)
+        item.setdefault("priority", default_prio)
+        item.setdefault("action_type", act_type)
+        item["names"] = names
+        item["candidate_ids"] = cids
+        out.append(item)
+    return out
 
 
 def _llm_priorities(workload: dict) -> dict | None:
@@ -156,7 +292,12 @@ def build(conn, stuck_days: int = 7, use_llm: bool = True) -> dict:
 
     llm_out = _llm_priorities(workload) if use_llm else None
     if llm_out:
-        priorities = [p for p in (llm_out.get("priorities") or []) if p.get("title")][:6]
+        priorities = _enrich_llm_priorities(llm_out.get("priorities") or [], workload)
+        existing_cats = {p.get("category") for p in priorities}
+        for rp in _rule_priorities(workload):
+            if rp.get("category") not in existing_cats:
+                priorities.append(rp)
+                existing_cats.add(rp.get("category"))
         headline = (llm_out.get("headline") or "").strip()
         source = "llm"
     else:

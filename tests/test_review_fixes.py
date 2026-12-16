@@ -43,14 +43,34 @@ from tests.selftest import _asgi  # noqa: E402
 class ReviewFixTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from app import server as _server
+        cls._old_db_path = _server.DB_PATH
+        cls._old_env_db = os.environ.get("TP_DB_PATH")
+        cls._old_env_auth = os.environ.get("TP_AUTH")
+        os.environ["TP_DB_PATH"] = _DB
+        os.environ["TP_AUTH"] = "0"
+        _server.DB_PATH = _DB
         conn = db.connect(_DB)
         conn.close()
         # 登录失败节流是进程级的，前面的用例可能把 admin 锁住。
-        from app import server as _server
         _server._LOGIN_FAILS.clear()
+
+    @classmethod
+    def tearDownClass(cls):
+        from app import server as _server
+        _server.DB_PATH = cls._old_db_path
+        if cls._old_env_db is None:
+            os.environ.pop("TP_DB_PATH", None)
+        else:
+            os.environ["TP_DB_PATH"] = cls._old_env_db
+        if cls._old_env_auth is None:
+            os.environ.pop("TP_AUTH", None)
+        else:
+            os.environ["TP_AUTH"] = cls._old_env_auth
 
     def setUp(self):
         from app import server as _server
+        _server.DB_PATH = _DB
         _server._LOGIN_FAILS.clear()
 
     # ---------------------------------------------------------------- B01
