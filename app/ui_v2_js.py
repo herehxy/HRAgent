@@ -7860,7 +7860,7 @@ function renderMail(){
         '<div class="mail-tb-wrap">' +
           EDITOR_TOOLBAR('mBody') +
           '<button type="button" class="btn sm ghost mail-var-toggle" id="btnMailVarToggle" ' +
-            'onclick="var w=document.getElementById(\'mVarWrap\');if(w){w.hidden=!w.hidden;this.classList.toggle(\'on\',!w.hidden)}">{x} 插入变量 ▾</button>' +
+            'onclick="var w=document.getElementById(\'mVarWrap\');if(w){w.hidden=!w.hidden;this.classList.toggle(\'on\',!w.hidden)}">插入变量 ▾</button>' +
         '</div>' +
         '<div class="mvar-bar mail-var-fold" id="mVarWrap" hidden>' +
           '<div class="mvar-bar-list">' + chips + '</div></div>' +
@@ -16930,6 +16930,10 @@ async function aiDraftMail(){
       || !M_CID || String(reply0 || '') !== String(window.MAIL_REPLY_MID || '');
   }
   var barEl = document.getElementById('mailAiBar');
+  function _clearAiDraftCard(){
+    var c = document.getElementById('mailAiCard');
+    if(c){ c.hidden = true; c.innerHTML = ''; }
+  }
   if(btnTop){ btnTop.disabled = true; btnTop.textContent = '生成中…'; }
   if(barEl) barEl.classList.add('is-loading');
   _renderMailAiNote('正在结合候选人档案、简历与往来邮件生成草稿…', [], 'AI 处理中');
@@ -16980,8 +16984,8 @@ async function aiDraftMail(){
         reply_message_id: window.MAIL_REPLY_MID || null
       })});
     if(_aiDraftStale()) return;
-    if(r && r.__err){ toast(r.__err, 'danger'); return; }
-    if(!r || !r.ok){ toast((r && r.error) || 'AI 起草失败', 'danger'); return; }
+    if(r && r.__err){ _clearAiDraftCard(); toast(r.__err, 'danger'); return; }
+    if(!r || !r.ok){ _clearAiDraftCard(); toast((r && r.error) || 'AI 起草失败', 'danger'); return; }
     window.MAIL_AI_SUGGEST = r;
     applyMailAiSuggest(false);
     var cs = r.context_summary || {};
@@ -16993,6 +16997,11 @@ async function aiDraftMail(){
     var mLabel = polishMode ? 'AI 润色' : (window.MAIL_REPLY_MID ? 'AI 写回复' : (r.source === 'model' ? 'AI 起草' : '规则兜底'));
     _renderMailAiNote(tag, r.warnings || [], mLabel);
     toast('已自动填入建议草稿，请核对后手动发送', 'ok');
+  }catch(err){
+    if(!_aiDraftStale()){
+      _clearAiDraftCard();
+      toast((err && err.message) || 'AI 起草失败，请稍后重试', 'danger');
+    }
   }finally{
     if(barEl) barEl.classList.remove('is-loading');
     if(aiSeq === AI_DRAFT_SEQ && btnTop){ btnTop.disabled = false; btnTop.textContent = '生成草稿'; }

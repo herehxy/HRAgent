@@ -4327,6 +4327,35 @@ def _export_filters(overseas, bachelor, date_from, date_to,
     return _f
 
 
+def _parse_export_candidate_ids(raw: str | None) -> list[int] | None:
+    """解析导出接口的 `candidate_ids` 参数。
+
+    只要传了非空参数，就绝不退化成「不筛人导出全库」：
+      - 全部为空/纯分隔符 → 视为未筛选（None）；
+      - 只要出现非数字编号 → 400，明确报错而不是静默忽略；
+      - 合法编号去重并限制最多 500 个。
+    """
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    parts = [p.strip() for p in re.split(r"[,，、;；\s]+", text) if p.strip()]
+    if not parts:
+        return None
+    bad = [p for p in parts if not p.isdigit()]
+    if bad:
+        raise HTTPException(
+            status_code=400,
+            detail="candidate_ids 含无效候选人编号：" + "、".join(bad[:5]))
+    out: list[int] = []
+    for p in parts:
+        cid = int(p)
+        if cid not in out:
+            out.append(cid)
+    return out[:500] or None
+
+
 def _export_response(headers: list[str], rows: list[list], text_cols: set[int],
                      meta: str, scope: str, n: int, fmt: str, stamp: str,
                      *, operator: str, role: str):
@@ -4396,16 +4425,10 @@ def api_export_roster(scope: str = "候选人名单",
                               outcome=outcome)
         if tier and str(tier).strip():
             flt["tier"] = str(tier).strip().upper().replace("档", "").strip()
-        cids_list: list[int] | None = None
-        if candidate_ids:
-            cids_list = []
-            for _part in str(candidate_ids).replace(" ", ",").split(","):
-                _part = _part.strip()
-                if _part.isdigit():
-                    cids_list.append(int(_part))
+        cids_list = _parse_export_candidate_ids(candidate_ids)
         headers, rows, tcols, n = export_mod.build_roster(
             conn, operator=s["username"], role=s["role"], include_archived=True,
-            candidate_ids=cids_list or None, **flt)
+            candidate_ids=cids_list, **flt)
     finally:
         conn.close()
     meta = xlsx_mod.meta_line(
@@ -4562,14 +4585,9 @@ def api_export_resume_bundle(tier: str | None = None,
         if _v:
             filters[_k] = str(_v).strip()
     if candidate_ids:
-        _ids: list[int] = []
-        for _part in str(candidate_ids).replace(" ", ",").split(","):
-            try:
-                _ids.append(int(_part))
-            except (TypeError, ValueError):
-                continue
+        _ids = _parse_export_candidate_ids(candidate_ids)
         if _ids:
-            filters["candidate_ids"] = _ids[:500]
+            filters["candidate_ids"] = _ids
     conn = db.connect(DB_PATH)
     try:
         pairs = export_mod.build_resume_bundle(conn, **filters)

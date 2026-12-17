@@ -452,15 +452,46 @@ class MailAiAndTodoTest(unittest.TestCase):
         # 漏传 tier 但 scope 写了「A档名单」，也必须自动按 A 档过滤，绝不导出全库
         r2 = json.loads(agent_tools.execute("export_roster", {"scope": "A档名单"}, ctx))
         self.assertEqual(r2.get("count"), 1, r2)
+        self.assertIn("tier=A", r2.get("download_url", ""))
 
-        # 指定 candidate_ids（按姓名）只导出指定人
+        # 负向 / 范围 scope 不能猜成单档（非A档、A-D档、A档以外、B档以下）
+        for _neg_scope in ("非A档名单", "A-D档名单", "A档以外", "B档以下"):
+            _rn = json.loads(agent_tools.execute("export_roster", {"scope": _neg_scope}, ctx))
+            self.assertEqual(_rn.get("count"), 2, (_neg_scope, _rn))
+            self.assertNotIn("tier=", _rn.get("download_url", ""), _neg_scope)
+
+        # 指定 candidate_ids（按姓名，list / 字符串两种形式）只导出指定人
         r3 = json.loads(agent_tools.execute("export_roster", {"candidate_ids": ["乙档人"]}, ctx))
         self.assertEqual(r3.get("count"), 1, r3)
         self.assertIn("candidate_ids=", r3.get("download_url", ""))
+        r3s = json.loads(agent_tools.execute("export_roster", {"candidate_ids": "乙档人"}, ctx))
+        self.assertEqual(r3s.get("count"), 1, r3s)
+        self.assertIn("candidate_ids=", r3s.get("download_url", ""))
+        r3bad = json.loads(agent_tools.execute(
+            "export_roster", {"candidate_ids": ["绝对不存在的人XYZ"]}, ctx))
+        self.assertIn("未能解析", r3bad.get("error", ""))
+
+        # kw 别名必须真正按 keyword 过滤，而不是被放行后静默忽略
+        r_kw = json.loads(agent_tools.execute("export_roster", {"kw": "乙档人"}, ctx))
+        self.assertEqual(r_kw.get("count"), 1, r_kw)
+        self.assertIn("kw=", r_kw.get("download_url", ""))
 
         # 未知筛选参数必须拦截报错，严禁静默导出全库
         r_unk = json.loads(agent_tools.execute("export_roster", {"min_years": 5}, ctx))
         self.assertIn("不支持参数", r_unk.get("error", ""))
+
+        # 导出接口对非法 candidate_ids 必须 400，绝不退化成导出全库
+        st_bad, txt_bad = _asgi(server.app, "GET", "/api/export/roster?candidate_ids=abc&format=csv")
+        self.assertEqual(st_bad, 400, txt_bad[:200])
+        self.assertNotIn("林知远", txt_bad)
+        st_bad2, _ = _asgi(server.app, "GET", "/api/export/roster?candidate_ids=1,abc&format=csv")
+        self.assertEqual(st_bad2, 400)
+        st_bad3, _ = _asgi(server.app, "GET", "/api/export/resume-bundle?candidate_ids=abc")
+        self.assertEqual(st_bad3, 400)
+
+        # export_resume_bundle / export_resumes 的 names/candidates 别名不能被未知参数拦截误伤
+        r_bundle = json.loads(agent_tools.execute("export_resume_bundle", {"names": ["林知远"]}, ctx))
+        self.assertNotIn("不支持参数", json.dumps(r_bundle, ensure_ascii=False))
 
         # export_interview_schedule 支持按 interview_unit 过滤
         r_iv1 = json.loads(agent_tools.execute("export_interview_schedule", {"interview_unit": "工艺研究所"}, ctx))
@@ -473,6 +504,11 @@ class MailAiAndTodoTest(unittest.TestCase):
         self.assertFalse(agent_loop._looks_like_fake_proposal(
             "已为您生成完整 A 档名单 Excel 表格，包含姓名、学校、学历、档位、阶段等信息。", trace
         ))
+        # 同一句里混合「导出 + 完成态写操作声明」仍必须按假提案拦截
+        self.assertTrue(agent_loop._looks_like_fake_proposal(
+            "已为您修改候选人档位并导出名单。", trace))
+        self.assertTrue(agent_loop._looks_like_fake_proposal(
+            "已为您将候选人阶段推进到待入职，并已导出名单。", trace))
 
     def test_brief_v5_separates_important_and_minor_todos(self):
         conn = db.connect(self.db_path)

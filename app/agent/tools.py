@@ -2410,6 +2410,13 @@ def _candidate_distribution(conn, field: str) -> dict | None:
 _EXPORT_TOOLS = {"export_roster", "export_interview_schedule", "export_interview_ics",
                  "export_resume_bundle", "export_feedback", "export_resumes"}
 
+#: `_resolve_candidate_list` 支持的候选人列表别名。只对真正读取这些键的导出工具放行，
+#: 避免未知参数拦截误伤合法调用（也不能无条件放行所有工具都不读的别名）。
+_CANDIDATE_LIST_ALIASES = {"candidate_ids", "ids", "candidates", "names"}
+_CANDIDATE_ALIAS_TOOLS = {"export_roster", "export_resume_bundle", "export_resumes"}
+#: 真正把 `kw` 当 `keyword` 别名读取的导出工具。
+_KW_ALIAS_TOOLS = {"export_roster", "export_resume_bundle"}
+
 
 def _permission_error(name: str, ctx: ToolCtx) -> str | None:
     """工具层的角色闸门。
@@ -2468,12 +2475,16 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
     if name in _EXPORT_TOOLS and args:
         _spec_entry = next((s["function"] for s in TOOL_SPECS if s["function"]["name"] == name), None)
         if _spec_entry:
-            _allowed = set((_spec_entry.get("parameters") or {}).get("properties", {}).keys()) | {"ids", "kw"}
+            _allowed = set((_spec_entry.get("parameters") or {}).get("properties", {}).keys())
+            if name in _CANDIDATE_ALIAS_TOOLS:
+                _allowed |= _CANDIDATE_LIST_ALIASES
+            if name in _KW_ALIAS_TOOLS:
+                _allowed.add("kw")
             _unknown = [k for k, v in args.items() if k not in _allowed and v not in (None, "", [], {})]
             if _unknown:
                 return _err(
                     f"导出工具 {name} 不支持参数：{', '.join(_unknown)}（为防误导出全库已拦截）",
-                    hint="支持参数：" + "、".join(sorted(_allowed - {"ids", "kw"}))
+                    hint="支持参数：" + "、".join(sorted(_allowed))
                          + "；若需其他条件，请先用 search_candidates 查出 candidate_ids 再导出",
                 )
 
@@ -4468,7 +4479,7 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             for _k in ("education", "univ", "keyword", "gender",
                        "school", "major", "strong", "outcome",
                        "interview_unit", "cet", "overseas", "bachelor"):
-                _v = str(args.get(_k) or "").strip()
+                _v = str(args.get(_k) or (args.get("kw") if _k == "keyword" else "") or "").strip()
                 if _v:
                     filters[_k] = _v
             df = _resolve_date_arg(args.get("date_from"))
@@ -4515,22 +4526,21 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             _tier_raw = str(args.get("tier") or "").strip().upper().replace("档", "").strip()
             if _tier_raw and _tier_raw not in tiers_mod.all_tiers():
                 return _err(f"档位「{_tier_raw}」不存在", hint=f"可用：{tiers_mod.enum_str()}")
-            # 防呆：模型有时漏传 tier 却在 scope 里写「A档名单」，不能把全库 1400 人贴上 A 档标签导出
+            # 防呆：模型有时漏传 tier 却在 scope 里只写「A档名单」，不能把全库 1400 人贴上 A 档标签导出。
+            # 只认**完整匹配**的纯正向档位范围；「非A档」「A档以外」「A-D档」「B档以下」等
+            # 负向/范围表述绝不能猜成单档，否则会导出相反的结果。
             if not _tier_raw:
                 _sc_txt = str(args.get("scope") or "").strip()
-                _tm = re.search(r"(?<![A-Za-z])([A-Da-d])\s*档", _sc_txt)
+                _tm = re.fullmatch(
+                    r"(?:只?导(?:出)?|仅导(?:出)?)?\s*([A-Da-d])\s*档"
+                    r"\s*(?:候选人|人员)?\s*(?:名单|清单)?",
+                    _sc_txt)
                 if _tm and _tm.group(1).upper() in tiers_mod.all_tiers():
                     _tier_raw = _tm.group(1).upper()
-            _exp_cids: list[int] | None = None
-            _raw_cids = args.get("candidate_ids") or args.get("ids")
-            if isinstance(_raw_cids, (list, tuple)) and _raw_cids:
-                _exp_cids = []
-                for _x in _raw_cids:
-                    _cid_i, _cerr = _resolve_cid(conn, _x)
-                    if _cid_i:
-                        _exp_cids.append(int(_cid_i))
-                if not _exp_cids:
-                    return _err("candidate_ids 未匹配到任何有效候选人")
+            _exp_cids, _cid_errs = _resolve_candidate_list(conn, args)
+            if _cid_errs:
+                return _candidate_list_error(_cid_errs)
+            _exp_cids = _exp_cids[:500] or None
             interview_date = _resolve_date_arg(args.get("interview_date"))
             if interview_date and stage != "待面试":
                 return _err("interview_date 只在 stage=待面试 时使用",
@@ -4544,7 +4554,7 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                     return _err(jerr, hint="岗位名以 list_jobs 的返回为准")
                 _j = db.get_job(conn, job_id) if job_id else None
                 job_title = (_j or {}).get("title") or job
-            kw = str(args.get("keyword") or "").strip()
+            kw = str(args.get("keyword") or args.get("kw") or "").strip()
             edu = str(args.get("education") or "").strip()
             univ = str(args.get("univ") or "").strip()
             _school = _school_terms(args.get("school"))

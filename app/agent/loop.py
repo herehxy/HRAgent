@@ -401,6 +401,16 @@ _COMPLETED_ACTION_RE = re.compile(
     r"(?:提案|归岗|回退)",
     re.IGNORECASE)
 
+#: 零写工具时对「完成态写操作声明」的补强（用于收紧纯导出/草拟豁免）：
+#: 例如「已为您将候选人阶段推进到待入职，并已导出名单」——即便同句有导出，
+#: 只要还用完成态声称改过档案，就不能走导出豁免，仍按假提案处理。
+_WRITE_ACTION_CLAIM_RE = re.compile(
+    r"(?:已|已经|均已|已为您|已为你|已帮你|已把|已将|已给)[^\n。！？]{0,24}?"
+    r"(?:推进(?:到|至|了)?|调整|修改|更新|变更|归档(?!人员|名单|记录|数据|简历|文件)"
+    r"|写入|加入|打上|贴上|删除|合并|改判|登记|录入|导入|归岗|指派|分配|标记|设为|改为|移至|移入|移出)"
+    r"(?=[，。；、\s]|并|且|$|[^\n。！？]{0,12}?(?:候选人|投递|档案|标签|备注|档位|阶段|入职|到岗|至|到|了|成功|完成))",
+    re.IGNORECASE)
+
 
 #: 「要我再确认一次吗」型回答（v6.6.11）。
 #: 用户已经说过「继续/确认」，模型却再次征求同意、本轮又没有产生任何写提案——
@@ -478,15 +488,16 @@ def _looks_like_fake_proposal(answer: str, trace: list[dict]) -> bool:
         return False
     # 纯导出/草拟场景（例如 export_roster 成功生成 Excel 表格）：
     # 模型说「已为您生成完整 Excel 表格（含档位、阶段…）」是在描述导出文件，
-    # 只要本轮没调用失败的写工具且正文没声称“提案/待确认”，就绝不能误杀。
+    # 只要本轮没调用失败的写工具且正文没声称“提案/待确认/已改数据”，就绝不能误杀。
     _ARTIFACT_TOOLS = {"export_roster", "export_interview_schedule", "export_interview_ics",
                        "export_resume_bundle", "recruit_export", "draft_email"}
     if (any(t.get("tool") in _ARTIFACT_TOOLS and t.get("ok", True) for t in trace)
             and not any(t.get("write") for t in trace)
-            and not re.search(r"提案|待确认|待\s*(?:HR|您|你)\s*确认", a)):
+            and not re.search(r"提案|待确认|待\s*(?:HR|您|你)\s*确认", a)
+            and not _WRITE_ACTION_CLAIM_RE.search(a)):
         return False
     # 完成态 + 动作动词。将来式/条件式不匹配这个结构，天然排除。
-    return bool(_COMPLETED_ACTION_RE.search(a))
+    return bool(_COMPLETED_ACTION_RE.search(a) or _WRITE_ACTION_CLAIM_RE.search(a))
 
 
 #: v4.0.17：实时调用轨迹（右侧面板轮询）。
