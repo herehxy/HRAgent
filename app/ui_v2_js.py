@@ -739,6 +739,7 @@ function clearFilters(){
 
 /* ---------------- 筛选状态同步到 URL（刷新/后退不丢） ---------------- */
 var URL_READY = false;
+var URL_PENDING_CID = 0;
 function urlState(){
   var p = new URLSearchParams();
   [['kw','kw'],['education','fEdu'],['stage','fStage'],['gender','fGender'],
@@ -752,6 +753,13 @@ function urlState(){
   if(TAB && TAB !== 'ALL') p.set('tier', TAB);
   if(PAGE.page && PAGE.page > 1) p.set('page', PAGE.page);
   if(PAGE.page_size && PAGE.page_size !== 50) p.set('page_size', PAGE.page_size);
+  /* 当前打开的候选人写进 URL，刷新后回到同一个人而不是退回概览。 */
+  var _cid = (typeof CUR !== 'undefined' && CUR) ? Number(CUR) : 0;
+  if(!_cid && URL_PENDING_CID) _cid = Number(URL_PENDING_CID);
+  if(_cid > 0) p.set('cid', _cid);
+  if(typeof VIEW !== 'undefined' && VIEW === 'mail' && window.MAIL_TAB === 'inbox'){
+    p.set('mtab', 'inbox');
+  }
   return p;
 }
 function syncUrlState(push){
@@ -851,10 +859,14 @@ function applyUrlState(){
   var ps = Number(p.get('page_size')); if(ps > 0) PAGE.page_size = ps;
   if(PAGE.page_size === 25) PAGE.page_size = 50;   /* 25 已从选项移除 */
   var pg = Number(p.get('page')); if(pg > 0) PAGE.page = pg;
+  var _cid = Number(p.get('cid') || 0);
+  URL_PENDING_CID = (_cid > 0) ? _cid : 0;
+  window.MAIL_TAB = (p.get('mtab') === 'inbox') ? 'inbox' : 'send';
 }
 window.addEventListener('popstate', function(){
   applyUrlState();
   load({push:false});
+  if(URL_PENDING_CID && Number(CUR) !== Number(URL_PENDING_CID)) pick(URL_PENDING_CID);
 });
 /* 加载态：顶部细进度条 + 列表/分页变淡；同时标记 aria-busy */
 function setListBusy(on){
@@ -1725,9 +1737,12 @@ function renderOverviewTodoCenter(){
 }
 
 async function showOverview(){
+  if(typeof _flushAutoSave === 'function' && typeof MODE !== 'undefined' && MODE === 'detail') await _flushAutoSave();
   var seq = ++DETAIL_SEQ;
   MODE = 'overview'; CUR = null;
+  URL_PENDING_CID = 0;
   COMPARE_IDS = []; COMPARE_DATA = {}; COMPARE_ACTIVE = null;
+  try{ syncUrlState(false); }catch(e){}
   clearSimilarSelection();
   renderList();
   var box = document.getElementById('detail');
@@ -2204,6 +2219,7 @@ function edCommit(el){
   sp.classList.toggle('empty', !v);
   sp.style.display = '';
   el.style.display = 'none';
+  try{ scheduleAutoSave(600); }catch(e){}
 }
 function edInit(root){
   root = root || document.getElementById('detail');
@@ -2356,6 +2372,8 @@ function openDetail(d){
   loadAudit(d.id);
   CUR_SNAP = formSnapshot(d);
   refreshSaveState();
+  URL_PENDING_CID = 0;
+  try{ syncUrlState(false); }catch(e){}
   /* 换人了 → 右栏整体淡入一次；同一候选人的字段/阶段刷新不播放整块动画。 */
   if(switched){
     box.classList.remove('swap'); void box.offsetWidth; box.classList.add('swap');
@@ -2942,7 +2960,6 @@ function fullDetail(d){
           return '<option value="' + esc(k) + '"' + (k === stage ? ' selected' : '') + '>' +
             esc(k) + '</option>';
         }).join('') + '</select>' : '') +
-    '<button class="btn primary quiet" id="btnSaveAll" onclick="saveAll(' + d.id + ',' + (d.application_id || 0) + ')" disabled>保存更正</button>' +
     '<button class="btn ghost ai-fallback" onclick="reanalyze(' + d.id + ')">重新分析</button>' +
     '<button class="btn danger" onclick="archiveOne(' + d.id + ')" title="归档这个候选人（可在归档页恢复）">归档</button>' +
   '</div>';
@@ -3885,7 +3902,7 @@ async function copilotSaveNote(){
     try{ CUR_SNAP.edNote = combined; }catch(e){}
     try{ refreshSaveState(); }catch(e){}
   }
-  toast('已写入档案备注', 'ok');
+  showSaveOk();
 }
 async function copilotToChat(){
   var cid = Number(COPILOT_STATE.cid || CUR || 0);
@@ -4090,8 +4107,8 @@ async function editField(field, cid){
   var r = await api('/api/candidates/' + cid + '/rename', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   if(r.__err){ toast(r.__err, 'danger'); return; }
-  toast('已更新姓名', 'ok');
   refreshDetailKeepCockpit();
+  showSaveOk();
 }
 
 async function editEduSeg(which, field){
@@ -4142,8 +4159,8 @@ async function editEduSeg(which, field){
       headers:{'Content-Type':'application/json'}, body: JSON.stringify(body2)});
   }
   if(r.__err){ toast(r.__err, 'danger'); return; }
-  toast(r.note || '已更新', 'ok');
   refreshDetailKeepCockpit();
+  showSaveOk();
 }
 
 /* 修改某一段教育经历的起止时间（业务方 2026-11-19）。
@@ -4223,8 +4240,8 @@ async function editEduPeriod(which){
       body: JSON.stringify({index: which, start: v.start, end: v.end})});
   }
   if(r.__err){ toast(r.__err, 'danger'); return; }
-  toast(r.note || '已更新起止时间', 'ok');
   refreshDetailKeepCockpit();
+  showSaveOk();
 }
 /* 「疑似重复」已确认：按候选人 id 记在本地，之后不再提示这一条。
    只存在浏览器里（不动库、不写审计）—— 它是提醒不是数据，HR 自己心里有数即可；
@@ -4427,7 +4444,7 @@ async function setTier(aid, tier){
     syncListCandidate(CUR_DETAIL.id, {tier_final: tier, tier_effective: tier});
   }
   pulse(document.querySelector('.tier-sec .seg button.on'));
-  toast('档位已改为 ' + tier);
+  showSaveOk();
 }
 /* 操作记录（2026-10-20 补齐，2026-10-21 修正数据源）。
    为什么必须有：改档、改阶段、复核、改字段都写审计，但 v2 里**零调用**，
@@ -4526,8 +4543,8 @@ async function setReview(aid, undo){
   var r = await api('/api/applications/' + aid + '/review', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify({undo: !!undo})});
   if(r.__err){ toast(r.__err, 'danger'); return; }
-  toast(r.note || (undo ? '已撤销复核' : '已复核'), 'ok');
   await refreshDetailKeepCockpit();
+  showSaveOk();
 }
 async function setStage(aid, stage){
   /* 手工推进到「已发放offer」时**先确认一次**（2026-10-28）。
@@ -4549,8 +4566,8 @@ async function setStage(aid, stage){
     {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({stage: stage})});
   if(r.__err){ toast(r.__err); return; }
   await refreshDetailKeepCockpit();
-  pulse(document.getElementById('btnSaveAll') || document.querySelector('.dhead-act .btn'));
-  toast(r.note || ('已推进到「' + stage + '」'));
+  pulse(document.querySelector('.dhead-act .btn'));
+  showSaveOk();
 }
 /* ---------- 导入 / 导出 / 批量（原版这些入口在筛选区上方，v2 收到第二行） ---------- */
 /* 管道超期天数：在管道旁直接设置（原版口径：停留多少天算超期 → 管道里标红） */
@@ -5759,51 +5776,140 @@ function refreshSaveState(){
   btn.classList.toggle('quiet', !dirty);
 }
 document.addEventListener('input', function(ev){
-  if(ev.target && ev.target.closest && ev.target.closest('#detail')) refreshSaveState();
+  if(ev.target && ev.target.closest && ev.target.closest('#detail')){
+    refreshSaveState();
+    scheduleAutoSave(800);
+  }
 }, true);
 document.addEventListener('change', function(ev){
-  if(ev.target && ev.target.closest && ev.target.closest('#detail')) refreshSaveState();
+  if(ev.target && ev.target.closest && ev.target.closest('#detail')){
+    refreshSaveState();
+    scheduleAutoSave(500);
+  }
 }, true);
-async function saveAll(cid, aid){
+/* ---------- 档案自动保存 + 居中成功提示 ---------- */
+var _AUTOSAVE_T = null, _AUTOSAVE_RUNNING = false, _AUTOSAVE_AGAIN = false;
+var _SAVE_OK_TIMER = null;
+function showSaveOk(){
+  var el = document.getElementById('saveOkPop');
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'saveOkPop';
+    el.className = 'save-ok-mask';
+    el.innerHTML = '<div class="save-ok-card" role="status" aria-live="polite">' +
+      '<div class="save-ok-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M20 6 9 17l-5-5"/></svg></div>' +
+      '<div class="save-ok-txt">保存成功</div></div>';
+    document.body.appendChild(el);
+  }
+  el.classList.remove('on');
+  void el.offsetWidth;
+  el.classList.add('on');
+  clearTimeout(_SAVE_OK_TIMER);
+  _SAVE_OK_TIMER = setTimeout(function(){ el.classList.remove('on'); }, 1200);
+}
+function scheduleAutoSave(delay){
+  if(typeof MODE === 'undefined' || MODE !== 'detail' || !CUR) return;
+  if(document.body.classList.contains('readonly')) return;
+  clearTimeout(_AUTOSAVE_T);
+  _AUTOSAVE_T = setTimeout(function(){
+    _AUTOSAVE_T = null;
+    runAutoSave();
+  }, delay || 700);
+}
+async function runAutoSave(){
+  if(_AUTOSAVE_RUNNING){ _AUTOSAVE_AGAIN = true; return; }
+  if(MODE !== 'detail' || !CUR) return;
+  if(!_detailFormDirty()) return;
+  var cid = Number(CUR);
+  var aid = Number((CUR_DETAIL && CUR_DETAIL.application_id) || 0);
+  _AUTOSAVE_RUNNING = true;
+  try{
+    await saveAll(cid, aid, {auto: true});
+  }finally{
+    _AUTOSAVE_RUNNING = false;
+    if(_AUTOSAVE_AGAIN){ _AUTOSAVE_AGAIN = false; scheduleAutoSave(200); }
+  }
+}
+async function _flushAutoSave(){
+  if(_AUTOSAVE_T){ clearTimeout(_AUTOSAVE_T); _AUTOSAVE_T = null; }
+  if(typeof MODE !== 'undefined' && MODE === 'detail' && CUR && _detailFormDirty()){
+    try{ await runAutoSave(); }catch(e){}
+  }
+}
+async function saveAll(cid, aid, opts){
+  opts = opts || {};
   var diff = formDiff();
   var nB = Object.keys(diff.基本信息).length;
   var nF = Object.keys(diff.面试与录用).length;
   var nN = diff.备注 === null ? 0 : 1;
-  if(!nB && !nF && !nN){ toast('没有改动任何内容'); return; }
-  var parts = [];
-  if(nB){
-    var r = await api('/api/candidates/' + cid + '/rename',
-      {method:'POST', headers:{'Content-Type':'application/json'},
-       body: JSON.stringify(diff.基本信息)});
-    if(r.__err){ toast(r.__err); return; }
-    parts.push('基本信息 ' + (r.changed || []).length + ' 项');
+  if(!nB && !nF && !nN){ if(!opts.auto) toast('没有改动任何内容'); return true; }
+  var sentSnap = formSnapshot();
+  var advanced = false;
+  try{
+    if(nB){
+      var r = await api('/api/candidates/' + cid + '/rename',
+        {method:'POST', headers:{'Content-Type':'application/json'},
+         body: JSON.stringify(diff.基本信息)});
+      if(r.__err){ toast('保存失败：' + r.__err, 'danger'); return false; }
+    }
+    if(nF){
+      if(!aid){ toast('这条投递还没有编号，面试与录用信息没保存', 'warn'); return false; }
+      var r2 = await api('/api/applications/' + aid + '/interview-info',
+        {method:'POST', headers:{'Content-Type':'application/json'},
+         body: JSON.stringify(diff.面试与录用)});
+      if(r2.__err){ toast('保存失败：' + r2.__err, 'danger'); return false; }
+      if(r2.advanced_to) advanced = true;
+    }
+    if(nN){
+      var r3 = await api('/api/candidates/' + cid + '/note',
+        {method:'POST', headers:{'Content-Type':'application/json'},
+         body: JSON.stringify({note: diff.备注})});
+      if(r3.__err){ toast('保存失败：' + r3.__err, 'danger'); return false; }
+    }
+  }catch(e){
+    toast('保存失败：' + String((e && e.message) || e), 'danger');
+    return false;
   }
-  if(nF){
-    if(!aid){ toast('这条投递还没有编号，面试与录用信息没保存'); return; }
-    var r2 = await api('/api/applications/' + aid + '/interview-info',
-      {method:'POST', headers:{'Content-Type':'application/json'},
-       body: JSON.stringify(diff.面试与录用)});
-    if(r2.__err){ toast(r2.__err); return; }
-    parts.push('面试与录用 ' + (r2.changed || []).length + ' 项');
-    if(r2.advanced_to) parts.push('阶段已自动推进到「' + r2.advanced_to + '」');
-  }
-  if(nN){
-    var r3 = await api('/api/candidates/' + cid + '/note',
-      {method:'POST', headers:{'Content-Type':'application/json'},
-       body: JSON.stringify({note: diff.备注})});
-    if(r3.__err){ toast(r3.__err); return; }
-    parts.push('备注');
-  }
-  toast('已保存：' + parts.join(' · '));
+  /* 只把本次已保存的字段写回快照；保存期间新输入的改动仍保留为未保存。 */
+  FORM_FIELDS.forEach(function(f){
+    if(Object.prototype.hasOwnProperty.call(diff.基本信息, f[2]) ||
+       Object.prototype.hasOwnProperty.call(diff.面试与录用, f[2])){
+      CUR_SNAP[f[1]] = sentSnap[f[1]];
+    }
+  });
+  if(diff.备注 !== null) CUR_SNAP.edNote = sentSnap.edNote;
+  try{ refreshSaveState(); }catch(e){}
+  showSaveOk();
   if(MODE === 'compare' && COMPARE_DATA[cid]){
     await load();
     var _fresh = await api('/api/candidates/' + cid);
     if(_fresh && !_fresh.__err){ COMPARE_DATA[cid] = _fresh; openPinnedProfile(cid); }
   }else if(Number(CUR) === Number(cid)){
-    await refreshDetailKeepCockpit({force: true});
+    var active = document.activeElement;
+    var box = document.getElementById('detail');
+    var editing = !!(active && box && box.contains(active));
+    if(advanced || !editing){
+      await refreshDetailKeepCockpit({force: true});
+    }else{
+      /* 正在继续输入时不重绘详情，只静默同步列表与内存数据，避免打断输入。 */
+      try{
+        var fresh = await api('/api/candidates/' + cid);
+        if(fresh && !fresh.__err && Number(CUR) === Number(cid)){
+          CUR_DETAIL = fresh;
+          syncListCandidate(cid, {name: fresh.name, tier_final: fresh.tier_final,
+            tier_effective: fresh.tier_effective, stage: fresh.stage,
+            outcome: fresh.outcome, status: fresh.status});
+          var dn = document.querySelector('#detail .dname');
+          if(dn && fresh.name) dn.textContent = fresh.name;
+        }
+      }catch(e){}
+    }
   }else{
     await load(); if(CUR) await pick(CUR);
   }
+  return true;
 }
 /* 附件：在线打开 / 下载 */
 async function openDoc(id, inline){
@@ -6146,7 +6252,11 @@ async function bootAfterLogin(){
      先 load() 会让第一次请求漏掉岗位筛选。 */
   await loadJobFilterOptions();
   await load({push:false});
-  await showOverview();
+  if(URL_PENDING_CID){
+    await pick(URL_PENDING_CID);
+  }else{
+    await showOverview();
+  }
   restoreIngestState();
 }
 async function recruitLoadUnits(){
@@ -6508,6 +6618,57 @@ function refreshAfterIngest(){
     try{ refreshDailyBrief(); }catch(e){}
   }, 600);
 }
+/* ---------- 后台数据变化自动刷新（定时轮询轻量版本号） ---------- */
+var _STATE_REV = '', _STATE_REV_BUSY = false;
+function _applyRemoteRefresh(){
+  try{ if(typeof refreshDailyBrief === 'function') refreshDailyBrief(); }catch(e){}
+  try{ if(document.getElementById('propBox') && typeof loadProps === 'function') loadProps(); }catch(e){}
+  var v = (typeof VIEW !== 'undefined') ? VIEW : '';
+  if(typeof MODE !== 'undefined' && MODE === 'overview'){
+    try{ showOverview(); }catch(e){}
+    return;
+  }
+  if(v === 'pool'){
+    try{ load({push:false}); }catch(e){}
+    try{
+      if(typeof _detailFormDirty === 'function' && !_detailFormDirty()){
+        refreshDetailKeepCockpit({force:true});
+      }
+    }catch(e){}
+    return;
+  }
+  if(v === 'mail'){
+    try{ if(window.MAIL_TAB === 'inbox' && typeof loadMailAgentInbox === 'function') loadMailAgentInbox(); }catch(e){}
+    return;
+  }
+  if(v === 'recruit'){ try{ initRecruit(); }catch(e){} return; }
+  if(v === 'schedule'){ try{ initSchedule(); }catch(e){} return; }
+  if(v === 'archive'){ try{ initArch(); }catch(e){} return; }
+  if(v === 'org'){ try{ initOrg(); }catch(e){} return; }
+  if(v === 'chat'){ try{ if(typeof renderConvList === 'function') renderConvList(); }catch(e){} }
+}
+async function checkDataRevision(){
+  if(_STATE_REV_BUSY || document.hidden) return;
+  if(document.body.classList.contains('locked')) return;
+  _STATE_REV_BUSY = true;
+  try{
+    var r = await api('/api/state/revision?_=' + Date.now());
+    if(!r || r.__err || !r.rev) return;
+    if(!_STATE_REV){ _STATE_REV = r.rev; return; }
+    if(r.rev === _STATE_REV) return;
+    _STATE_REV = r.rev;
+    _applyRemoteRefresh();
+  }catch(e){
+    /* 网络抖动忽略，下个周期再试 */
+  }finally{
+    _STATE_REV_BUSY = false;
+  }
+}
+setInterval(checkDataRevision, 15000);
+document.addEventListener('visibilitychange', function(){
+  if(!document.hidden) checkDataRevision();
+});
+window.addEventListener('focus', function(){ checkDataRevision(); });
 async function load(opts){
   var seq = ++LOAD_SEQ;
   syncFilterUi();
@@ -6614,6 +6775,7 @@ function detailLoadingHtml(name){
   '</div>';
 }
 async function pick(id){
+  if(typeof _flushAutoSave === 'function' && CUR && Number(CUR) !== Number(id)) await _flushAutoSave();
   var seq = ++DETAIL_SEQ;
   CUR = id;
   /* 窄屏下名单是抽屉：选中人之后自动收起，详情直接占满宽度 */
@@ -6850,6 +7012,7 @@ function setView(v, fromHash){
   if(v === 'schedule') initSchedule();
   if(v === 'chat'){ initChat(); refreshDailyBrief(); }
   else closeChatConv();
+  try{ syncUrlState(false); }catch(e){}
 }
 /* v4.0.17：登录/启动完成后的默认视图。
    没有 hash → 智能助手；有 hash → 尊重刷新前的视图（#recruit 等）。
@@ -14347,8 +14510,12 @@ async function askAgent(override){
     } else if(ev.type === 'tool_result'){
       setStatus((ev.ok === false ? '工具返回错误：' : '已完成：') +
         (ev.tool_label || ev.tool || '工具'));
-      /* ingest_resumes 已经完成落库：立刻刷新人才库，用户不用手动点刷新。 */
-      if(ev.tool === 'ingest_resumes' && ev.ok !== false) refreshAfterIngest();
+      /* 会产生数据/提案变化的工具完成后立刻刷新当前页面，用户不用手动点刷新。 */
+      if(ev.ok !== false && (ev.tool === 'ingest_resumes' ||
+         ev.tool === 'remember_preference' || ev.tool === 'run_proactive_scan' ||
+         /^(set_|add_|assign_|unassign_|archive_|merge_|create_|update_|manage_|save_|remove_|restore_|clear_|truncate_|rebuild_|reanalyze_|bulk_|route_|mark_|suggest_|split_|import_)/.test(ev.tool || ''))){
+        refreshAfterIngest();
+      }
     } else if(ev.type === 'answer_complete'){
       setStatus('回答已生成，正在收尾…');
     } else if(ev.type === 'error'){
@@ -14664,12 +14831,14 @@ function multiAddIvUnit(){
   if(!added) toast('没有新增（都已在列表里）');
   inp.value = '';
   multiRenderIvUnit();
+  try{ scheduleAutoSave(600); }catch(e){}
   var again = document.getElementById('madd_ivunit');
   if(again) again.focus();
 }
 function multiDelIvUnit(i){
   MULTI_IVUNIT.splice(i, 1);
   multiRenderIvUnit();
+  try{ scheduleAutoSave(600); }catch(e){}
 }
 
 /* ---------- 待确认提案（**原版的核心工作流之一**，v2 之前完全没有） ----------
@@ -15080,10 +15249,8 @@ async function setOutcome(aid, stage, v){
   var r = await api('/api/applications/' + aid + '/interview-info', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify({outcome: v || ''})});
   if(r.__err){ toast(r.__err); return; }
-  var msg = v ? ('已把面试结论改为「' + v + '」') : '已清除面试结论（未判）';
-  if(r.advanced) msg += '，并自动推进到「已面试」';
-  toast(msg);
-  refreshDetailKeepCockpit();
+  await refreshDetailKeepCockpit();
+  showSaveOk();
 }
 async function clearOutcome(){
   var aid = CUR ? (CUR_DETAIL || {}).application_id : null;
@@ -15120,8 +15287,8 @@ async function doStageAction(aid, to, outcome){
   var r = await api('/api/applications/' + aid + '/stage', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   if(r.__err){ toast(r.__err); return; }
-  toast(r.note || ('已推进到「' + to + '」'));
-  refreshDetailKeepCockpit();
+  await refreshDetailKeepCockpit();
+  showSaveOk();
 }
 /* 一键复制基本信息（业务方 2026-10-21，2026-10-30 收窄）。
    收窄原因：HR 实际用途是"把人发给面试官 / 发到群里"，只要**姓名 + 性别 + 两个联系方式**；
@@ -15625,8 +15792,8 @@ async function adoptSuggestedJob(cid){
     headers:{'Content-Type':'application/json'},
     body: JSON.stringify({job_id: Number(jid)})});
   if(a.__err){ toast(a.__err, 'danger'); return; }
-  toast(a.job_title ? ('已归岗到「' + a.job_title + '」') : '已归岗', 'ok');
-  refreshDetailKeepCockpit();
+  await refreshDetailKeepCockpit();
+  showSaveOk();
   if(a.analysis_queued) watchAssignAnalysis(cid, a.application_id);
 }
 async function openAssignJob(cid){
@@ -15649,8 +15816,8 @@ async function openAssignJob(cid){
   var r = await api('/api/candidates/' + cid + '/assign-job', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify({job_id: hit.id})});
   if(r.__err){ toast(r.__err); return; }
-  toast('已归岗到「' + hit.title + '」');
-  refreshDetailKeepCockpit();
+  await refreshDetailKeepCockpit();
+  showSaveOk();
   if(r.analysis_queued) watchAssignAnalysis(cid, r.application_id);
 }
 async function avatarRefresh(cid){
@@ -16149,6 +16316,7 @@ function setMailTab(tab){
     b.classList.toggle('on', b.getAttribute('data-mtab') === window.MAIL_TAB);
   });
   if(window.MAIL_TAB === 'inbox') loadMailAgentInbox();
+  try{ syncUrlState(false); }catch(e){}
 }
 function setMailInboxMode(showAll){
   MAIL_AGENT_SHOW_ALL = !!showAll;
@@ -17303,10 +17471,15 @@ document.getElementById('loginForm').addEventListener('submit', function(ev){
     enterDefaultView();
     applyPermissions();
     await loadJobFilterOptions();
-    load({push:false});
-    /* 右侧默认展示「概览 · 待办」（业务方 2026-10-21）：没人选中时不该只留一句
-       "左侧选一个人" —— 那块地方占着半屏，正好放今天该干什么。 */
-    showOverview();
+    load({push:false}).then(function(){
+      if(URL_PENDING_CID){
+        pick(URL_PENDING_CID);
+      }else{
+        /* 右侧默认展示「概览 · 待办」（业务方 2026-10-21）：没人选中时不该只留一句
+           "左侧选一个人" —— 那块地方占着半屏，正好放今天该干什么。 */
+        showOverview();
+      }
+    });
     restoreIngestState();
     return;
   }

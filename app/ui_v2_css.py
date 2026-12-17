@@ -8519,4 +8519,28 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   padding:10px 12px;line-height:1.7;resize:vertical;box-sizing:border-box;
 }
 
+
+/* 78. 档案自动保存成功：页面正中央轻提示 */
+.save-ok-mask{
+  position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;
+  pointer-events:none;background:rgba(15,23,42,0);transition:background .2s ease;
+}
+.save-ok-mask.on{background:rgba(15,23,42,.10)}
+.save-ok-card{
+  display:flex;flex-direction:column;align-items:center;gap:10px;
+  padding:22px 34px;border-radius:18px;background:var(--surface);border:1px solid var(--line);
+  box-shadow:0 18px 48px rgba(15,23,42,.18);
+  transform:scale(.9) translateY(8px);opacity:0;
+  transition:transform .24s cubic-bezier(.2,.9,.3,1.2),opacity .18s ease;
+}
+.save-ok-mask.on .save-ok-card{transform:scale(1) translateY(0);opacity:1}
+.save-ok-ico{
+  width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  background:var(--ok-soft);color:var(--ok);
+}
+.save-ok-ico svg{width:24px;height:24px}
+.save-ok-txt{
+  font-size:calc(15px * var(--ui-fs, 1));font-weight:600;color:var(--ink);letter-spacing:.02em;
+}
+
 """

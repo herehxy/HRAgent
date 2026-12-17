@@ -10523,6 +10523,39 @@ def api_mail_precheck(req: MailPrecheckReq,
             "blockers": blockers, "warnings": warnings}
 
 
+@app.get("/api/state/revision")
+def api_state_revision(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                       x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    """轻量数据版本号：前端定时轮询，发现变化后自动刷新当前页面，无需人工 F5。"""
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "read")
+    conn = db.connect(DB_PATH)
+    try:
+        def _q(sql: str) -> str:
+            try:
+                row = conn.execute(sql).fetchone()
+                return "|".join("" if v is None else str(v) for v in row)
+            except Exception:                                # noqa: BLE001
+                return ""
+
+        parts = {
+            "cand": _q("SELECT COUNT(*), COALESCE(MAX(updated_at),'') FROM candidates"),
+            "app": _q("SELECT COUNT(*), COALESCE(MAX(updated_at),'') FROM applications"),
+            "job": _q("SELECT COUNT(*), COALESCE(MAX(updated_at),'') FROM jobs"),
+            "doc": _q("SELECT COUNT(*), COALESCE(MAX(id),0) FROM documents"),
+            "mail": _q("SELECT COUNT(*), COALESCE(MAX(id),0) FROM email_messages"),
+            "mail_an": _q("SELECT COUNT(*), COALESCE(MAX(updated_at),'') FROM mail_agent_analysis"),
+            "prop": _q("SELECT COUNT(*), COALESCE(MAX(created_at),''), "
+                       "COALESCE(MAX(decided_at),''), "
+                       "COALESCE(SUM(CASE WHEN status='待确认' THEN 1 ELSE 0 END),0) "
+                       "FROM proposals"),
+        }
+        return {"ok": True,
+                "rev": "&".join(f"{k}={v}" for k, v in sorted(parts.items()))}
+    finally:
+        conn.close()
+
+
 @app.get("/api/agent/pulse")
 def api_agent_pulse(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                     x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
