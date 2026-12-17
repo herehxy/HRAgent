@@ -8528,27 +8528,27 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 }
 
 
-/* 78. 档案自动保存成功：页面正中央轻提示 */
+/* 78. 档案自动保存成功：页面顶部居中小胶囊，不遮挡、不阻断持续编辑 */
 .save-ok-mask{
-  position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;
-  pointer-events:none;background:rgba(15,23,42,0);transition:background .2s ease;
+  position:fixed;left:50%;top:16px;z-index:9999;
+  transform:translate(-50%,-16px);opacity:0;pointer-events:none;
+  transition:transform .22s cubic-bezier(.2,.9,.3,1.15),opacity .18s ease;
 }
-.save-ok-mask.on{background:rgba(15,23,42,.10)}
+.save-ok-mask.on{transform:translate(-50%,0);opacity:1}
 .save-ok-card{
-  display:flex;flex-direction:column;align-items:center;gap:10px;
-  padding:22px 34px;border-radius:18px;background:var(--surface);border:1px solid var(--line);
-  box-shadow:0 18px 48px rgba(15,23,42,.18);
-  transform:scale(.9) translateY(8px);opacity:0;
-  transition:transform .24s cubic-bezier(.2,.9,.3,1.2),opacity .18s ease;
+  display:flex;flex-direction:row;align-items:center;gap:8px;
+  padding:8px 16px 8px 12px;border-radius:999px;
+  background:var(--surface);border:1px solid var(--line);
+  box-shadow:0 8px 24px rgba(15,23,42,.16);
+  white-space:nowrap;
 }
-.save-ok-mask.on .save-ok-card{transform:scale(1) translateY(0);opacity:1}
 .save-ok-ico{
-  width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;
-  background:var(--ok-soft);color:var(--ok);
+  width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  background:var(--ok-soft);color:var(--ok);flex:none;
 }
-.save-ok-ico svg{width:24px;height:24px}
+.save-ok-ico svg{width:13px;height:13px}
 .save-ok-txt{
-  font-size:calc(15px * var(--ui-fs, 1));font-weight:600;color:var(--ink);letter-spacing:.02em;
+  font-size:calc(13px * var(--ui-fs, 1));font-weight:600;color:var(--ink);letter-spacing:.01em;
 }
 
 """

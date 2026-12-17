@@ -2284,7 +2284,7 @@ function edCommit(el){
   sp.classList.toggle('empty', !v);
   sp.style.display = '';
   el.style.display = 'none';
-  try{ scheduleAutoSave(600); }catch(e){}
+  try{ scheduleAutoSave(300, _fieldModule(el)); }catch(e){}
 }
 function edInit(root){
   root = root || document.getElementById('detail');
@@ -5843,19 +5843,43 @@ function refreshSaveState(){
 document.addEventListener('input', function(ev){
   if(ev.target && ev.target.closest && ev.target.closest('#detail')){
     refreshSaveState();
-    scheduleAutoSave(800);
+    /* 连续输入时只做安全兜底（3 秒无输入才自动存当前模块），不打断输入。 */
+    scheduleAutoSave(3000, _fieldModule(ev.target));
   }
 }, true);
 document.addEventListener('change', function(ev){
   if(ev.target && ev.target.closest && ev.target.closest('#detail')){
     refreshSaveState();
-    scheduleAutoSave(500);
+    scheduleAutoSave(150, _fieldModule(ev.target));
+  }
+}, true);
+/* 离开当前模块（点去改别的模块 / 离开档案 / 切换页面）时立即保存刚修改的模块。 */
+document.addEventListener('focusout', function(ev){
+  var el = ev.target;
+  if(!el || !el.closest || !el.closest('#detail')) return;
+  var mod = _fieldModule(el);
+  if(!mod) return;
+  var to = ev.relatedTarget;
+  var inside = !!(to && to.closest && to.closest('#detail'));
+  var toMod = inside ? _fieldModule(to) : '';
+  if(!inside || toMod !== mod){
+    if(_AUTOSAVE_T){ clearTimeout(_AUTOSAVE_T); _AUTOSAVE_T = null; }
+    var mods = Object.keys(_AUTOSAVE_MODS);
+    _AUTOSAVE_MODS = {};
+    if(inside){
+      if(mods.indexOf(mod) < 0) mods.push(mod);
+    }else{
+      mods = null;   /* 离开档案/切换模块：把所有已修改模块一起保存 */
+    }
+    runAutoSave(mods);
   }
 }, true);
 /* ---------- 档案自动保存 + 居中成功提示 ---------- */
-var _AUTOSAVE_T = null, _AUTOSAVE_RUNNING = false, _AUTOSAVE_AGAIN = false;
+var _AUTOSAVE_T = null, _AUTOSAVE_RUNNING = false, _AUTOSAVE_AGAIN = false, _AUTOSAVE_AGAIN_MODS = null;
 var _SAVE_OK_TIMER = null;
-function showSaveOk(){
+function showSaveOk(mods){
+  var list = Array.isArray(mods) ? mods.filter(Boolean) : [];
+  var text = list.length ? (list.join('、') + '已自动保存') : '保存成功';
   var el = document.getElementById('saveOkPop');
   if(!el){
     el = document.createElement('div');
@@ -5863,61 +5887,83 @@ function showSaveOk(){
     el.className = 'save-ok-mask';
     el.innerHTML = '<div class="save-ok-card" role="status" aria-live="polite">' +
       '<div class="save-ok-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-      'stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      'stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<path d="M20 6 9 17l-5-5"/></svg></div>' +
-      '<div class="save-ok-txt">保存成功</div></div>';
+      '<div class="save-ok-txt"></div></div>';
     document.body.appendChild(el);
   }
+  var tx = el.querySelector('.save-ok-txt');
+  if(tx) tx.textContent = text;
   el.classList.remove('on');
   void el.offsetWidth;
   el.classList.add('on');
   clearTimeout(_SAVE_OK_TIMER);
-  _SAVE_OK_TIMER = setTimeout(function(){ el.classList.remove('on'); }, 1200);
+  _SAVE_OK_TIMER = setTimeout(function(){ el.classList.remove('on'); }, 1600);
 }
-function scheduleAutoSave(delay){
+var _AUTOSAVE_MODS = {};
+function _fieldModule(el){
+  if(!el) return '';
+  var id = el.id || '';
+  if(id === 'edNote') return '备注';
+  for(var i = 0; i < FORM_FIELDS.length; i++){
+    if(FORM_FIELDS[i][1] === id) return FORM_FIELDS[i][0];
+  }
+  return '';
+}
+function scheduleAutoSave(delay, mod){
   if(typeof MODE === 'undefined' || MODE !== 'detail' || !CUR) return;
   if(document.body.classList.contains('readonly')) return;
+  if(mod) _AUTOSAVE_MODS[mod] = 1;
   clearTimeout(_AUTOSAVE_T);
   _AUTOSAVE_T = setTimeout(function(){
     _AUTOSAVE_T = null;
-    runAutoSave();
+    var mods = Object.keys(_AUTOSAVE_MODS);
+    _AUTOSAVE_MODS = {};
+    runAutoSave(mods.length ? mods : null);
   }, delay || 700);
 }
-async function runAutoSave(){
-  if(_AUTOSAVE_RUNNING){ _AUTOSAVE_AGAIN = true; return; }
+async function runAutoSave(mods){
+  if(_AUTOSAVE_RUNNING){ _AUTOSAVE_AGAIN = true; _AUTOSAVE_AGAIN_MODS = mods || _AUTOSAVE_AGAIN_MODS || null; return; }
   if(MODE !== 'detail' || !CUR) return;
   if(!_detailFormDirty()) return;
   var cid = Number(CUR);
   var aid = Number((CUR_DETAIL && CUR_DETAIL.application_id) || 0);
   _AUTOSAVE_RUNNING = true;
   try{
-    await saveAll(cid, aid, {auto: true});
+    await saveAll(cid, aid, {auto: true, modules: mods});
   }finally{
     _AUTOSAVE_RUNNING = false;
-    if(_AUTOSAVE_AGAIN){ _AUTOSAVE_AGAIN = false; scheduleAutoSave(200); }
+    if(_AUTOSAVE_AGAIN){ _AUTOSAVE_AGAIN = false; scheduleAutoSave(200, _AUTOSAVE_AGAIN_MODS); _AUTOSAVE_AGAIN_MODS = null; }
   }
 }
 async function _flushAutoSave(){
   if(_AUTOSAVE_T){ clearTimeout(_AUTOSAVE_T); _AUTOSAVE_T = null; }
+  _AUTOSAVE_MODS = {};
   if(typeof MODE !== 'undefined' && MODE === 'detail' && CUR && _detailFormDirty()){
-    try{ await runAutoSave(); }catch(e){}
+    try{ await runAutoSave(null); }catch(e){}
   }
 }
 async function saveAll(cid, aid, opts){
   opts = opts || {};
   var diff = formDiff();
-  var nB = Object.keys(diff.基本信息).length;
-  var nF = Object.keys(diff.面试与录用).length;
-  var nN = diff.备注 === null ? 0 : 1;
+  var _allow = (opts.modules && opts.modules.length) ? opts.modules : null;
+  var _wantB = !_allow || _allow.indexOf('基本信息') >= 0;
+  var _wantF = !_allow || _allow.indexOf('面试与录用') >= 0;
+  var _wantN = !_allow || _allow.indexOf('备注') >= 0;
+  var nB = _wantB ? Object.keys(diff.基本信息).length : 0;
+  var nF = _wantF ? Object.keys(diff.面试与录用).length : 0;
+  var nN = (_wantN && diff.备注 !== null) ? 1 : 0;
   if(!nB && !nF && !nN){ if(!opts.auto) toast('没有改动任何内容'); return true; }
   var sentSnap = formSnapshot();
   var advanced = false;
+  var savedMods = [];
   try{
     if(nB){
       var r = await api('/api/candidates/' + cid + '/rename',
         {method:'POST', headers:{'Content-Type':'application/json'},
          body: JSON.stringify(diff.基本信息)});
       if(r.__err){ toast('保存失败：' + r.__err, 'danger'); return false; }
+      savedMods.push('基本信息');
     }
     if(nF){
       if(!aid){ toast('这条投递还没有编号，面试与录用信息没保存', 'warn'); return false; }
@@ -5926,12 +5972,14 @@ async function saveAll(cid, aid, opts){
          body: JSON.stringify(diff.面试与录用)});
       if(r2.__err){ toast('保存失败：' + r2.__err, 'danger'); return false; }
       if(r2.advanced_to) advanced = true;
+      savedMods.push('面试与录用');
     }
     if(nN){
       var r3 = await api('/api/candidates/' + cid + '/note',
         {method:'POST', headers:{'Content-Type':'application/json'},
          body: JSON.stringify({note: diff.备注})});
       if(r3.__err){ toast('保存失败：' + r3.__err, 'danger'); return false; }
+      savedMods.push('备注');
     }
   }catch(e){
     toast('保存失败：' + String((e && e.message) || e), 'danger');
@@ -5939,14 +5987,14 @@ async function saveAll(cid, aid, opts){
   }
   /* 只把本次已保存的字段写回快照；保存期间新输入的改动仍保留为未保存。 */
   FORM_FIELDS.forEach(function(f){
-    if(Object.prototype.hasOwnProperty.call(diff.基本信息, f[2]) ||
-       Object.prototype.hasOwnProperty.call(diff.面试与录用, f[2])){
+    if((_wantB && Object.prototype.hasOwnProperty.call(diff.基本信息, f[2])) ||
+       (_wantF && Object.prototype.hasOwnProperty.call(diff.面试与录用, f[2]))){
       CUR_SNAP[f[1]] = sentSnap[f[1]];
     }
   });
-  if(diff.备注 !== null) CUR_SNAP.edNote = sentSnap.edNote;
+  if(nN) CUR_SNAP.edNote = sentSnap.edNote;
   try{ refreshSaveState(); }catch(e){}
-  showSaveOk();
+  showSaveOk(savedMods);
   if(MODE === 'compare' && COMPARE_DATA[cid]){
     await load();
     var _fresh = await api('/api/candidates/' + cid);
@@ -7045,6 +7093,9 @@ function setView(v, fromHash){
   if(v === 'sys' || v === 'users'){
     openSettings(v === 'users' ? 'users' : 'model');
     return;
+  }
+  if(typeof VIEW !== 'undefined' && VIEW !== v && typeof _flushAutoSave === 'function'){
+    try{ _flushAutoSave(); }catch(e){}
   }
   VIEW = v;
   if(!fromHash){
@@ -14896,14 +14947,14 @@ function multiAddIvUnit(){
   if(!added) toast('没有新增（都已在列表里）');
   inp.value = '';
   multiRenderIvUnit();
-  try{ scheduleAutoSave(600); }catch(e){}
+  try{ scheduleAutoSave(200, '面试与录用'); }catch(e){}
   var again = document.getElementById('madd_ivunit');
   if(again) again.focus();
 }
 function multiDelIvUnit(i){
   MULTI_IVUNIT.splice(i, 1);
   multiRenderIvUnit();
-  try{ scheduleAutoSave(600); }catch(e){}
+  try{ scheduleAutoSave(200, '面试与录用'); }catch(e){}
 }
 
 /* ---------- 待确认提案（**原版的核心工作流之一**，v2 之前完全没有） ----------
