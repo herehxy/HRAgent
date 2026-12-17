@@ -28,8 +28,9 @@ import zipfile
 from PIL import Image, ImageOps
 
 #: 抽取算法版本。升级后启动时会把旧版本留下的「没抽到」再试一次，
-#: 避免历史失败记录永久挡住新的抽取能力。
-EXTRACT_VERSION = "3"
+#: 避免历史失败记录永久挡住新的抽取能力；同时重置旧算法自动抽取的已有头像
+#: （不含人工上传/人工去掉），让倒置/翻转修正对存量头像也生效。
+EXTRACT_VERSION = "4"
 
 #: 存盘尺寸（正方形）。头像圆是 44px，2 倍图给 88 够用；留 256 是为了将来放大或导出。
 AVATAR_SIZE = 256
@@ -173,7 +174,7 @@ def pdf_images(path: str) -> list[bytes]:
     """PDF 里可能像证件照的**嵌入图**（先按声明尺寸筛，再解码）。"""
     import pymupdf
 
-    picked: list[tuple[int, int, int]] = []              # (面积, xref, 页序)
+    picked: list[tuple] = []                             # (面积, xref, 页序, Rect, Matrix)
     with pymupdf.open(path) as doc:
         for pno, page in enumerate(doc):
             if pno >= MAX_PAGES:
@@ -763,7 +764,7 @@ _BACKFILL_STOP = threading.Event()
 _BACKFILL: dict = {
     "running": False, "stopping": False, "total": 0, "done": 0,
     "found": 0, "none": 0, "failed": 0, "skipped": 0, "retried_failed": 0,
-    "reset_wrong_source": 0,
+    "reset_wrong_source": 0, "reset_auto_avatars": 0,
     "started_at": None, "finished_at": None, "last_candidate_id": None,
 }
 
@@ -965,13 +966,42 @@ def _reset_wrong_source_avatars(conn) -> int:
     return changed
 
 
+def _reset_auto_avatars(conn) -> int:
+    """算法版本升级时把非人工的已有头像重置为 NULL，等待按新算法重抽。
+
+    只处理有具体头像路径的候选人（NULL 已经是待抽状态，`"-"` 走失败重试逻辑）；
+    人工上传（`avatar_upload`）与人工去掉（`avatar_clear`）过的候选人不碰。
+    """
+    try:
+        cur = conn.execute(
+            """UPDATE candidates SET avatar_path = NULL
+                WHERE merged_into IS NULL
+                  AND avatar_path IS NOT NULL
+                  AND avatar_path != ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM audit_log a
+                       WHERE a.entity = 'candidate'
+                         AND a.entity_id = CAST(candidates.id AS TEXT)
+                         AND a.action IN ('avatar_upload', 'avatar_clear')
+                  )""", (NONE_MARK,))
+        conn.commit()
+        return int(cur.rowcount or 0)
+    except Exception:                                    # noqa: BLE001
+        try:
+            conn.rollback()
+        except Exception:                                # noqa: BLE001
+            pass
+        return 0
+
+
 def start_backfill(db_path: str, avatars_dir: str, *,
                    retry_failed: bool = False) -> dict:
     """启动一次历史头像补扫；已在运行则返回当前进度。
 
     `retry_failed=True` 时额外重试历史上自动抽取失败留下的 `"-"`，
     但跳过人工点过「去掉证件照」的候选人（audit_log avatar_clear）；
-    同时修正旧算法误用非简历附件抽出的错误头像。
+    同时修正旧算法误用非简历附件抽出的错误头像，并重置旧算法自动抽取的
+    已有头像（排除人工上传/人工去掉）以便新算法（EXIF/翻转修正）重抽。
     """
     global _BACKFILL_THREAD
     from datetime import datetime
@@ -984,8 +1014,10 @@ def start_backfill(db_path: str, avatars_dir: str, *,
         conn = db_mod.connect(db_path)
         try:
             reset_wrong = 0
+            reset_auto = 0
             if retry_failed:
                 reset_wrong = _reset_wrong_source_avatars(conn)
+                reset_auto = _reset_auto_avatars(conn)
             rows = conn.execute(
                 "SELECT id FROM candidates "
                 "WHERE merged_into IS NULL AND avatar_path IS NULL ORDER BY id"
@@ -1013,6 +1045,7 @@ def start_backfill(db_path: str, avatars_dir: str, *,
             "done": 0, "found": 0, "none": 0, "failed": 0, "skipped": 0,
             "retried_failed": len(retry_ids),
             "reset_wrong_source": reset_wrong,
+            "reset_auto_avatars": reset_auto,
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "finished_at": None if ids else datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "last_candidate_id": None,

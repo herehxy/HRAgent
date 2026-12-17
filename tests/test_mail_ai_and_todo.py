@@ -610,6 +610,41 @@ class MailAiAndTodoTest(unittest.TestCase):
         self.assertGreater(top_px[2], top_px[0], f"顶部应转为蓝色，实际 {top_px}")
         self.assertGreater(bot_px[0], bot_px[2], f"底部应转为红色，实际 {bot_px}")
 
+    def test_avatar_version_bump_resets_only_auto_avatars(self):
+        """算法升级重抽只重置自动抽取的旧头像；人工上传 / 人工去掉 / 失败标记保持原样。"""
+        from app import avatar
+        self.assertEqual(avatar.EXTRACT_VERSION, "4")
+        conn = db.connect(self.db_path)
+        try:
+            conn.execute("UPDATE candidates SET avatar_path = ? WHERE id = ?",
+                         ("data/avatars/1_auto.jpg", self.cid))
+            cid_manual = db.insert_candidate(conn, {
+                "identity_key": "av-manual", "name": "人工头像", "edu_level": "本科"})
+            conn.execute("UPDATE candidates SET avatar_path = ? WHERE id = ?",
+                         ("data/avatars/2.jpg", cid_manual))
+            db.add_audit(conn, "candidate", str(cid_manual), "avatar_upload",
+                         "", "上传证件照", "HR", "hr")
+            cid_cleared = db.insert_candidate(conn, {
+                "identity_key": "av-clear", "name": "去掉头像", "edu_level": "本科"})
+            conn.execute("UPDATE candidates SET avatar_path = '-' WHERE id = ?", (cid_cleared,))
+            db.add_audit(conn, "candidate", str(cid_cleared), "avatar_clear",
+                         "", "去掉证件照", "HR", "hr")
+            cid_failed = db.insert_candidate(conn, {
+                "identity_key": "av-fail", "name": "抽取失败", "edu_level": "本科"})
+            conn.execute("UPDATE candidates SET avatar_path = '-' WHERE id = ?", (cid_failed,))
+            conn.commit()
+            changed = avatar._reset_auto_avatars(conn)
+            self.assertEqual(changed, 1)
+            rows = {int(r["id"]): r["avatar_path"] for r in conn.execute(
+                "SELECT id, avatar_path FROM candidates WHERE id IN (?,?,?,?)",
+                (self.cid, cid_manual, cid_cleared, cid_failed)).fetchall()}
+        finally:
+            conn.close()
+        self.assertIsNone(rows[self.cid])
+        self.assertEqual(rows[cid_manual], "data/avatars/2.jpg")
+        self.assertEqual(rows[cid_cleared], "-")
+        self.assertEqual(rows[cid_failed], "-")
+
     def test_brief_v5_separates_important_and_minor_todos(self):
         conn = db.connect(self.db_path)
         try:

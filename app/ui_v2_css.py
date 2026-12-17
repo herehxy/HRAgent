@@ -8584,11 +8584,31 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 :root[data-theme="dark"] .cockpit-acts .btn.primary{
   color:#062e6f!important;font-weight:600!important;
 }
-:root[data-theme="dark"] .dhead .dhead-act .btn.primary{
+/* soft 底主按钮（概览提案同意 / 招聘进度「让助手总结」）：背景是暗色 accent-soft，
+   文字必须保持 accent-ink，不能被上面的实心主按钮深蓝字规则覆盖。 */
+:root[data-theme="dark"] .ov-props .prow .btn.primary,
+:root[data-theme="dark"] .rp-bar .btn.primary.rp-ai{
   background:var(--accent-soft)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
+}
+:root[data-theme="dark"] .ov-props .prow .btn.primary:hover,
+:root[data-theme="dark"] .rp-bar .btn.primary.rp-ai:hover{
+  background:var(--accent-hi)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
+}
+/* 档案头部主按钮：原规则带 :not(#btnSaveAll) 的 ID 特异性，这里同样带上才能覆盖 */
+:root[data-theme="dark"] .dhead .dhead-act .btn.primary:not(#btnSaveAll),
+:root[data-theme="dark"] .dhead .dhead-act #btnSaveAll:not(:disabled){
+  background:var(--accent-soft)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
+}
+:root[data-theme="dark"] .dhead .dhead-act .btn.primary:not(#btnSaveAll):hover{
+  background:var(--accent-hi)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
 }
 :root[data-theme="dark"] .dhead .dhead-act .btn.btn-green{
   background:var(--ok-soft)!important;border-color:var(--ok-line)!important;color:var(--ok)!important;
+}
+/* disabled 主按钮保持灰色不可用态，不能被上面的 color !important 染成深蓝 */
+:root[data-theme="dark"] .detail-toolbar .btn.primary:disabled,
+:root[data-theme="dark"] .dhead .dhead-act #btnSaveAll:disabled{
+  background:var(--surface-2)!important;border-color:var(--line)!important;color:var(--ink-4)!important;
 }
 @media (prefers-color-scheme: dark){
   :root:not([data-theme="light"]) .btn.primary,
@@ -8596,11 +8616,27 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   :root:not([data-theme="light"]) .cockpit-acts .btn.primary{
     color:#062e6f!important;font-weight:600!important;
   }
-  :root:not([data-theme="light"]) .dhead .dhead-act .btn.primary{
+  :root:not([data-theme="light"]) .ov-props .prow .btn.primary,
+  :root:not([data-theme="light"]) .rp-bar .btn.primary.rp-ai{
     background:var(--accent-soft)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
+  }
+  :root:not([data-theme="light"]) .ov-props .prow .btn.primary:hover,
+  :root:not([data-theme="light"]) .rp-bar .btn.primary.rp-ai:hover{
+    background:var(--accent-hi)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
+  }
+  :root:not([data-theme="light"]) .dhead .dhead-act .btn.primary:not(#btnSaveAll),
+  :root:not([data-theme="light"]) .dhead .dhead-act #btnSaveAll:not(:disabled){
+    background:var(--accent-soft)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
+  }
+  :root:not([data-theme="light"]) .dhead .dhead-act .btn.primary:not(#btnSaveAll):hover{
+    background:var(--accent-hi)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
   }
   :root:not([data-theme="light"]) .dhead .dhead-act .btn.btn-green{
     background:var(--ok-soft)!important;border-color:var(--ok-line)!important;color:var(--ok)!important;
+  }
+  :root:not([data-theme="light"]) .detail-toolbar .btn.primary:disabled,
+  :root:not([data-theme="light"]) .dhead .dhead-act #btnSaveAll:disabled{
+    background:var(--surface-2)!important;border-color:var(--line)!important;color:var(--ink-4)!important;
   }
 }
 .rp-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%}
