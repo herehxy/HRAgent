@@ -753,9 +753,13 @@ function urlState(){
   if(TAB && TAB !== 'ALL') p.set('tier', TAB);
   if(PAGE.page && PAGE.page > 1) p.set('page', PAGE.page);
   if(PAGE.page_size && PAGE.page_size !== 50) p.set('page_size', PAGE.page_size);
-  /* 当前打开的候选人写进 URL，刷新后回到同一个人而不是退回概览。 */
-  var _cid = (typeof CUR !== 'undefined' && CUR) ? Number(CUR) : 0;
-  if(!_cid && URL_PENDING_CID) _cid = Number(URL_PENDING_CID);
+  /* 当前打开的候选人写进 URL，刷新后回到同一个人而不是退回概览。
+     只在人才库视图写 cid：智能助手右侧档案复用同一个 CUR，不应污染 URL。 */
+  var _cid = 0;
+  if(typeof VIEW !== 'undefined' && VIEW === 'pool'){
+    _cid = (typeof CUR !== 'undefined' && CUR) ? Number(CUR) : 0;
+    if(!_cid && URL_PENDING_CID) _cid = Number(URL_PENDING_CID);
+  }
   if(_cid > 0) p.set('cid', _cid);
   if(typeof VIEW !== 'undefined' && VIEW === 'mail' && window.MAIL_TAB === 'inbox'){
     p.set('mtab', 'inbox');
@@ -2342,7 +2346,23 @@ function projectFill(wrap, data){
     if(wrap && wrap.parentNode){ wrap.parentNode.removeChild(wrap); }
     return;
   }
-  wrap.outerHTML = html;
+  if(!wrap){ return; }
+  /* 原地更新：不能 outerHTML 整块替换 —— 新节点会丢掉 data-cockpit-pane，
+     且不在 tabs 闭包的 children 列表里，结果项目经历会出现在「流程记录」「简历」
+     等所有页签下（业务方 2026-12-17 截图反馈）。 */
+  var tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  var fresh = tmp.firstElementChild;
+  if(!fresh){
+    wrap.outerHTML = html;
+    return;
+  }
+  wrap.className = fresh.className;
+  wrap.innerHTML = fresh.innerHTML;
+  wrap.removeAttribute('id');
+  if(!wrap.getAttribute('data-cockpit-pane')){
+    wrap.setAttribute('data-cockpit-pane', 'overview');
+  }
 }
 async function loadProjects(d, box){
   var key = String(d.id);
@@ -2437,8 +2457,10 @@ function openDetail(d){
   loadAudit(d.id);
   CUR_SNAP = formSnapshot(d);
   refreshSaveState();
-  URL_PENDING_CID = 0;
-  try{ syncUrlState(false); }catch(e){}
+  if(!CHAT_DETAIL_ACTIVE){
+    URL_PENDING_CID = 0;
+    try{ syncUrlState(false); }catch(e){}
+  }
   /* 换人了 → 右栏整体淡入一次；同一候选人的字段/阶段刷新不播放整块动画。 */
   if(switched){
     box.classList.remove('swap'); void box.offsetWidth; box.classList.add('swap');
@@ -7118,6 +7140,9 @@ function setView(v, fromHash){
   }
   if(typeof VIEW !== 'undefined' && VIEW !== v && typeof _flushAutoSave === 'function'){
     try{ _flushAutoSave(); }catch(e){}
+  }
+  if(v !== 'chat' && typeof CHAT_DETAIL_ACTIVE !== 'undefined' && CHAT_DETAIL_ACTIVE){
+    try{ closeChatCandidate(); }catch(e){}
   }
   VIEW = v;
   if(!fromHash){
@@ -12263,7 +12288,8 @@ async function initChat(){
           '<h3 class="askhead">调用轨迹' +
           '<span class="hint" id="traceState">—</span></h3>' +
           '<div id="chatTrace" class="tracepanel"></div></div>' +
-      '</div>';
+      '</div>' +
+      '<aside class="chat-cand-panel" id="chatCandPanel" aria-label="候选人档案" hidden></aside>';
     var inp = document.getElementById('chatIn');
     inp.addEventListener('keydown', function(ev){
       if(ev.key === 'Enter' && !ev.shiftKey){ ev.preventDefault(); askAgent(); }
@@ -13336,6 +13362,127 @@ function toggleChatSide(){
   }
   _syncChatSideBtn();
 }
+/* ---------- 智能助手：右侧候选人完整档案面板 ----------
+   对话里涉及到的候选人（工具结果 refs / 提案卡）可以直接在右侧打开完整档案并处理；
+   做法是把人才库页原有的 #detail 节点临时搬进右侧面板，所有改档/推进/备注/复核/
+   保存更正等既有逻辑全部复用，关闭面板或切走时再搬回原容器。打开时自动收起
+   左侧会话栏与右侧运行信息栏，关闭后恢复。 */
+var CHAT_CAND_ID = 0, CHAT_CAND_SEQ = 0;
+var CHAT_DETAIL_ACTIVE = false, CHAT_DETAIL_HOME = null;
+function _chatRefsOf(r){
+  var out = [], seen = {};
+  function add(list){
+    (list || []).forEach(function(x){
+      var id = Number(x && x.id || 0);
+      var nm = String(x && x.name || '').trim();
+      if(id > 0 && nm && !seen[id]){ seen[id] = 1; out.push({id: id, name: nm}); }
+    });
+  }
+  ((r && r.trace) || []).forEach(function(t){ add(t && t.refs); });
+  ((r && r.tools) || []).forEach(function(t){ add(t && t.refs); });
+  ((r && r.pending_proposals) || []).forEach(function(p){
+    var id = Number(p && p.candidate_id || 0);
+    var nm = String(p && (p.candidate_name || p.name) || '').trim();
+    if(id > 0 && nm && !seen[id]){ seen[id] = 1; out.push({id: id, name: nm}); }
+  });
+  ((r && r.proposals) || []).forEach(function(p){
+    var id = Number(p && p.candidate_id || 0);
+    var nm = String(p && (p.candidate_name || p.name) || '').trim();
+    if(id > 0 && nm && !seen[id]){ seen[id] = 1; out.push({id: id, name: nm}); }
+  });
+  return out.slice(0, 12);
+}
+function renderMsgCandidateRefs(holder, r){
+  if(!holder) return;
+  var old = holder.querySelector('.msg-cands');
+  if(old) old.remove();
+  var refs = _chatRefsOf(r);
+  if(!refs.length) return;
+  holder.insertAdjacentHTML('beforeend',
+    '<div class="msg-cands"><span class="msg-cands-lbl">涉及候选人</span>' +
+    refs.map(function(x){
+      return '<button type="button" class="msg-cand-chip" data-chat-cand="' + x.id +
+        '" data-chat-cand-name="' + esc(x.name) + '" title="在右侧打开完整档案并处理">' +
+        esc(x.name) + ' ›</button>';
+    }).join('') + '</div>');
+}
+function _ensureChatCandShell(){
+  var panel = document.getElementById('chatCandPanel');
+  if(!panel) return null;
+  if(!document.getElementById('chatCandDetailHost')){
+    panel.innerHTML =
+      '<div class="chat-cand-topbar">' +
+        '<b>候选人完整档案</b>' +
+        '<div class="chat-cand-tb-acts">' +
+          '<button type="button" class="btn sm" id="chatCandPoolBtn">在人才库打开</button>' +
+          '<button type="button" class="btn sm" onclick="closeChatCandidate()" ' +
+            'title="关闭档案" aria-label="关闭档案">关闭 ×</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="chat-cand-detail-host" id="chatCandDetailHost"></div>';
+  }
+  return panel;
+}
+function closeChatCandidate(){
+  var host = document.getElementById('chatCandDetailHost');
+  var detail = document.getElementById('detail');
+  if(CHAT_DETAIL_ACTIVE && detail && host && detail.parentNode === host && CHAT_DETAIL_HOME){
+    CHAT_DETAIL_HOME.appendChild(detail);
+  }
+  CHAT_DETAIL_ACTIVE = false;
+  CHAT_DETAIL_HOME = null;
+  CHAT_CAND_ID = 0;
+  CHAT_CAND_SEQ++;
+  var cv = document.getElementById('chatView');
+  if(cv) cv.classList.remove('cand-open');
+  var panel = document.getElementById('chatCandPanel');
+  if(panel) panel.hidden = true;
+}
+function chatOpenFullProfile(cid){
+  var id = Number(cid || CHAT_CAND_ID || 0);
+  if(!id) return;
+  closeChatCandidate();
+  setView('pool');
+  pick(id);
+}
+async function openChatCandidate(cid, name){
+  cid = Number(cid || 0);
+  if(!cid){ toast('没有可打开的候选人档案', 'warn'); return; }
+  var cv = document.getElementById('chatView');
+  var panel = _ensureChatCandShell();
+  if(!cv || !panel) return;
+  var host = document.getElementById('chatCandDetailHost');
+  var detail = document.getElementById('detail');
+  if(!host || !detail){
+    toast('档案容器不存在，无法打开档案', 'danger');
+    return;
+  }
+  if(!CHAT_DETAIL_ACTIVE){
+    CHAT_DETAIL_HOME = detail.parentNode;
+    host.appendChild(detail);
+    CHAT_DETAIL_ACTIVE = true;
+  }
+  CHAT_CAND_ID = cid;
+  var seq = ++CHAT_CAND_SEQ;
+  cv.classList.add('cand-open');
+  cv.classList.remove('side-force-on');
+  document.body.classList.remove('chatconv-open');
+  panel.hidden = false;
+  var poolBtn = document.getElementById('chatCandPoolBtn');
+  if(poolBtn) poolBtn.onclick = function(){ chatOpenFullProfile(cid); };
+  try{ if(typeof _flushAutoSave === 'function') await _flushAutoSave(); }catch(e){}
+  await pick(cid);
+  if(seq !== CHAT_CAND_SEQ || CHAT_CAND_ID !== cid) return;
+  var title = panel.querySelector('.chat-cand-topbar b');
+  if(title) title.textContent = '完整档案 · ' + ((CUR_DETAIL && CUR_DETAIL.name) || name || ('#' + cid));
+}
+document.addEventListener('click', function(ev){
+  var el = ev.target && ev.target.closest ? ev.target.closest('[data-chat-cand]') : null;
+  if(!el) return;
+  ev.preventDefault();
+  openChatCandidate(Number(el.getAttribute('data-chat-cand') || 0),
+                    el.getAttribute('data-chat-cand-name') || '');
+});
 function newChat(){
   var wasBusy = leaveRunningChat();
   CHAT_CONV_ID = newConvId();
@@ -13526,6 +13673,7 @@ function renderChatMessages(hmsgs){
       node.insertAdjacentHTML('beforeend', continueRowHtml(m.metrics));
     }
     if(m.run_id) node.setAttribute('data-run-id', m.run_id);
+    if(m.role === 'assistant') renderMsgCandidateRefs(node, m);
     addMsgActions(node, m.role);
   });
   CHAT = (hmsgs || []).map(function(x){ return {role: x.role, content: x.content}; });
@@ -13832,6 +13980,7 @@ function renderAgentResult(holder, r, q){
     holder.insertAdjacentHTML('beforeend',
       '<div class="src-line">数据来源：' + srcs + '</div>');
   }
+  renderMsgCandidateRefs(holder, r);
   if(r.trace && r.trace.length){
     /* 工具轨迹**默认折叠** —— HR 不关心函数名和 JSON 参数。
        但有 [已拦截] 时**默认展开**：那是"这件事没做"的原因，不能藏起来。 */
@@ -14883,10 +15032,17 @@ function renderProposalCards(holder, props){
         '</div>' + ch +
         (pending
           ? '<div class="proprow-a">' +
+              (p.candidate_id ? '<button class="btn sm" data-chat-cand="' + Number(p.candidate_id) +
+                '" data-chat-cand-name="' + esc(p.candidate_name || p.name || '') +
+                '">看档案</button>' : '') +
               '<button class="btn primary sm" data-prop="' + esc(pid) + '" data-d="approve">同意执行</button>' +
               '<button class="btn sm" data-prop="' + esc(pid) + '" data-d="reject">拒绝</button>' +
             '</div>'
-          : '<div class="proprow-a"><span class="proprow-st">' + esc(st) + '</span></div>') +
+          : '<div class="proprow-a">' +
+              (p.candidate_id ? '<button class="btn sm" data-chat-cand="' + Number(p.candidate_id) +
+                '" data-chat-cand-name="' + esc(p.candidate_name || p.name || '') +
+                '">看档案</button>' : '') +
+              '<span class="proprow-st">' + esc(st) + '</span></div>') +
         '</div>';
     }) +
     (showBatch

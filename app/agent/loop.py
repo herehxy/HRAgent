@@ -786,6 +786,46 @@ def _result_brief(result: str) -> str:
     return str(result or "")[:160]
 
 
+def _candidate_refs_of_result(result: str) -> list[dict]:
+    """从工具结果里提取本轮涉及的候选人（id + 姓名），供对话里直接打开右侧档案。
+
+    只认带 `candidate_id`（或 candidate_name）的对象，避免把岗位 id/普通列表项误当人；
+    上限 12 个，保持顺序去重。
+    """
+    try:
+        data = json.loads(result)
+    except (TypeError, ValueError):
+        return []
+    refs: list[dict] = []
+    seen: set[int] = set()
+
+    def _walk(x, depth: int = 0) -> None:
+        if depth > 6 or len(refs) >= 12:
+            return
+        if isinstance(x, dict):
+            cid = x.get("candidate_id")
+            if cid in (None, ""):
+                cid = x.get("cid")
+            name = x.get("name") or x.get("candidate_name")
+            if cid not in (None, "") and name:
+                try:
+                    cid_i = int(cid)
+                except (TypeError, ValueError):
+                    cid_i = 0
+                nm = str(name).strip()
+                if cid_i > 0 and nm and cid_i not in seen:
+                    seen.add(cid_i)
+                    refs.append({"id": cid_i, "name": nm[:40]})
+            for v in x.values():
+                _walk(v, depth + 1)
+        elif isinstance(x, list):
+            for v in x[:120]:
+                _walk(v, depth + 1)
+
+    _walk(data)
+    return refs
+
+
 def _calls_signature(calls: list[dict]) -> str:
     """一组工具调用的规范化指纹：用于识别“两轮都在做同一件事”。"""
     items = []
@@ -1364,6 +1404,7 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 _tool_cache.clear()
             # v1.13.9：邮件草稿要**完整**带回（正文会被 900 字截断，
             # 截断了前端就渲染不出卡片）；其余工具仍然只留摘要。
+            _refs = _candidate_refs_of_result(result)
             trace.append({"tool": fn, "args": p["args"],
                           "result": (result if fn in _FULL_RESULT_TOOLS else result[:900]),
                           "tool_label": _TOOL_LABEL.get(fn, fn),
@@ -1372,11 +1413,12 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                           # 在截断前把 ok / download 记下来。
                           "ok": ok,
                           "download": _download_of({"result": result}),
+                          "refs": _refs,
                           "disabled": fn in DISABLED_TOOLS,
                           "cached": bool(p.get("_cached") or p.get("_dup_of"))})
             _emit({"type": "tool_result", "id": p["tc"].get("id", ""),
                    "tool": fn, "tool_label": _TOOL_LABEL.get(fn, fn),
-                   "ok": ok, "summary": _result_brief(result)})
+                   "ok": ok, "summary": _result_brief(result), "refs": _refs})
             # 长任务进度卡必须随工具结束一起收尾：否则工具已经返回、
             # 模型正在写答复，界面还留着一条“正在处理”的 indeterminate 进度条。
             ctx.progress = {}
@@ -1812,6 +1854,14 @@ def _proposal_brief(p: dict, conn=None) -> dict:
                     (aid,)).fetchone()
                 if row:
                     cid = _as_int(row["candidate_id"])
+    cname = None
+    if cid and conn is not None:
+        try:
+            row = conn.execute("SELECT name FROM candidates WHERE id=?", (cid,)).fetchone()
+            if row:
+                cname = row["name"]
+        except Exception:                                  # noqa: BLE001
+            cname = None
     return {"proposal_id": p["id"], "tool": p["tool"],
             # v1.25：给卡片一个**中文名**。原来显示的是 `set_stage` 这种函数名，
             # HR 不需要看懂代码标识符。取不到就回落到原名，不至于空白。
@@ -1821,6 +1871,7 @@ def _proposal_brief(p: dict, conn=None) -> dict:
             # 状态必须带出来：历史回放里已执行/已拒绝的提案不能还显示可点的按钮。
             "status": p.get("status") or "待确认",
             "candidate_id": cid,
+            "candidate_name": cname,
             # v1.25：结构化前后值，让 HR 在卡片上就能核对完，不必跳去档案页盲签。
             "changes": _proposal_changes(p, a if isinstance(a, dict) else {}, conn)}
 
@@ -2031,6 +2082,7 @@ def _finalize(ctx: ToolCtx, question: str, answer: str, trace: list[dict], mode:
                             "tool_label": t.get("tool_label"),
                             "recovered": bool(t.get("recovered")),
                             "result_brief": _result_brief(t.get("result") or ""),
+                            "refs": t.get("refs") or [],
                             **({"proposal_id": _pid} if (_pid := _proposal_id_of(t)) else {}),
                             **({"draft": _draft_of(t)} if _draft_of(t) else {}),
                             **({"download": _dl} if (_dl := _download_of(t)) else {})}
@@ -2191,6 +2243,7 @@ def _rule_answer(question: str, ctx: ToolCtx, reason: str = "",
             out = {"error": str(exc)}
         if trace is not None:
             trace.append({"tool": name, "args": args, "result": raw[:900],
+                          "refs": _candidate_refs_of_result(raw),
                           "write": name in WRITE_TOOLS,
                           "disabled": name in DISABLED_TOOLS})
         return out

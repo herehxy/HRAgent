@@ -555,6 +555,22 @@ class AgentLoopGuardTest(unittest.TestCase):
             "已提交待确认提案。", [
                 {"tool": "bulk_assign_job", "write": True, "ok": True}]))
 
+    def test_candidate_refs_extracted_from_tool_results(self):
+        import json
+        raw = json.dumps({"items": [
+            {"candidate_id": 814, "name": "岳博津", "school": "陕西工业职业技术大学"},
+            {"candidate_id": 827, "name": "刘思园"},
+            {"candidate_id": 814, "name": "岳博津"},       # 重复去重
+            {"candidate_id": 0, "name": "无效"},
+            {"candidate_id": 900, "name": ""},
+        ]}, ensure_ascii=False)
+        refs = loop._candidate_refs_of_result(raw)
+        self.assertEqual(refs, [
+            {"id": 814, "name": "岳博津"},
+            {"id": 827, "name": "刘思园"},
+        ])
+        self.assertEqual(loop._candidate_refs_of_result("not json"), [])
+
 
 
 class ModelErrorTextTest(unittest.TestCase):

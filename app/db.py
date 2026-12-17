@@ -6631,11 +6631,20 @@ def card_for_proposal(conn: sqlite3.Connection, pid: int) -> dict | None:
                     "SELECT candidate_id FROM applications WHERE id=?", (aid,)).fetchone()
                 if row:
                     cid = _as_int(row["candidate_id"])
+    cname = None
+    if cid:
+        try:
+            _cn = conn.execute("SELECT name FROM candidates WHERE id=?", (cid,)).fetchone()
+            if _cn:
+                cname = _cn["name"]
+        except Exception:                                  # noqa: BLE001
+            cname = None
     return {"proposal_id": p["id"], "tool": p["tool"],
             "tool_label": TOOL_LABEL.get(p["tool"], p["tool"]),
             "summary": p["summary"], "risk": p["risk"],
             "status": p["status"],            # 待确认 / 已执行 / 已拒绝
             "candidate_id": cid,
+            "candidate_name": cname,
             "changes": proposal_changes(conn, p)}
 
 

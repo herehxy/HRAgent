@@ -8883,4 +8883,100 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   .mail-inbox-search{max-width:none;width:100%;order:3}
 }
 
+/* 81. 智能助手页：右侧候选人档案面板（打开时自动折叠左右两侧侧边栏） */
+#chatView{position:relative}
+.chat-cand-panel{display:none;flex-direction:column;min-width:0;min-height:0;
+  background:var(--surface);border-left:1px solid var(--line);overflow:hidden}
+.chat-cand-panel[hidden]{display:none!important}
+#chatView#chatView.on.cand-open{
+  grid-template-columns:minmax(0,1fr) minmax(520px,54%)!important;
+}
+#chatView#chatView.on.cand-open .chatconv,
+#chatView#chatView.on.cand-open .chatside,
+#chatView#chatView.on.cand-open .chathead-side,
+#chatView#chatView.on.cand-open .chatmobhead,
+#chatView#chatView.on.cand-open .chatconvmask{display:none!important}
+#chatView#chatView.on.cand-open .chat-cand-panel{display:flex}
+.chat-cand-topbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:8px 12px 8px 16px;border-bottom:1px solid var(--line);background:var(--surface)}
+.chat-cand-topbar b{font-size:calc(13px * var(--ui-fs, 1));font-weight:600;color:var(--ink-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.chat-cand-tb-acts{display:flex;align-items:center;gap:6px;flex:none}
+.chat-cand-detail-host{flex:1;min-height:0;overflow:hidden;display:flex;min-width:0}
+#chatCandPanel #detail{
+  flex:1;width:100%;min-width:0;min-height:0;height:100%;overflow-y:auto;
+  padding:0 20px 34px;background:var(--surface);box-sizing:border-box;
+}
+#chatCandPanel #detail.cockpit-on{display:block!important}
+#chatCandPanel #detail > .cockpit-side{display:none!important}
+#chatCandPanel #detail .profile-layout{grid-template-columns:1fr!important}
+#chatCandPanel #detail > *{max-width:none!important}
+#chatCandPanel #detail .pinned-tabs{margin:0 -20px!important;padding:8px 20px!important}
+#chatCandPanel #detail .dhead.profile-head{margin-top:10px!important}
+@media (max-width:980px){
+  #chatCandPanel #detail{padding:0 14px 28px}
+  #chatCandPanel #detail .pinned-tabs{margin:0 -14px!important;padding:8px 14px!important}
+}
+/* 四六级通过高亮：原先 .honosec .cetrow.cet-pass 的选择器优先级低于
+   #detail .ev / .profile-layout .ev，导致背景/圆角/内边距被覆盖成透明、
+   方角、左贴边（只剩绿色边框看起来像坏掉的输入框）。这里用更高优先级恢复。 */
+#detail .honosec .ev:not(.cetrow){
+  background:var(--ground);border:1px solid var(--line-soft);border-left:1px solid var(--line-soft);
+  border-radius:12px;padding:12px 14px;
+}
+#detail .honosec .ev.cetrow{
+  background:var(--surface-2);border:0;border-left:0;border-radius:6px;padding:8px 12px;
+}
+#detail .honosec .ev.cetrow.cet-pass{
+  background:var(--ok-soft);border:1px solid var(--ok-line);border-left:1px solid var(--ok-line);
+  border-radius:10px;padding:8px 12px;
+}
+.chat-cand-head{flex:none;display:flex;align-items:center;gap:12px;padding:14px 16px;
+  border-bottom:1px solid var(--line);background:var(--surface)}
+.chat-cand-av{width:48px;height:48px;border-radius:12px;overflow:hidden;flex:none;
+  background:var(--surface-2);display:flex;align-items:center;justify-content:center;
+  font-size:calc(18px * var(--ui-fs, 1));font-weight:700;color:var(--ink-2)}
+.chat-cand-av img{width:100%;height:100%;object-fit:cover;display:block}
+.chat-cand-headmain{min-width:0;flex:1}
+.chat-cand-name{font-size:calc(16px * var(--ui-fs, 1));font-weight:700;color:var(--ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-cand-sub{font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3);margin-top:2px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-cand-x{flex:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--line);
+  background:var(--surface);color:var(--ink-3);font-size:18px;line-height:1;cursor:pointer}
+.chat-cand-x:hover{background:var(--surface-2);color:var(--ink)}
+.chat-cand-body{flex:1;min-height:0;overflow-y:auto;padding:14px 16px 28px;
+  display:flex;flex-direction:column;gap:12px}
+.chat-cand-card{background:var(--ground);border:1px solid var(--line-soft);
+  border-radius:12px;padding:12px 14px;min-width:0}
+.chat-cand-card h4{margin:0 0 9px;font-size:calc(12.5px * var(--ui-fs, 1));
+  font-weight:600;color:var(--ink-3)}
+.chat-cand-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.chat-cand-ctl > label{font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-3);flex:none;min-width:42px}
+.chat-cand-ctl select{height:32px;min-width:130px;max-width:100%;border:1px solid var(--line);
+  border-radius:8px;background:var(--surface);color:var(--ink);padding:0 8px;
+  font-size:calc(13px * var(--ui-fs, 1))}
+.chat-cand-ctl .seg{flex-wrap:wrap}
+.chat-cand-row{display:flex;align-items:flex-start;gap:10px;padding:5px 0;
+  font-size:calc(13px * var(--ui-fs, 1));line-height:1.5}
+.chat-cand-row .k{color:var(--ink-3);flex:none;min-width:62px}
+.chat-cand-row .v{color:var(--ink);min-width:0;word-break:break-word;text-align:right;flex:1}
+.chat-cand-note textarea{width:100%;box-sizing:border-box;min-height:84px;resize:vertical;
+  border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);
+  padding:9px 10px;font-size:calc(13px * var(--ui-fs, 1));line-height:1.55;font-family:inherit}
+.chat-cand-note textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.chat-cand-note-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
+.chat-cand-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.msg-cands{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px}
+.msg-cands-lbl{font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3)}
+.msg-cand-chip{display:inline-flex;align-items:center;gap:3px;height:28px;padding:0 10px;
+  border-radius:999px;border:1px solid var(--accent-line);background:var(--accent-soft);
+  color:var(--accent-ink);font-size:calc(12.5px * var(--ui-fs, 1));font-weight:500;cursor:pointer}
+.msg-cand-chip:hover{background:var(--accent-hi)}
+@media (max-width:980px){
+  #chatView#chatView.on.cand-open{grid-template-columns:1fr!important}
+  #chatView#chatView.on.cand-open .chatwrap{display:none!important}
+  #chatView#chatView.on.cand-open .chat-cand-panel{border-left:0}
+}
+
 """
