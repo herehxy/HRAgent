@@ -12597,7 +12597,8 @@ function renderChatBrief(br){
     (br.source === 'rule' ? ' · 规则排序' : '') + '</div>' +
     items.map(function(p){
       var q = '帮我处理：' + (p.title || '') +
-        (p.why ? '（' + p.why + '）' : '');
+        (p.why ? '（' + p.why + '）' : '') +
+        (p.action ? '。参考建议动作：' + p.action : '');
       return '<button class="cw-card cw-brief-card" data-q="' + esc(q) +
         '" data-brief-title="' + esc(p.title || '') + '">' +
         '<span class="cw-q">' + esc(p.title || '') + '</span>' +

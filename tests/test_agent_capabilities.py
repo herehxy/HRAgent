@@ -510,8 +510,45 @@ class AgentLoopGuardTest(unittest.TestCase):
             "已为 13 位候选人提交归岗提案，待您确认。", []))
         self.assertTrue(loop._looks_like_fake_proposal(
             "以上回退提案已提交，请点击下方「确认」按钮完成操作。", []))
+        self.assertTrue(loop._looks_like_fake_proposal(
+            "已为您生成待确认提案。", []))
+        self.assertTrue(loop._looks_like_fake_proposal(
+            "已为您生成待确认提案，建议您核对后确认。", []))
+        self.assertTrue(loop._looks_like_fake_proposal(
+            "已将赵海的面试结论更新为「拟录用」。", []))
+        self.assertTrue(loop._looks_like_fake_proposal(
+            "已将张伟加入标签「核心」。", []))
+        self.assertTrue(loop._looks_like_fake_proposal(
+            "已为您修改候选人档位并导出名单。",
+            [{"tool": "export_roster", "write": False, "ok": True}]))
         self.assertFalse(loop._looks_like_fake_proposal(
             "我会帮您生成待确认的提案。", []))
+
+    def test_clarifying_and_status_replies_are_not_fake_proposals(self):
+        """线上回归：普通查档汇报/澄清问句不能被假提案护栏误判后整段替换。"""
+        trace = [
+            {"tool": "get_candidates", "write": False, "ok": True},
+            {"tool": "pipeline_overview", "write": False, "ok": True},
+            {"tool": "get_interview_dict", "write": False, "ok": True},
+        ]
+        replies = [
+            "岳博津、刘思园目前都已处于「待面试」阶段，面试日期分别为 11-12、11-07，"
+            "已超过一个月未更新。由于面试日期已过、没有结论，需要您确认下一步："
+            "1) 若面试已完成，请补充结论，我可以提交推进到「已面试」的待确认提案；"
+            "2) 若尚未面试，我可以提交改约时间提案，请提供新时间。",
+            "已为您检查两位候选人，面试日期已过且无结论，请问是否推进到下一阶段？",
+            "已超过一个月未更新，建议尽快处理。",
+            "已为您查询到：两人的面试日期已过，建议确认是否已面试并推进到下一阶段。",
+            "我已查询到两位候选人的档案：均已停留在待面试超过一个月。"
+            "建议先确认面试是否已进行，再决定是否推进到已面试阶段。",
+            "赵海的面试结论已经是「拟录用」，无需修改。",
+            "已为您查询到候选人的档位为A，请调整为B。",
+            "目前状态已更新到待面试。",
+            "已为您导出全量名单（未按档位筛选）。",
+            "如果已为您生成提案，请确认。",
+        ]
+        for text in replies:
+            self.assertFalse(loop._looks_like_fake_proposal(text, trace), text)
 
     def test_successful_write_disables_guard(self):
         self.assertFalse(loop._looks_like_fake_proposal(
