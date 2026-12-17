@@ -8551,4 +8551,27 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   font-size:calc(13px * var(--ui-fs, 1));font-weight:600;color:var(--ink);letter-spacing:.01em;
 }
 
+
+
+/* 79. 导出完整预览弹窗：更大更宽，表格区域更高，减少横向/纵向滚动 */
+.dlg.outline-dlg-modal.export-preview-modal{
+  width:min(1280px, calc(100vw - 48px))!important;
+  max-width:calc(100vw - 48px)!important;
+  max-height:calc(100vh - 40px)!important;
+  padding:24px 28px!important;
+}
+.dlg.export-preview-modal #edDlgBody{overflow:hidden}
+.dlg.export-preview-modal .dlprev-dlg{display:flex;flex-direction:column;min-height:0}
+.dlg.export-preview-modal .dlprev-wrap{
+  max-height:calc(100vh - 230px)!important;min-height:340px;
+}
+.dlg.export-preview-modal .dlprev-table{
+  min-width:960px;font-size:calc(13px * var(--ui-fs, 1));
+}
+.dlg.export-preview-modal .dlprev-table th,
+.dlg.export-preview-modal .dlprev-table td{padding:8px 11px;max-width:420px}
+.dlg.export-preview-modal .dlprev-sub{font-size:calc(13px * var(--ui-fs, 1))}
+.dlg.export-preview-modal .dlprev-actions{margin-top:14px;flex:0 0 auto}
+.dlg.export-preview-modal .dlprev-actions .btn{height:34px!important;padding:0 16px!important;font-size:calc(13px * var(--ui-fs, 1))!important}
+
 """

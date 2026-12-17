@@ -13039,7 +13039,7 @@ function openExportPreview(item){
       '<button class="btn" onclick="closeProgDlg()">关闭</button>' +
     '</div>');
   var dlg = document.querySelector('#mask .dlg');
-  if(dlg) dlg.classList.add('outline-dlg-modal');
+  if(dlg){ dlg.classList.add('outline-dlg-modal'); dlg.classList.add('export-preview-modal'); }
 }
 function copyExportPreview(){
   var item = window.__PREVIEW_ITEM;
