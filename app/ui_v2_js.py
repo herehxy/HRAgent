@@ -1429,39 +1429,55 @@ function _classifyProp(p){
 function _normalizeTodoItem(x){
   var cat = String(x.category || '').trim();
   var text = String(x.title || '') + ' ' + String(x.why || '') + ' ' + String(x.action || '');
-  if(!cat){
-    if(/面试|offer|签约|初筛通过|投递管道|停滞/i.test(text)) cat = 'interview_flow';
+  var stage = String(x.stage || '').trim();
+  if(!cat || (cat === 'interview_flow' && !stage && /定岗|归岗|无岗位|未定岗/.test(text))){
+    if(/定岗|归岗|无岗位|未定岗/.test(text)) cat = 'pending_job';
+    else if(/面试|offer|签约|初筛通过|投递管道|停滞|去留/i.test(text)) cat = 'interview_flow';
     else if(/A\s*档|高分|档位/i.test(text)) cat = 'tier_a';
-    else if(/岗位|归岗/.test(text)) cat = 'pending_job';
     else if(/缺失|补齐|补信息|联系方式/.test(text)) cat = 'info_missing';
     else if(/新投递/.test(text)) cat = 'new_backlog';
-    else cat = 'interview_flow';
+    else cat = cat || 'interview_flow';
+  }
+  if(!stage && cat === 'interview_flow'){
+    if(/已面试/.test(text)) stage = '已面试';
+    else if(/待面试|安排.*面试|约面/.test(text)) stage = '待面试';
+    else if(/初筛通过|初筛后/.test(text)) stage = '初筛通过';
+    else if(/offer|签约|录用/i.test(text)) stage = 'Offer/签约';
+    else if(/待入职|入职/.test(text)) stage = '待入职';
   }
   var metaMap = {
-    interview_flow: {label: '流程', prio: 'high', act: 'pipeline', cls: 'tag-amber'},
-    tier_a: {label: '高匹配', prio: 'high', act: 'tier_a', cls: 'tag-blue'},
-    pending_job: {label: '待归岗', prio: 'normal', act: 'assign_job', cls: 'tag-muted'},
+    interview_flow: {label: '流程跟进', prio: 'high', act: 'pipeline', cls: 'tag-amber'},
+    tier_a: {label: '高匹配 A 档', prio: 'high', act: 'tier_a', cls: 'tag-blue'},
+    pending_job: {label: '待定岗', prio: 'high', act: 'assign_job', cls: 'tag-indigo'},
     info_missing: {label: '补资料', prio: 'normal', act: 'review', cls: 'tag-muted'},
     new_backlog: {label: '积压', prio: 'normal', act: 'screen_new', cls: 'tag-muted'},
     pending_confirm: {label: '待定档', prio: 'normal', act: 'confirm_tier', cls: 'tag-muted'}
   };
   var m = metaMap[cat] || metaMap.interview_flow;
-  var shortLabel = x.stage ? String(x.stage) : m.label;
+  var shortLabel = stage || m.label;
+  var tagCls = m.cls;
+  if(stage === '初筛通过') tagCls = 'tag-blue';
+  else if(stage === '待面试' || stage === '已面试') tagCls = 'tag-amber';
+  else if(stage === 'Offer/签约' || stage === '待入职') tagCls = 'tag-green';
+  var names = (x.names || []).filter(Boolean);
+  var cids = (x.candidate_ids || []).map(Number).filter(Boolean);
+  var cnt = Number(x.count || 0) || names.length;
+  var actType = (cat === 'pending_job') ? 'assign_job' : (x.action_type || m.act);
   return {
     raw: x,
     cat: cat,
     label: shortLabel,
     priority: x.priority || m.prio,
     important: (x.priority || m.prio) === 'high',
-    actionType: x.action_type || m.act,
-    cls: m.cls,
+    actionType: actType,
+    cls: tagCls,
     title: String(x.title || ''),
     why: String(x.why || ''),
     action: String(x.action || ''),
-    names: (x.names || []).filter(Boolean),
-    cids: (x.candidate_ids || []).map(Number).filter(Boolean),
-    count: Number(x.count || 0),
-    stage: String(x.stage || '')
+    names: names,
+    cids: cids,
+    count: cnt,
+    stage: stage
   };
 }
 
@@ -1525,20 +1541,17 @@ function _ovTodoCardHtml(item, idx){
     }).join('') + (item.count > 6 ? '<span class="ov-chip-more">等 ' + item.count + ' 人</span>' : '') + '</div>';
   }
   var firstCid = item.cids[0] || 0;
-  var single = (item.count === 1 || item.names.length === 1) && firstCid > 0;
+  var firstName = item.names[0] || '';
+  var firstNameJs = JSON.stringify(firstName).replace(/"/g, '&quot;');
+  var single = (item.count === 1 || item.names.length === 1);
   var btns = '';
-  if(item.actionType === 'pipeline'){
-    /* 流程节点按人处理：多人时直接点上方姓名进入档案；仅单人时给出针对该人的快捷动作 */
-    if(single){
-      if(item.stage === '已面试'){
-        btns = '<button type="button" class="btn sm primary" onclick="openInterviewReview(' + firstCid + ')">整理面评</button>' +
-               '<button type="button" class="btn sm" onclick="mailFor(' + firstCid + ')">写邮件</button>';
-      }else if(item.stage === '初筛通过' || item.stage === '待面试'){
-        btns = '<button type="button" class="btn sm primary" onclick="mailFor(' + firstCid + ')">发面试沟通邮件</button>' +
-               '<button type="button" class="btn sm" onclick="getOutline(' + firstCid + ')">面试提纲</button>';
-      }else{
-        btns = '<button type="button" class="btn sm primary" onclick="mailFor(' + firstCid + ')">写邮件跟进</button>';
-      }
+  if(item.actionType === 'assign_job'){
+    if(firstCid || firstName){
+      btns = '<button type="button" class="btn sm primary" onclick="_ovOpenCandidate(' + firstCid + ',' + firstNameJs + ')">' +
+               (single ? '去指定岗位' : ('去定岗 · ' + esc(firstName))) + '</button>' +
+             (firstCid ? '<button type="button" class="btn sm" onclick="mailFor(' + firstCid + ')">写邮件</button>' : '');
+    }else{
+      btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'ALL\', false)">去人才库定岗</button>';
     }
   }else if(item.actionType === 'tier_a'){
     btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'A\', false)">查看全部 A 档</button>';
@@ -1546,6 +1559,31 @@ function _ovTodoCardHtml(item, idx){
     btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'REVIEW\', false)">去待复核列表</button>';
   }else if(item.actionType === 'screen_new'){
     btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'ALL\', false)">去集中初筛</button>';
+  }else if(item.actionType === 'confirm_tier'){
+    btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'ALL\', false)">去确认档位</button>';
+  }else{
+    /* pipeline / 流程跟进：单人与多人均提供直接可执行动作，避免卡片底部留空 */
+    if(firstCid){
+      if(item.stage === '已面试'){
+        btns = '<button type="button" class="btn sm primary" onclick="openInterviewReview(' + firstCid + ')">' +
+                 (single ? '整理面评' : ('整理面评 · ' + esc(firstName))) + '</button>' +
+               '<button type="button" class="btn sm" onclick="mailFor(' + firstCid + ')">写邮件</button>' +
+               '<button type="button" class="btn sm" onclick="_ovOpenCandidate(' + firstCid + ',' + firstNameJs + ')">看档案</button>';
+      }else if(item.stage === '初筛通过' || item.stage === '待面试'){
+        btns = '<button type="button" class="btn sm primary" onclick="mailFor(' + firstCid + ')">' +
+                 (single ? '发面试邮件' : ('联系 ' + esc(firstName))) + '</button>' +
+               '<button type="button" class="btn sm" onclick="_ovOpenCandidate(' + firstCid + ',' + firstNameJs + ')">看档案</button>' +
+               (single ? '<button type="button" class="btn sm" onclick="getOutline(' + firstCid + ')">面试提纲</button>' : '');
+      }else{
+        btns = '<button type="button" class="btn sm primary" onclick="mailFor(' + firstCid + ')">' +
+                 (single ? '写邮件跟进' : ('联系 ' + esc(firstName))) + '</button>' +
+               '<button type="button" class="btn sm" onclick="_ovOpenCandidate(' + firstCid + ',' + firstNameJs + ')">看档案</button>';
+      }
+    }else if(firstName){
+      btns = '<button type="button" class="btn sm primary" onclick="_ovOpenCandidate(0,' + firstNameJs + ')">查看 ' + esc(firstName) + ' 档案</button>';
+    }else{
+      btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'ALL\', false)">去人才库处理</button>';
+    }
   }
   return '<div class="ov-tcard ' + (item.important ? 'is-high' : 'is-minor') + ' cat-' + esc(item.cat) + '">' +
     '<div class="ov-tcard-top">' +
@@ -1615,6 +1653,18 @@ function dismissOvTodo(idx){
 
 function setOvFilter(key){
   window.OV_FILTER = key || 'important';
+  window.OV_PROP_PAGE = 1;
+  renderOverviewTodoCenter();
+}
+function setOvPropPage(page){
+  window.OV_PROP_PAGE = Math.max(1, Number(page) || 1);
+  renderOverviewTodoCenter();
+  var pl = document.querySelector('#ovTodoCenter .ov-plist');
+  if(pl) pl.scrollTop = 0;
+}
+function toggleOvPropImp(){
+  window.OV_PROP_ONLY_IMP = !window.OV_PROP_ONLY_IMP;
+  window.OV_PROP_PAGE = 1;
   renderOverviewTodoCenter();
 }
 
@@ -1701,24 +1751,39 @@ function renderOverviewTodoCenter(){
 
   var propHtml = '';
   if(showProps.length){
-    var visIds = showProps.map(function(x){ return x.p.id; });
-    var curLabel = (tabs.filter(function(tb){ return tb.k === filter; })[0] || {}).t || '提案';
-    var MAX_SHOW = 25;
-    var sliced = showProps.slice(0, MAX_SHOW);
+    var onlyImp = !!window.OV_PROP_ONLY_IMP && impProps.length > 0;
+    var filteredProps = onlyImp ? impProps : showProps;
+    var visIds = filteredProps.map(function(x){ return x.p.id; });
+    var curLabel = onlyImp ? '重要提案' : ((tabs.filter(function(tb){ return tb.k === filter; })[0] || {}).t || '提案');
+    var PAGE_SIZE = 15;
+    var totalPages = Math.max(1, Math.ceil(filteredProps.length / PAGE_SIZE));
+    var curPage = Math.min(totalPages, Math.max(1, Number(window.OV_PROP_PAGE || 1)));
+    window.OV_PROP_PAGE = curPage;
+    var start = (curPage - 1) * PAGE_SIZE;
+    var sliced = filteredProps.slice(start, start + PAGE_SIZE);
+    var impToggle = (impProps.length > 0 && lowValProps.length > 0)
+      ? '<button type="button" class="btn sm' + (onlyImp ? ' primary' : '') + '" onclick="toggleOvPropImp()">' +
+          (onlyImp ? ('仅看重要（' + impProps.length + '）') : ('只看重要（' + impProps.length + '）')) + '</button>'
+      : '';
+    var pagerHtml = totalPages > 1
+      ? '<div class="ov-pager">' +
+          '<button type="button" class="btn sm" onclick="setOvPropPage(' + (curPage - 1) + ')"' + (curPage <= 1 ? ' disabled' : '') + '>上一页</button>' +
+          '<span class="ov-pager-info">第 ' + curPage + ' / ' + totalPages + ' 页 · 共 ' + filteredProps.length + ' 条</span>' +
+          '<button type="button" class="btn sm" onclick="setOvPropPage(' + (curPage + 1) + ')"' + (curPage >= totalPages ? ' disabled' : '') + '>下一页</button>' +
+        '</div>'
+      : '';
     propHtml = '<div class="ov-sec-block ov-props">' +
       '<div class="ov-sec-h">' +
-        '<span id="propCount">待确认提案（' + showProps.length + '）</span>' +
+        '<span id="propCount">待确认提案（' + filteredProps.length + '）</span>' +
         '<span class="pacts">' +
+          impToggle +
           '<button type="button" class="btn sm" data-ov-decide="approve" data-ids="' + esc(JSON.stringify(visIds)) +
             '" data-label="' + esc(curLabel) + '">全部同意</button>' +
           '<button type="button" class="btn sm" data-ov-decide="reject" data-ids="' + esc(JSON.stringify(visIds)) +
             '" data-label="' + esc(curLabel) + '">全部拒绝</button>' +
         '</span></div>' +
       '<div class="ov-plist">' + sliced.map(function(x){ return _ovPropCardHtml(x.p, x.m); }).join('') +
-        (showProps.length > MAX_SHOW
-          ? '<div class="ov-pmore hint">还有 ' + (showProps.length - MAX_SHOW) + ' 条</div>'
-          : '') +
-      '</div></div>';
+      '</div>' + pagerHtml + '</div>';
   }
 
   var emptyHtml = '';

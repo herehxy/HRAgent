@@ -55,6 +55,9 @@ MANAGE_ACTIONS: dict[str, dict[str, str]] = {
         "bulk_initial_pass": "bulk_initial_pass",
         "bulk_assign_job": "bulk_assign_job",
         "set_sign_status": "set_sign_status",
+        "set_outcome": "set_stage",
+        "set_interview_outcome": "set_stage",
+        "set_interview_info": "set_interview_info",
         "route_pending": "route_pending", "manage_avatar": "manage_avatar",
     },
     "manage_job": {
@@ -127,7 +130,7 @@ DISABLED_TOOLS = {"send_email", "send_message", "export_external", "delete_candi
 
 READ_TOOLS = {"search_candidates", "get_candidate", "get_candidates", "pool_stats", "search_by_skills",
               "semantic_search", "similar_candidates", "pipeline_overview",
-              "mailbox_status", "list_audit", "list_import_history", "list_proposals",
+              "mailbox_status", "list_inbox_mails", "list_audit", "list_import_history", "list_proposals",
               "explain_grade", "import_diagnostics", "daily_brief",
               "assistant_capabilities", "job_detail",
               "list_jobs",
@@ -457,6 +460,12 @@ TOOL_SPECS = [
           "招聘管道总览：各阶段人数、停留超过 15 天的积压、来源渠道分布。"),
     _spec("mailbox_status",
           "查看招聘邮箱抓取状态：模式、收信总数、待处理数、最近收到的邮件、抓取配置。"),
+    _spec("list_inbox_mails",
+          "查看邮件 Agent 的收件箱分类与高优来信（面试改期、Offer 接受/拒绝、候选人咨询、补充材料、简历投递等）。"
+          "回答『最近收到了哪些重要邮件 / 有没有候选人改期或回复 Offer』用这个。",
+          {"intent": {"type": "string",
+                      "description": "可选过滤：important（全部高优来信）/ reschedule / offer_accept / offer_decline / inquiry / supplement / application / all"},
+           "limit": {"type": "integer", "description": "返回条数，默认 15，最多 40"}}),
     _spec("list_audit",
           "查询操作审计日志（谁在何时改了什么）。可指定 entity（candidate/application/proposal）与 id。",
           {"entity": {"type": "string"}, "entity_id": {"type": "string"},
@@ -2453,9 +2462,48 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             return _err(f"未知 action：{action or '（空）'}",
                         hint="可用 action：" + "、".join(sorted(mapping)))
         payload = args.get("payload")
+        if isinstance(payload, str):
+            try:
+                _parsed = json.loads(payload)
+                if isinstance(_parsed, dict):
+                    payload = _parsed
+            except Exception:  # noqa: BLE001
+                payload = None
         if not isinstance(payload, dict):
-            payload = {k: v for k, v in args.items()
-                       if k not in ("action", "payload")}
+            payload = {}
+        else:
+            payload = dict(payload)
+        for k, v in args.items():
+            if k not in ("action", "payload") and k not in payload:
+                payload[k] = v
+        # 统一字段别名容错，减少模型传近义参数名导致整轮写操作失败
+        if "candidate_id" not in payload:
+            for _ck in ("candidate", "candidate_name", "name"):
+                if payload.get(_ck) is not None and target in (
+                    "set_stage", "set_tier", "add_tag", "add_note",
+                    "update_candidate_fields", "reanalyze_candidate",
+                    "assign_job", "unassign_job", "suggest_job",
+                    "mark_review", "set_archive", "split_candidate",
+                    "set_sign_status", "set_interview_info", "manage_avatar",
+                ):
+                    payload["candidate_id"] = payload[_ck]
+                    break
+        if "note" not in payload and target in ("add_note", "set_tier", "update_candidate_fields"):
+            for _nk in ("content", "text", "remark", "memo", "comment"):
+                if payload.get(_nk):
+                    payload["note"] = payload[_nk]
+                    break
+        if "tag" not in payload and target == "add_tag":
+            _tv = payload.get("label") or payload.get("tag_name") or payload.get("tags")
+            if isinstance(_tv, list):
+                _tv = "、".join(str(x).strip() for x in _tv if str(x).strip())
+            if _tv:
+                payload["tag"] = str(_tv).strip()
+        if "title" not in payload and "job_id" not in payload and target in ("set_job_active", "update_job_info"):
+            for _jk in ("job", "job_title", "job_name"):
+                if payload.get(_jk):
+                    payload["title"] = payload[_jk]
+                    break
         return execute(target, payload, ctx, progress=progress)
 
     conn = db.connect(ctx.db_path)
@@ -3232,6 +3280,50 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                            for m in last],
                 "dedup_layers": ["message_id（邮件层）", "SHA256 附件（文件层）", "identity_key（内容层）"],
             })
+
+        if name == "list_inbox_mails":
+            _intent = str(args.get("intent") or "important").strip().lower()
+            _lim = max(1, min(int(args.get("limit") or 15), 40))
+            _hi = ("reschedule", "offer_accept", "offer_decline", "inquiry", "supplement")
+            where = "1=1"
+            params: list = []
+            if _intent == "important":
+                where = "a.intent IN (" + ",".join("?" * len(_hi)) + ")"
+                params.extend(_hi)
+            elif _intent and _intent != "all":
+                where = "a.intent = ?"
+                params.append(_intent)
+            try:
+                rows = conn.execute(
+                    "SELECT a.message_id, a.intent, a.intent_label, a.summary, a.todo_json, "
+                    "a.candidate_id, a.candidate_name, a.proposal_id, m.from_addr, m.subject, m.received_at "
+                    "FROM mail_agent_analysis a "
+                    "JOIN email_messages m ON m.message_id = a.message_id "
+                    f"WHERE {where} ORDER BY m.received_at DESC LIMIT ?",
+                    (*params, _lim),
+                ).fetchall()
+            except Exception:  # noqa: BLE001
+                rows = []
+            items_out = []
+            for r in rows:
+                try:
+                    _td = json.loads(r["todo_json"] or "{}") if r["todo_json"] else {}
+                except Exception:  # noqa: BLE001
+                    _td = {}
+                items_out.append({
+                    "message_id": r["message_id"],
+                    "intent": r["intent"],
+                    "intent_label": r["intent_label"] or "",
+                    "summary": r["summary"] or "",
+                    "suggested_action": _td.get("action") or "",
+                    "candidate_id": r["candidate_id"],
+                    "candidate_name": r["candidate_name"] or "",
+                    "from": r["from_addr"] or "",
+                    "subject": r["subject"] or "",
+                    "received_at": r["received_at"] or "",
+                    "proposal_id": r["proposal_id"],
+                })
+            return _ok({"intent": _intent, "count": len(items_out), "items": items_out})
 
         if name == "list_audit":
             # v4.0.17：审计记录只对系统管理员开放；本机模式视为单管理员。
@@ -4671,28 +4763,44 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                 if not app:
                     return _err(f"未找到投递 #{aid}")
             else:
-                cid, cerr = _resolve_cid(conn, args.get("candidate_id"))
+                _cid_ref = (args.get("candidate_id") or args.get("candidate")
+                            or args.get("name") or args.get("id"))
+                cid, cerr = _resolve_cid(conn, _cid_ref)
                 if cerr:
                     return _err(cerr["error"], cerr.get("hint"))
                 rows = conn.execute(
-                    "SELECT id FROM applications WHERE candidate_id=? ORDER BY id",
+                    "SELECT a.id, a.stage, COALESCE(j.title, '未定岗') AS job_title "
+                    "FROM applications a LEFT JOIN jobs j ON j.id = a.job_id "
+                    "WHERE a.candidate_id=? ORDER BY a.id",
                     (cid,)).fetchall()
                 if not rows:
                     return _err("这位候选人还没有投递记录，无法推进阶段")
                 if len(rows) > 1:
-                    names = "、".join("#%s" % r["id"] for r in rows)
+                    names = "、".join(
+                        "#%s（%s·%s）" % (r["id"], r["job_title"] or "未定岗", r["stage"] or "未设置")
+                        for r in rows
+                    )
                     return _err(
                         f"这位候选人有 {len(rows)} 条投递（{names}），需要指明哪一条",
                         hint="请告诉我要推进的是哪条投递（例如「推进投递 #%s」）"
                              % rows[0]["id"])
                 app = db.get_application(conn, rows[0]["id"])
                 aid = app["id"]
+            # 常见自然语言结论别名归一（只归一明确同义词，绝不猜测业务决定）
+            _oc_raw = (args.get("outcome") or args.get("interview_outcome") or "").strip()
+            _oc_alias = {
+                "通过": "拟录用", "面试通过": "拟录用", "录用": "拟录用", "建议录用": "拟录用",
+                "不通过": "不录用", "未通过": "不录用", "淘汰": "不录用", "拒绝": "不录用", "面试未通过": "不录用",
+                "签约": "已签约", "拒绝offer": "拒签", "放弃offer": "拒签",
+            }
+            outcome = _oc_alias.get(_oc_raw.lower(), _oc_raw) or None
             stage = (args.get("stage") or "").strip()
+            if not stage and outcome:
+                stage = (app.get("stage") or "").strip()
             if stage not in STAGES:
                 return _err(f"阶段取值非法：{stage}；只能是 {'/'.join(STAGES)}")
             # v1.29：结论标签。**在这一层就校验**（与 db.set_application_stage 同一口径）——
             # 让模型在"提案阶段"就知道打错了，而不是等 HR 点了确认才 500。
-            outcome = (args.get("outcome") or "").strip() or None
             # 同一阶段只改面试结论时，提案目标也要显示为「已面试」，确认后同口径落库。
             stage = stages_mod.auto_advance_stage(app.get("stage"), stage, outcome)
             if outcome and not stages_mod.outcome_allowed_from(app.get("stage"), stage, outcome):

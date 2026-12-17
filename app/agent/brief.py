@@ -193,14 +193,17 @@ def _rule_priorities(workload: dict) -> list[dict]:
 
 
 def _enrich_llm_priorities(raw_list: list[dict], workload: dict) -> list[dict]:
-    """为模型生成的待办自动补全分类标签、重要度、操作类型和候选人 ID。"""
+    """为模型生成的待办自动补全分类标签、阶段、重要度、操作类型和候选人 ID。"""
     items = workload.get("items") or {}
     name_to_cid: dict[str, int] = {}
+    name_to_stage: dict[str, str] = {}
     for bucket in items.values():
         for it in (bucket or []):
             nm = str(it.get("name") or "").strip()
             if nm and it.get("candidate_id"):
                 name_to_cid.setdefault(nm, int(it["candidate_id"]))
+            if nm and it.get("stage"):
+                name_to_stage.setdefault(nm, str(it["stage"]).strip())
 
     out: list[dict] = []
     for p in (raw_list or [])[:8]:
@@ -213,7 +216,9 @@ def _enrich_llm_priorities(raw_list: list[dict], workload: dict) -> list[dict]:
                                and any(k in text for k in ("A档", "A 档", "高分", "高匹配"))):
             continue
         if cat not in CATEGORY_META:
-            if any(k in text for k in ("面试", "Offer", "offer", "签约", "初筛通过", "停滞", "管道")):
+            if any(k in text for k in ("定岗", "归岗", "无岗位", "未定岗", "待指定岗位")):
+                cat = "pending_job"
+            elif any(k in text for k in ("面试", "Offer", "offer", "签约", "初筛通过", "停滞", "管道", "去留")):
                 cat = "interview_flow"
             elif any(k in text for k in ("岗位", "归岗")):
                 cat = "pending_job"
@@ -228,13 +233,28 @@ def _enrich_llm_priorities(raw_list: list[dict], workload: dict) -> list[dict]:
         if not names:
             names = [nm for nm in name_to_cid if nm in text][:6]
         cids = [name_to_cid.get(nm, 0) for nm in names]
+        stage = str(p.get("stage") or "").strip()
+        if not stage and cat == "interview_flow":
+            for nm in names:
+                if name_to_stage.get(nm):
+                    stage = name_to_stage[nm]
+                    break
+        if not stage and cat == "interview_flow":
+            for st_kw in ("已面试", "待面试", "初筛通过", "已发放offer", "待入职"):
+                if st_kw.lower() in text.lower():
+                    stage = st_kw
+                    break
         item = dict(p)
         item.setdefault("category", cat)
-        item.setdefault("category_label", label)
+        item.setdefault("category_label", stage or label)
         item.setdefault("priority", default_prio)
         item.setdefault("action_type", act_type)
+        if stage:
+            item["stage"] = stage
         item["names"] = names
         item["candidate_ids"] = cids
+        if names and not item.get("count"):
+            item["count"] = len(names)
         out.append(item)
     return out
 

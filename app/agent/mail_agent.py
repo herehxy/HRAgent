@@ -262,10 +262,19 @@ def _propose_todo(conn, mid: str, cls: dict, cand_id: int, cand_name: str,
     if not force and db.recent_proposal_exists(conn, dkey, 14):
         return 0
     app = conn.execute(
-        "SELECT id FROM applications WHERE candidate_id = ? ORDER BY id DESC LIMIT 1",
+        "SELECT id, stage FROM applications WHERE candidate_id = ? ORDER BY id DESC LIMIT 1",
         (cand_id,)).fetchone()
     if not app:
         return 0
+    # 若候选人正处于 Offer/待入职阶段，且来信明确表达接受/拒绝 Offer，直接生成结构化签约状态提案（仍需 HR 确认）
+    if cls.get("intent") in ("offer_accept", "offer_decline") and app["stage"] in ("已发放offer", "待入职"):
+        sign_val = "已签约" if cls["intent"] == "offer_accept" else "拒签"
+        pid = db.create_proposal(
+            conn, "mail-agent-auto", "set_sign_status",
+            {"application_id": int(app["id"]), "candidate_id": str(cand_id), "sign_status": sign_val},
+            f"邮件待办：{cand_name or cls.get('summary') or ''} · {cls['intent_label']}（建议设签约状态为「{sign_val}」）",
+            "中", source="agent_auto", dedup_key=dkey)
+        return int(pid or 0)
     note = (f"【邮件待办】{cls['intent_label']}：{cls['action']}"
             f"（{cls['summary']}）"
             + (f" 截止：{cls['due_date']}" if cls.get("due_date") else ""))

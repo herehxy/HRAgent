@@ -288,14 +288,22 @@ def _retryable(exc: Exception) -> bool:
     return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError, OSError))
 
 
+def _require_base_url(cfg: dict) -> str:
+    base = str((cfg or {}).get("base_url") or "").strip().rstrip("/")
+    if not base:
+        raise ValueError("尚未配置模型接口地址（base_url），请在「系统设置 → 模型与密钥」中配置")
+    return base
+
+
 def _post(path: str, payload: dict, cfg: dict) -> dict:
     """POST 非流式请求；对临时网络故障重试两次（1s/2s 退避）。"""
+    base = _require_base_url(cfg)
     last: Exception | None = None
     _t0 = time.time()
     _model = str(cfg.get("model") or "")
     _host = ""
     try:
-        _host = urllib.parse.urlparse(str(cfg.get("base_url") or "")).netloc
+        _host = urllib.parse.urlparse(base).netloc
     except Exception:                                         # noqa: BLE001
         pass
     _bytes = len(json.dumps(payload).encode("utf-8"))
@@ -303,7 +311,7 @@ def _post(path: str, payload: dict, cfg: dict) -> dict:
         model=_model, host=_host, path=path, request_bytes=_bytes))
     for attempt in range(3):
         req = urllib.request.Request(
-            f"{cfg['base_url'].rstrip('/')}{path}",
+            f"{base}{path}",
             data=json.dumps(payload).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
@@ -551,9 +559,10 @@ def _chat_stream_inner(messages: list[dict], tools: list[dict] | None = None,
     _LOG.info("流式模型请求开始", extra=log_fields(
         model=_model, messages=len(payload.get("messages") or []),
         tools=len(tools or []), stream=True))
+    base = _require_base_url(cfg)
     def _open_stream(p: dict):
         req = urllib.request.Request(
-            f"{cfg['base_url'].rstrip('/')}/chat/completions",
+            f"{base}/chat/completions",
             data=json.dumps(p).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
@@ -687,8 +696,9 @@ def chat_json(system: str, user: str, cfg: dict | None = None) -> dict | None:
 
 def list_models(cfg: dict | None = None) -> list[str]:
     cfg = cfg or load_cfg()
+    base = _require_base_url(cfg)
     req = urllib.request.Request(
-        f"{cfg['base_url'].rstrip('/')}/models",
+        f"{base}/models",
         headers={"Authorization": f"Bearer {cfg.get('api_key', '')}"},
     )
     with net.urlopen(req, timeout=8) as resp:

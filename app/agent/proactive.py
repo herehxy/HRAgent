@@ -88,6 +88,23 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
             print(f"[proactive] 已忽略 {_dismissed} 条阶段推进类历史系统提醒")
     except Exception as exc:  # noqa: BLE001
         print(f"[proactive] 清理阶段推进提醒跳过：{type(exc).__name__}: {exc}")
+    # 同时清理仍停留在「新投递/已结束」阶段的旧缺联系方式低价值提案，避免刷屏淹没重要待办
+    try:
+        _stale_mc = conn.execute(
+            """UPDATE proposals SET status='已拒绝', decided_by='system', decided_at=?
+               WHERE status='待确认' AND dedup_key LIKE 'missing_contact:app#%'
+                 AND EXISTS (
+                   SELECT 1 FROM applications a
+                   WHERE a.id = CAST(substr(proposals.dedup_key, 21) AS INTEGER)
+                     AND a.stage IN ('新投递', '已结束')
+                 )""",
+            (db.now(),),
+        ).rowcount
+        if _stale_mc:
+            conn.commit()
+            print(f"[proactive] 已自动清理 {_stale_mc} 条非活跃阶段的缺联系方式提醒")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[proactive] 清理低价值缺联系方式提醒跳过：{type(exc).__name__}: {exc}")
 
     def _room() -> bool:
         return len(result["created"]) < max_per_run
@@ -162,12 +179,12 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
     except Exception as exc:  # noqa: BLE001
         print(f"[proactive] Offer 风险规则跳过：{type(exc).__name__}: {exc}")
 
-    # —— 规则 5：数据质量（在流程中但电话、邮箱都缺失）——
+    # —— 规则 5：数据质量（仅限已进入活跃流程但电话、邮箱都缺失，不扫未初筛的新投递）——
     try:
         _dq = conn.execute(
             """SELECT a.id, a.candidate_id, c.name, a.stage
                FROM applications a JOIN candidates c ON c.id = a.candidate_id
-               WHERE COALESCE(c.archived_at,'')='' AND a.stage != '已结束'
+               WHERE COALESCE(c.archived_at,'')='' AND a.stage NOT IN ('新投递', '已结束')
                  AND COALESCE(c.phone_enc,'')='' AND COALESCE(c.email_enc,'')=''
                ORDER BY a.id ASC""").fetchall()
         for it in _dq:

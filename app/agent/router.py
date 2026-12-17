@@ -67,7 +67,7 @@ GROUPS: dict[str, list[str]] = {
         "manage_candidate",
     ],
     "mail": [
-        "mailbox_status", "list_mail_templates", "get_mail_template",
+        "mailbox_status", "list_inbox_mails", "list_mail_templates", "get_mail_template",
         "preview_mail", "draft_email", "get_mail_config", "save_mail_config",
         "save_mailbox_config", "test_mail_config", "list_dead_letters",
         "manage_dead_letter",
@@ -86,7 +86,7 @@ GROUPS: dict[str, list[str]] = {
         "assistant_capabilities",
     ],
     "brief": [
-        "daily_brief", "list_proposals", "pool_stats",
+        "daily_brief", "list_proposals", "list_inbox_mails", "pool_stats",
     ],
     "govern": [
         "list_proposals", "list_audit", "list_import_history", "list_agent_runs",
@@ -154,7 +154,9 @@ KEYWORDS: dict[str, tuple[str, ...]] = {
         "掌握", "具备", "做过", "经历", "项目", "项目经历",
         "对比", "比较", "适合", "匹配", "分析", "面试提纲", "学校", "院校",
         "学科", "学科强", "学科评估", "专业方向", "哪些学科",
-        "专业", "学历", "电话", "邮箱", "标签", "备注", "复核", "标记",
+        "专业", "学历", "电话", "邮箱",
+        "标签", "打标签", "备注", "加备注", "写备注", "面评", "面试评价", "面试反馈",
+        "面试结论", "结论", "评语", "复核", "标记", "归档", "取消归档", "拟录用", "不录用",
         "合并", "拆分", "改档", "档位", "字段", "头像", "通道对比",
         "模型规则对比", "规则通道", "通道", "原件", "正文", "邮件正文", "证书",
     ),
@@ -166,15 +168,15 @@ KEYWORDS: dict[str, tuple[str, ...]] = {
         "招聘", "进度", "缺口", "计划", "名额", "签约", "已签", "拒签",
         "毁约", "完成率", "届别", "本届", "上届", "哪届", "哪些单位", "各单位",
         "单位缺口", "单位分布", "单位名额", "录用单位", "面试单位", "分布", "人数", "统计", "面试名单",
-        "待面试", "offer", "录用", "入职", "归岗", "岗位", "推进", "阶段",
-        "初筛", "面试", "上会", "审批", "应招", "转上年度",
+        "待面试", "offer", "录用", "入职", "归岗", "定岗", "岗位", "推进", "阶段",
+        "初筛", "面试", "面试结论", "结论", "约面", "改期", "补材料", "上会", "审批", "应招", "转上年度",
         "面试日程", "面试安排", "这周面试", "本周面试",
         "一人多投", "多投", "投递明细", "投递记录", "投了几次",
         "漏斗", "转化率", "招聘周期", "渠道转化", "招聘分析",
         "sql", "自定义查询", "任意统计", "交叉统计", "透视",
     ),
     "mail": (
-        "邮件", "发信", "写信", "通知", "邀请", "邀约", "婉拒", "模板",
+        "邮件", "来信", "回信", "回复邮件", "收件分类", "重要邮件", "发信", "写信", "通知", "邀请", "邀约", "婉拒", "模板",
         "草稿", "收件", "收信", "收简历", "新邮件", "附件", "smtp", "imap", "邮箱",
         "死信", "发信失败", "测试发信", "测试邮箱", "收信配置",
     ),
@@ -299,7 +301,13 @@ def route_tools(message: str, history: list[dict] | None = None,
             or re.search(r"(?:简历|邮件|收件箱|邮箱)"
                          r".{0,8}(?:导入|导进|收取|收一下|抓取|同步|采集)", text):
         scores["import"] = scores.get("import", 0) + 2
-    groups = [g for g, _ in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))]
+    # 同分时按业务主域优先级排序，避免 "govern" 因字母顺序靠前压过 "profile"/"recruit"
+    _GROUP_ORDER = ("unassign", "profile", "recruit", "mail", "import", "brief",
+                    "office", "govern", "admin", "system", "help")
+    groups = [g for g, _ in sorted(
+        scores.items(),
+        key=lambda kv: (-kv[1], _GROUP_ORDER.index(kv[0]) if kv[0] in _GROUP_ORDER else 99, kv[0]),
+    )]
 
     if not groups:
         names = list(DEFAULT_NAMES)

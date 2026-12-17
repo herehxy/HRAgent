@@ -6261,15 +6261,18 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
 }
 .ov-tag.tag-amber{background:#fef3c7;color:#b45309}
 .ov-tag.tag-blue{background:var(--accent-soft);color:var(--accent-ink)}
+.ov-tag.tag-indigo{background:#eef2ff;color:#4338ca}
+.ov-tag.tag-green{background:#e7f8ee;color:#078a44}
 .ov-tag.tag-muted{background:#f1f5f9;color:#475569}
-.ov-tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px}
+.ov-tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px;align-items:stretch}
 .ov-tcard{
   background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--accent);
-  border-radius:10px;padding:11px 13px;display:flex;flex-direction:column;
+  border-radius:11px;padding:12px 14px;display:flex;flex-direction:column;height:100%;
   transition:border-color .14s var(--ease),box-shadow .14s var(--ease);
 }
 .ov-tcard:hover{border-color:var(--accent-line);box-shadow:var(--shadow-card)}
 .ov-tcard.cat-interview_flow{border-left-color:#d97706}
+.ov-tcard.cat-pending_job{border-left-color:#6366f1}
 .ov-tcard.cat-tier_a{border-left-color:var(--accent)}
 .ov-tcard.is-minor{border-left-color:#cbd5e1;background:#fafbfc}
 .ov-tcard-top{display:flex;align-items:center;gap:8px;margin-bottom:6px}
@@ -6290,16 +6293,21 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
 }
 .ov-dismiss:hover{background:var(--ground);color:var(--ink-2)}
 .ov-tcard-title{font-size:calc(14px * var(--ui-fs, 1));font-weight:600;color:var(--ink);line-height:1.4}
-.ov-tcard-why{font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-2);margin-top:3px;line-height:1.45}
-.ov-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.ov-tcard-why{font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-2);margin-top:4px;line-height:1.45}
+.ov-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;margin-bottom:10px}
 .ov-chip{
   border:1px solid var(--line);background:var(--ground);color:var(--ink);
-  font-size:calc(11.5px * var(--ui-fs, 1));padding:2px 8px;border-radius:999px;
+  font-size:calc(11.5px * var(--ui-fs, 1));padding:2px 9px;border-radius:999px;
   cursor:pointer;transition:all .12s var(--ease);
 }
 .ov-chip:hover{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-ink)}
 .ov-chip-more{font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-3);align-self:center;padding-left:2px}
-.ov-tcard-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:9px;border-top:1px solid var(--line-soft)}
+.ov-tcard-acts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:auto;padding-top:10px;border-top:1px solid var(--line-soft)}
+.ov-pager{
+  display:flex;align-items:center;justify-content:center;gap:12px;
+  margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft);
+}
+.ov-pager-info{font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3)}
 .ov-plist{
   display:flex;flex-direction:column;gap:8px;
   max-height:440px;overflow-y:auto;padding-right:2px;

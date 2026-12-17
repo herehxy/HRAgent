@@ -1443,14 +1443,27 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
         if not _looks_like_fake_proposal(answer, trace):
             return answer
         _failed = [t for t in trace if t.get("write") and not t.get("ok", True)]
-        _why = "刚才的写操作没有成功" if _failed else "系统没有生成任何待确认提案"
+        _detail_err = ""
+        if _failed:
+            _last = _failed[-1]
+            _raw = str(_last.get("result_brief") or _last.get("error") or "").strip()
+            try:
+                _j = json.loads(_raw) if _raw.startswith("{") else {}
+                _detail_err = str(_j.get("error") or "").strip()
+            except Exception:  # noqa: BLE001
+                _detail_err = ""
+            if not _detail_err and _raw:
+                _detail_err = _raw[:160]
+        _why = (f"刚才的写操作没有成功（{_detail_err}）" if _detail_err
+                else ("刚才的写操作没有成功" if _failed else "系统没有生成任何待确认提案"))
         return ("这次没有真正提交：" + _why + "。\n\n"
                 "为避免让你点一个不存在的「确认」按钮，我已停在这里。"
-                "请回复「继续」，我会重新提交；如果连续失败，请把右侧「工具调用」展开截图发我。")
+                "请补充明确指令或回复「继续」重新提交；如果连续失败，可展开下方「工具调用」查看参数详情。")
 
     try:
         # 不设工具轮数上限：由用户停止、总时长、重复调用三道条件负责收敛。
         _confirm_nudged = False
+        _write_retry_nudged = False
         while True:
             if _cancelled():
                 ctx.metrics["stop_reason"] = "stopped"
@@ -1518,6 +1531,21 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                     messages.append({"role": "user", "content":
                         "不要再询问是否继续：立刻调用对应的写工具生成待确认提案。"
                         "提案本身会等 HR 点确认，不存在直接写库的风险。"})
+                    if emit and _stream_answer:
+                        _replace_answer("")
+                    continue
+
+                # 若本轮有写工具报错、且模型却声称“已提交/请确认”：先给模型一次自纠机会，
+                # 把真实报错喂回去让它修正参数重试（或如实向 HR 说明缺什么信息）。
+                _failed_writes = [t for t in trace if t.get("write") and not t.get("ok", True)]
+                if _failed_writes and not _write_retry_nudged and _looks_like_fake_proposal(answer, trace):
+                    _write_retry_nudged = True
+                    _last_err = str(_failed_writes[-1].get("result_brief") or _failed_writes[-1].get("error") or "")[:240]
+                    messages.append({"role": "assistant", "content": answer})
+                    messages.append({"role": "user", "content":
+                        f"刚才的写工具调用失败，返回错误：{_last_err}。"
+                        "请不要声称已提交。请根据报错修正参数后立即重新调用正确的写工具；"
+                        "如果确实缺少业务信息（例如有多条投递需指明哪一条），请直接向用户说明需要确认什么。"})
                     if emit and _stream_answer:
                         _replace_answer("")
                     continue

@@ -286,6 +286,139 @@ class MailAiAndTodoTest(unittest.TestCase):
         self.assertIn("期望薪资", d2["body"])
         self.assertNotIn("旧的面试邀请正文", d2["body"])
 
+    def test_manage_candidate_set_outcome_tolerates_missing_stage_and_aliases(self):
+        """模型通过 manage_candidate 打面试结论时，省去 stage、传 name/JSON 字符串或同义结论词都应成功生成提案。"""
+        from app.agent import tools as agent_tools
+        conn = db.connect(self.db_path)
+        try:
+            conn.execute("UPDATE applications SET stage='已面试' WHERE id=?", (self.aid,))
+            conn.commit()
+        finally:
+            conn.close()
+        ctx = agent_tools.ToolCtx(db_path=self.db_path, session_id="t-mc", operator="HR", role="hr")
+        res1 = json.loads(agent_tools.execute(
+            "manage_candidate",
+            {"action": "set_outcome", "payload": json.dumps({"name": "林知远", "outcome": "通过"}, ensure_ascii=False)},
+            ctx,
+        ))
+        self.assertEqual(res1.get("status"), "pending_confirmation", res1)
+        self.assertIn("拟录用", res1.get("summary", ""))
+        self.assertIn("已面试", res1.get("summary", ""))
+
+        res2 = json.loads(agent_tools.execute(
+            "manage_candidate",
+            {"action": "set_stage", "candidate": "林知远", "outcome": "淘汰"},
+            ctx,
+        ))
+        self.assertEqual(res2.get("status"), "pending_confirmation", res2)
+        self.assertIn("不录用", res2.get("summary", ""))
+
+    def test_router_and_universal_tool_tolerance_and_inbox_tool(self):
+        """路由覆盖面、全写工具参数别名容错、list_inbox_mails 联动、llm base_url 友好报错回归。"""
+        from app.agent import router, tools as agent_tools
+        self.assertEqual(router.missing_tools(), [])
+
+        for q, expected in [
+            ("给李四打个标签叫重点跟进", "manage_candidate"),
+            ("整理一下赵海的面评记录", "manage_candidate"),
+            ("帮我看看最近收到的重要邮件", "list_inbox_mails"),
+        ]:
+            specs, _ = router.route_tools(q)
+            names = [s["function"]["name"] for s in specs]
+            self.assertIn(expected, names, f"Query={q} -> {names}")
+
+        # add_note 用 name + content，add_tag 用 candidate + tags 均应成功出提案
+        ctx = agent_tools.ToolCtx(db_path=self.db_path, session_id="t-tol", operator="HR", role="hr")
+        r_note = json.loads(agent_tools.execute(
+            "manage_candidate",
+            {"action": "add_note", "payload": {"name": "林知远", "content": "技术基础扎实，建议复试"}},
+            ctx,
+        ))
+        self.assertEqual(r_note.get("status"), "pending_confirmation", r_note)
+
+        r_tag = json.loads(agent_tools.execute(
+            "manage_candidate",
+            {"action": "add_tag", "payload": {"candidate": "林知远", "tags": ["重点跟进"]}},
+            ctx,
+        ))
+        self.assertEqual(r_tag.get("status"), "pending_confirmation", r_tag)
+
+        # list_inbox_mails 应能查到邮件 Agent 分类后的高优来信
+        conn = db.connect(self.db_path)
+        try:
+            with mock.patch.object(llm, "chat_json", side_effect=RuntimeError("offline")):
+                mail_agent.classify_one(conn, "<reply-reschedule-1@example.com>", create_todo=False, auto=True)
+        finally:
+            conn.close()
+        r_in = json.loads(agent_tools.execute("list_inbox_mails", {"intent": "important"}, ctx))
+        self.assertEqual(r_in.get("count"), 1, r_in)
+        self.assertEqual(r_in["items"][0]["intent"], "reschedule")
+        self.assertEqual(r_in["items"][0]["candidate_name"], "林知远")
+
+        # 缺失 base_url 不再抛裸 KeyError
+        with self.assertRaises(ValueError):
+            llm._require_base_url({})
+
+    def test_proactive_noise_suppression_and_offer_sign_proposal_and_multi_app_hint(self):
+        """proactive 不扫新投递缺联系方式；Offer 接受来信直接出 set_sign_status 提案；一人多投报错带岗位与阶段。"""
+        from app.agent import proactive, tools as agent_tools
+        conn = db.connect(self.db_path)
+        try:
+            # 1) 新投递缺联系方式不应生成提案；待面试缺联系方式应生成提案
+            c_new = db.insert_candidate(conn, {"identity_key": "mc-new", "name": "无联系新投"})
+            a_new = db.insert_application(conn, {"candidate_id": c_new, "job_id": self.jid, "stage": "新投递"})
+            c_act = db.insert_candidate(conn, {"identity_key": "mc-act", "name": "无联系待面"})
+            a_act = db.insert_application(conn, {"candidate_id": c_act, "job_id": self.jid, "stage": "待面试"})
+            # 预插一条旧的新投递 missing_contact 提案，验证扫描会自动清理
+            old_pid = db.create_proposal(
+                conn, "auto", "add_note", {"application_id": a_new, "note": "old"},
+                "旧低价值提醒", "低", source="agent_auto", dedup_key=f"missing_contact:app#{a_new}",
+            )
+            conn.commit()
+            proactive.scan_and_propose(conn, stuck_days=7, max_per_run=20)
+            st_old = conn.execute("SELECT status FROM proposals WHERE id=?", (old_pid,)).fetchone()["status"]
+            self.assertEqual(st_old, "已拒绝")
+            st_act = conn.execute(
+                "SELECT COUNT(*) AS n FROM proposals WHERE dedup_key=? AND status='待确认'",
+                (f"missing_contact:app#{a_act}",),
+            ).fetchone()["n"]
+            self.assertEqual(st_act, 1)
+
+            # 2) 已发放offer 候选人回信确认接受 Offer → 生成 set_sign_status 提案
+            conn.execute("UPDATE applications SET stage='已发放offer' WHERE id=?", (self.aid,))
+            db.record_email(conn, {
+                "message_id": "<offer-accept-1@example.com>",
+                "from_addr": f"Candidate <{self.email}>",
+                "subject": "Re: 录用通知",
+                "received_at": "2026-12-17 09:00:00",
+                "body_text": "感谢贵单位录用，我确认接受Offer并按期签约入职！",
+                "has_attachment": 0,
+                "processed": 1,
+            })
+            conn.commit()
+            with mock.patch.object(llm, "chat_json", side_effect=RuntimeError("offline")):
+                r_oa = mail_agent.classify_one(conn, "<offer-accept-1@example.com>", create_todo=True, auto=True)
+            self.assertEqual(r_oa["intent"], "offer_accept")
+            prow = db.get_proposal(conn, r_oa["proposal_id"])
+            self.assertEqual(prow["tool"], "set_sign_status")
+            self.assertEqual((prow.get("args") or {}).get("sign_status"), "已签约")
+
+            # 3) 一人多投调 set_stage 时，报错应列明每条投递的岗位与阶段
+            jid2 = db.upsert_job(conn, {"code": "J-MAIL-2", "min_edu": "本科"}, title="材料研发岗")
+            db.insert_application(conn, {"candidate_id": self.cid, "job_id": jid2, "stage": "新投递"})
+            conn.commit()
+        finally:
+            conn.close()
+
+        ctx = agent_tools.ToolCtx(db_path=self.db_path, session_id="t-multi", operator="HR", role="hr")
+        err_res = json.loads(agent_tools.execute(
+            "manage_candidate",
+            {"action": "set_stage", "payload": {"name": "林知远", "stage": "已面试"}},
+            ctx,
+        ))
+        self.assertIn("已发放offer", err_res.get("error", ""))
+        self.assertIn("材料研发岗", err_res.get("error", ""))
+
     def test_brief_v5_separates_important_and_minor_todos(self):
         conn = db.connect(self.db_path)
         try:
