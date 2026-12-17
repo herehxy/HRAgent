@@ -3356,7 +3356,7 @@ function _cockpitSideHtml(d){
     .filter(Boolean).join(' · ');
   var head = '<div class="copilot-head">' +
     '<div class="copilot-head-main">' +
-      '<div class="copilot-title">AI 副驾</div>' +
+      '<div class="copilot-title">候选人助手</div>' +
       '<div class="copilot-sub">' + esc(d.name || '未识别') +
         (ctxBits ? ' · ' + esc(ctxBits) : '') + '</div>' +
     '</div>' +
@@ -3379,7 +3379,7 @@ function _cockpitSideHtml(d){
   '</div>';
   var result = '<div class="copilot-result" id="copilotResult" hidden>' +
     '<div class="copilot-result-head">' +
-      '<span id="copilotResultTitle">AI 副驾</span>' +
+      '<span id="copilotResultTitle">候选人助手</span>' +
       '<span class="copilot-head-right">' +
         '<span class="copilot-source" id="copilotSource" hidden></span>' +
         '<button type="button" class="copilot-x" onclick="copilotClose()" title="关闭" aria-label="关闭">×</button>' +
@@ -3499,7 +3499,7 @@ function _copilotRestoreState(snap){
   if(!box) return;
   box.hidden = false;
   var title = document.getElementById('copilotResultTitle');
-  if(title) title.textContent = snap.title || 'AI 副驾';
+  if(title) title.textContent = snap.title || '候选人助手';
   var thread = document.getElementById('copilotThread');
   if(thread && snap.threadHtml){
     thread.innerHTML = snap.threadHtml;
@@ -3601,8 +3601,8 @@ async function copilotRun(cid, action, question){
   var thread = document.getElementById('copilotThread');
   var title = document.getElementById('copilotResultTitle');
   if(!box || !thread) return;
-  var labels = {summary: '匹配总结', next_step: '下一步建议', outline: '面试提纲', email: '沟通邮件', custom: 'AI 副驾'};
-  if(title) title.textContent = labels[action] || 'AI 副驾';
+  var labels = {summary: '匹配总结', next_step: '下一步建议', outline: '面试提纲', email: '沟通邮件', custom: '候选人助手'};
+  if(title) title.textContent = labels[action] || '候选人助手';
   box.hidden = false;
   /* 对话形式：每次动作/追问都追加一轮，保留此前的提问与回答 */
   var prevAns = document.getElementById('copilotAnswer');
@@ -3688,7 +3688,7 @@ async function copilotRun(cid, action, question){
         }else if(ev.type === 'done'){
           final = ev;
         }else if(ev.type === 'error'){
-          throw new Error(ev.message || 'AI 副驾运行失败');
+          throw new Error(ev.message || '候选人助手运行失败');
         }
       }
     }
@@ -3784,7 +3784,7 @@ async function copilotFeedback(ok){
   if(!ok && note){
     var keep = await askConfirm({
       title: '沉淀为 Agent 长期偏好？',
-      body: '是否把「' + note + '」加入 Agent 记忆？\n\n加入后，后续副驾分析、面评与写邮件建议会自动参考这条偏好（可在设置中随时删除）。',
+      body: '是否把「' + note + '」加入 Agent 记忆？\n\n加入后，后续候选人助手分析、面评与写邮件建议会自动参考这条偏好（可在设置中随时删除）。',
       okText: '加入偏好记忆'
     });
     if(keep){
@@ -3829,25 +3829,25 @@ function copilotClose(){
 }
 function copilotCopy(){
   var txt = String(COPILOT_STATE.answer || '').trim();
-  if(!txt){ toast('还没有可复制的副驾结果', 'warn'); return; }
+  if(!txt){ toast('还没有可复制的候选人助手结果', 'warn'); return; }
   copyText(txt);
 }
 async function copilotSaveNote(){
   var cid = Number(COPILOT_STATE.cid || CUR || 0);
   var txt = String(COPILOT_STATE.answer || '').trim();
   if(!cid){ toast('请先打开一个候选人档案', 'warn'); return; }
-  if(!txt){ toast('还没有可写入的副驾结论', 'warn'); return; }
+  if(!txt){ toast('还没有可写入的候选人助手结论', 'warn'); return; }
   var d = await api('/api/candidates/' + cid);
   if(d && d.__err){ toast(d.__err, 'danger'); return; }
   var old = String((d && d.note) || '').trim();
-  var entry = '【AI副驾】' + txt.replace(/\s+/g, ' ').trim();
+  var entry = '【候选人助手】' + txt.replace(/\s+/g, ' ').trim();
   var room = 500 - (old ? old.length + 1 : 0);
   if(room < 20){ toast('档案备注已接近 500 字上限，请先精简备注', 'warn'); return; }
   if(entry.length > room) entry = entry.slice(0, room - 1) + '…';
   var combined = old ? (old + '\n' + entry) : entry;
   var ok = await askConfirm({
     title: '写入档案备注',
-    body: '将把本次副驾结论追加到档案备注（最多 500 字）：\n\n' + entry,
+    body: '将把本次候选人助手结论追加到档案备注（最多 500 字）：\n\n' + entry,
     okText: '写入备注', cancelText: '取消'});
   if(!ok) return;
   var r = await api('/api/candidates/' + cid + '/note', {
@@ -4017,7 +4017,7 @@ function _wrapCockpit(box, d){
   while(box.firstChild) main.appendChild(box.firstChild);
   var side = document.createElement('aside');
   side.className = 'cockpit-side';
-  side.setAttribute('aria-label', 'AI 副驾');
+  side.setAttribute('aria-label', '候选人助手');
   side.innerHTML = _cockpitSideHtml(d);
   box.appendChild(main);
   box.appendChild(side);
@@ -9904,9 +9904,9 @@ async function loadAgentMemory(){
       var f = await api('/api/agent/feedback');
       if(f && !f.__err){
         fb.textContent = f.total
-          ? ('副驾反馈：有用 ' + f.up + ' 条，没用 ' + f.down + ' 条' +
+          ? ('候选人助手反馈：有用 ' + f.up + ' 条，没用 ' + f.down + ' 条' +
              (f.acceptance_rate != null ? ('（采纳率 ' + f.acceptance_rate + '%）') : ''))
-          : '副驾反馈：暂无记录';
+          : '候选人助手反馈：暂无记录';
       }
     }catch(e){}
   }
