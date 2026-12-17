@@ -2372,7 +2372,7 @@ def _safe_extract_zip(zip_path: str, dest_dir: str, *,
     """安全解压 ZIP 中的简历文件，返回 [(本地路径, 原始路径提示), ...]。
 
     防护：
-      - 防 Zip Slip 路径穿越（扁平落盘 + realpath 边界校验）
+      - 防 Zip Slip 路径穿越（直接跳过含 `..`/绝对路径/盘符的条目，扁平落盘 + realpath 边界校验）
       - 防压缩炸弹（总解压字节上限 + 文件数上限）
       - 自动兼容 Windows GBK 编码中文文件名（常见于国聘后台批量导出）
       - 自动跳过 __MACOSX / 隐藏文件与非简历格式
@@ -2395,8 +2395,16 @@ def _safe_extract_zip(zip_path: str, dest_dir: str, *,
                     except Exception:  # noqa: BLE001
                         raw_name = info.filename
                 norm = raw_name.replace("\\", "/")
-                parts = [p for p in norm.split("/") if p and p not in (".", "..")]
-                if not parts or any(p.startswith("__MACOSX") or p.startswith(".") for p in parts):
+                if "\x00" in norm:
+                    continue
+                # 路径穿越/绝对路径/盘符条目直接丢弃：不能把 `../../x` 删掉 `..` 后
+                # 当成正常简历解压入库（否则恶意压缩包可批量污染人才库）。
+                if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+                    continue
+                parts = norm.split("/")
+                if (not parts
+                        or any(p in ("", ".", "..") for p in parts)
+                        or any(p.startswith("__MACOSX") or p.startswith(".") for p in parts)):
                     continue
                 leaf = parts[-1]
                 if not leaf.lower().endswith(parse_mod.SUPPORTED):
@@ -2466,148 +2474,150 @@ def ingest_dir(folder: str, jd: dict, tiers: dict, db_path: str,
                 entries.append((fp, fp))
 
     zip_tmp_dir = ""
-    if zip_files:
-        zip_tmp_dir = _tmp.mkdtemp(prefix="hragent-zip-")
-        for zi, zfp in enumerate(zip_files):
-            sub_dir = os.path.join(zip_tmp_dir, f"pkg_{zi}")
-            os.makedirs(sub_dir, exist_ok=True)
-            for ex_path, hint in _safe_extract_zip(zfp, sub_dir):
-                entries.append((ex_path, f"{zfp}/{hint}"))
+    try:
+        if zip_files:
+            zip_tmp_dir = _tmp.mkdtemp(prefix="hragent-zip-")
+            for zi, zfp in enumerate(zip_files):
+                sub_dir = os.path.join(zip_tmp_dir, f"pkg_{zi}")
+                os.makedirs(sub_dir, exist_ok=True)
+                for ex_path, hint in _safe_extract_zip(zfp, sub_dir):
+                    entries.append((ex_path, f"{zfp}/{hint}"))
 
-    files = [e[0] for e in entries]
-    hint_map = {e[0]: e[1] for e in entries}
-    report = {"scanned": len(files), "added": 0, "merged_versions": 0,
-              "skipped_dup": 0, "skipped_oversize": 0, "failed": 0,
-              "parse_failed": 0, "max_attachment_mb": limit // (1024 * 1024),
-              "zips_unpacked": len(zip_files), "details": []}
-    # 并发度：1 = 老行为（逐份）；2–4 由系统配置开启。
-    # 每个文件独立连接，偶发 locked/readonly 由 `_db_retry` 吸收；
-    # 并发只影响解析/模型等待，不会让两个线程共用一条连接。
-    conc = ingest_concurrency(db_path) if progress_tid else 1
-    report["ingest_concurrency"] = conc
-    # v1.29.4（业务方）：带 progress_tid 时 = "先报总数、再逐份推进 + 可停止"。
-    # 停止是**读完当前文件**到下一个循环边界才停（不会把半份文件砍断）；
-    # 不带进度的旧调用方（助手工具 / 自检）行为与原来完全一致。
-    if progress_tid:
-        update_progress(progress_tid, total=len(files),
-                        message=f"已发现 {len(files)} 份文件，开始读取…")
-    _emit_progress(
-        on_progress, phase="scan", total=len(files), report=report,
-        started=started,
-        message=(f"已发现 {len(files)} 份简历，开始导入…" if files
-                 else "导入目录里没有可导入的简历"))
+        files = [e[0] for e in entries]
+        hint_map = {e[0]: e[1] for e in entries}
+        report = {"scanned": len(files), "added": 0, "merged_versions": 0,
+                  "skipped_dup": 0, "skipped_oversize": 0, "failed": 0,
+                  "parse_failed": 0, "max_attachment_mb": limit // (1024 * 1024),
+                  "zips_unpacked": len(zip_files), "details": []}
+        # 并发度：1 = 老行为（逐份）；2–4 由系统配置开启。
+        # 每个文件独立连接，偶发 locked/readonly 由 `_db_retry` 吸收；
+        # 并发只影响解析/模型等待，不会让两个线程共用一条连接。
+        conc = ingest_concurrency(db_path) if progress_tid else 1
+        report["ingest_concurrency"] = conc
+        # v1.29.4（业务方）：带 progress_tid 时 = "先报总数、再逐份推进 + 可停止"。
+        # 停止是**读完当前文件**到下一个循环边界才停（不会把半份文件砍断）；
+        # 不带进度的旧调用方（助手工具 / 自检）行为与原来完全一致。
+        if progress_tid:
+            update_progress(progress_tid, total=len(files),
+                            message=f"已发现 {len(files)} 份文件，开始读取…")
+        _emit_progress(
+            on_progress, phase="scan", total=len(files), report=report,
+            started=started,
+            message=(f"已发现 {len(files)} 份简历，开始导入…" if files
+                     else "导入目录里没有可导入的简历"))
 
-    def _one(path: str) -> dict:
-        _ch = _infer_channel_from_hint(hint_map.get(path, path), channel)
-        return _ingest_dir_file(
-            path, db_path=db_path, cfg=cfg, jd=jd, tiers=tiers,
-            channel=_ch, job_id=job_id, use_llm=use_llm,
-            llm_conf=llm_conf, limit=limit)
+        def _one(path: str) -> dict:
+            _ch = _infer_channel_from_hint(hint_map.get(path, path), channel)
+            return _ingest_dir_file(
+                path, db_path=db_path, cfg=cfg, jd=jd, tiers=tiers,
+                channel=_ch, job_id=job_id, use_llm=use_llm,
+                llm_conf=llm_conf, limit=limit)
 
-    def _apply(res: dict) -> None:
-        kind = res.get("kind")
-        if kind == "oversize":
-            report["skipped_oversize"] += 1
-        elif kind == "added":
-            report["added"] += 1
-        elif kind == "merged":
-            report["merged_versions"] += 1
-        elif kind == "skipped_dup":
-            report["skipped_dup"] += 1
-        else:
-            report["failed"] += 1
-        if res.get("parse_failed"):
-            report["parse_failed"] += 1
-        if res.get("routed"):
-            report["routed"] = int(report.get("routed") or 0) + 1
-        if res.get("detail"):
-            report["details"].append(res["detail"])
+        def _apply(res: dict) -> None:
+            kind = res.get("kind")
+            if kind == "oversize":
+                report["skipped_oversize"] += 1
+            elif kind == "added":
+                report["added"] += 1
+            elif kind == "merged":
+                report["merged_versions"] += 1
+            elif kind == "skipped_dup":
+                report["skipped_dup"] += 1
+            else:
+                report["failed"] += 1
+            if res.get("parse_failed"):
+                report["parse_failed"] += 1
+            if res.get("routed"):
+                report["routed"] = int(report.get("routed") or 0) + 1
+            if res.get("detail"):
+                report["details"].append(res["detail"])
 
-    done = 0
-    if conc <= 1:
-        for _i, path in enumerate(files):
-            if stop_requested(progress_tid):
-                report["stopped"] = True
-                if progress_tid:
-                    update_progress(progress_tid,
-                                    message=f"已停止：完成 {_i} / {len(files)} 份后按你的要求停下")
-                _emit_progress(
-                    on_progress, phase="done", done=_i, total=len(files),
-                    status="stopped", report=report, started=started,
-                    message=f"已停止：完成 {_i} / {len(files)} 份")
-                break
-            _base = os.path.basename(path)
-            _emit_progress(
-                on_progress, phase="parse", done=_i, total=len(files),
-                current=_base, report=report, started=started,
-                message=f"正在解析第 {_i + 1}/{len(files)} 份：{_base}")
-            _res = _one(path)
-            _apply(_res)
-            done = _i + 1
-            if progress_tid:
-                update_progress(progress_tid, done=done)
-            _emit_progress(
-                on_progress, phase="item", done=done, total=len(files),
-                current=_base, status=str(_res.get("kind") or "failed"),
-                report=report, started=started,
-                items=[_progress_item(_res.get("detail"), _base)],
-                message=f"已处理 {done}/{len(files)} 份：{_base}")
-    else:
-        idx = 0
-        with ThreadPoolExecutor(max_workers=conc,
-                                thread_name_prefix="ingest-file") as ex:
-            while idx < len(files):
+        done = 0
+        if conc <= 1:
+            for _i, path in enumerate(files):
                 if stop_requested(progress_tid):
                     report["stopped"] = True
                     if progress_tid:
-                        update_progress(
-                            progress_tid,
-                            message=f"已停止：完成 {done} / {len(files)} 份后按你的要求停下")
+                        update_progress(progress_tid,
+                                        message=f"已停止：完成 {_i} / {len(files)} 份后按你的要求停下")
                     _emit_progress(
-                        on_progress, phase="done", done=done, total=len(files),
+                        on_progress, phase="done", done=_i, total=len(files),
                         status="stopped", report=report, started=started,
-                        message=f"已停止：完成 {done} / {len(files)} 份")
+                        message=f"已停止：完成 {_i} / {len(files)} 份")
                     break
-                batch = files[idx:idx + conc]
-                _bases = [os.path.basename(p) for p in batch]
+                _base = os.path.basename(path)
                 _emit_progress(
-                    on_progress, phase="parse", done=done, total=len(files),
-                    current="、".join(_bases[:3]), report=report,
-                    started=started,
-                    message=(f"正在解析 {len(batch)} 份（第 {idx + 1}–"
-                             f"{idx + len(batch)} 份）：{'、'.join(_bases[:3])}"))
-                futures = [ex.submit(_one, p) for p in batch]
-                for pth, fut in zip(batch, futures):
-                    _base = os.path.basename(pth)
-                    try:
-                        _res = fut.result()
-                    except Exception as exc:                # noqa: BLE001
-                        _res = {"kind": "failed", "detail": {
-                            "file": _base, "status": "failed",
-                            "notes": [f"处理异常：{exc}"]}}
-                    _apply(_res)
-                    done += 1
-                    if progress_tid:
-                        update_progress(progress_tid, done=done)
+                    on_progress, phase="parse", done=_i, total=len(files),
+                    current=_base, report=report, started=started,
+                    message=f"正在解析第 {_i + 1}/{len(files)} 份：{_base}")
+                _res = _one(path)
+                _apply(_res)
+                done = _i + 1
+                if progress_tid:
+                    update_progress(progress_tid, done=done)
+                _emit_progress(
+                    on_progress, phase="item", done=done, total=len(files),
+                    current=_base, status=str(_res.get("kind") or "failed"),
+                    report=report, started=started,
+                    items=[_progress_item(_res.get("detail"), _base)],
+                    message=f"已处理 {done}/{len(files)} 份：{_base}")
+        else:
+            idx = 0
+            with ThreadPoolExecutor(max_workers=conc,
+                                    thread_name_prefix="ingest-file") as ex:
+                while idx < len(files):
+                    if stop_requested(progress_tid):
+                        report["stopped"] = True
+                        if progress_tid:
+                            update_progress(
+                                progress_tid,
+                                message=f"已停止：完成 {done} / {len(files)} 份后按你的要求停下")
+                        _emit_progress(
+                            on_progress, phase="done", done=done, total=len(files),
+                            status="stopped", report=report, started=started,
+                            message=f"已停止：完成 {done} / {len(files)} 份")
+                        break
+                    batch = files[idx:idx + conc]
+                    _bases = [os.path.basename(p) for p in batch]
                     _emit_progress(
-                        on_progress, phase="item", done=done, total=len(files),
-                        current=_base, status=str(_res.get("kind") or "failed"),
-                        report=report, started=started,
-                        items=[_progress_item(_res.get("detail"), _base)],
-                        message=f"已处理 {done}/{len(files)} 份：{_base}")
-                idx += len(batch)
-    # 与邮件路径同一处钩子：文件夹导入同样"进门就有判断"
-    spawn_auto_analysis(db_path, report)
-    _emit_progress(
-        on_progress, phase="done", done=done, total=len(files),
-        status="stopped" if report.get("stopped") else "done",
-        report=report, started=started,
-        message=(f"导入结束：扫描 {report['scanned']} 份，新增 {report['added']} 人，"
-                 f"同人新版本 {report['merged_versions']} 份，"
-                 f"重复 {report['skipped_dup']} 份，失败 {report['failed']} 份"))
-    if zip_tmp_dir:
-        _shutil.rmtree(zip_tmp_dir, ignore_errors=True)
-    return report
+                        on_progress, phase="parse", done=done, total=len(files),
+                        current="、".join(_bases[:3]), report=report,
+                        started=started,
+                        message=(f"正在解析 {len(batch)} 份（第 {idx + 1}–"
+                                 f"{idx + len(batch)} 份）：{'、'.join(_bases[:3])}"))
+                    futures = [ex.submit(_one, p) for p in batch]
+                    for pth, fut in zip(batch, futures):
+                        _base = os.path.basename(pth)
+                        try:
+                            _res = fut.result()
+                        except Exception as exc:                # noqa: BLE001
+                            _res = {"kind": "failed", "detail": {
+                                "file": _base, "status": "failed",
+                                "notes": [f"处理异常：{exc}"]}}
+                        _apply(_res)
+                        done += 1
+                        if progress_tid:
+                            update_progress(progress_tid, done=done)
+                        _emit_progress(
+                            on_progress, phase="item", done=done, total=len(files),
+                            current=_base, status=str(_res.get("kind") or "failed"),
+                            report=report, started=started,
+                            items=[_progress_item(_res.get("detail"), _base)],
+                            message=f"已处理 {done}/{len(files)} 份：{_base}")
+                    idx += len(batch)
+        # 与邮件路径同一处钩子：文件夹导入同样"进门就有判断"
+        spawn_auto_analysis(db_path, report)
+        _emit_progress(
+            on_progress, phase="done", done=done, total=len(files),
+            status="stopped" if report.get("stopped") else "done",
+            report=report, started=started,
+            message=(f"导入结束：扫描 {report['scanned']} 份，新增 {report['added']} 人，"
+                     f"同人新版本 {report['merged_versions']} 份，"
+                     f"重复 {report['skipped_dup']} 份，失败 {report['failed']} 份"))
+        return report
+    finally:
+        if zip_tmp_dir:
+            _shutil.rmtree(zip_tmp_dir, ignore_errors=True)
 
 
 def _cursor_load(raw, account: str) -> str:

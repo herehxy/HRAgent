@@ -5237,13 +5237,13 @@ function doUploadFolder(files){
   var arr = Array.prototype.filter.call(files || [], function(f){
     var n = String(f.name || '');
     return !/^[.~]/.test(n) &&
-      /[.](jpe?g|png|bmp|webp|tiff?|pdf|docx?|txt)$/i.test(n);
+      /[.](jpe?g|png|bmp|webp|tiff?|pdf|docx?|txt|zip)$/i.test(n);
   });
   var inp = document.getElementById('upFolder');
   if(inp) inp.value = '';
   if(!arr.length){
     resultModal({title:'导入本地文件夹', kind:'warn',
-      body:'这个文件夹里没有可导入的文件（支持图片 / PDF / Word / txt）。'});
+      body:'这个文件夹里没有可导入的文件（支持图片 / PDF / Word / txt / ZIP）。'});
     return;
   }
   doUpload(arr, '导入本地文件夹');
@@ -5284,11 +5284,11 @@ async function doUpload(files, label){
   }
   var arr = Array.prototype.filter.call(files || [], function(f){
     return !/^[.~]/.test(String(f.name || '')) &&
-      /[.](jpe?g|png|bmp|webp|tiff?|pdf|docx?|txt)$/i.test(f.name);
+      /[.](jpe?g|png|bmp|webp|tiff?|pdf|docx?|txt|zip)$/i.test(f.name);
   });
   if(!arr.length){
     resultModal({title: label || '上传', kind:'warn',
-      body:'没有可上传的文件（支持图片 / PDF / Word / txt）'});
+      body:'没有可上传的文件（支持图片 / PDF / Word / txt / ZIP）'});
     return;
   }
   __uploading = true;
@@ -12215,7 +12215,7 @@ async function initChat(){
             '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"></path>' +
               '<path d="m6 13 6 6 6-6"></path></svg></button>' +
           '<input type="file" id="chatFile" style="display:none" multiple ' +
-            'accept=".pdf,.doc,.docx,.txt,.md,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.zip">' +
+            'accept=".pdf,.doc,.docx,.txt,.md,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff">' +
           '<div class="ciwrap">' +
             /* 待发送附件：放在 composer 内部上方，发送后移进用户消息气泡。 */
             '<div class="chatpending" id="chatPending" hidden></div>' +

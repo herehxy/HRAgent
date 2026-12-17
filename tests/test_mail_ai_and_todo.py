@@ -522,6 +522,10 @@ class MailAiAndTodoTest(unittest.TestCase):
             zf.writestr("__MACOSX/._周明轩_简历.txt", "junk")
             zf.writestr("../../outside_escape.txt",
                         "姓名：越权测试\n学历：本科\n电话：13900139000\n")
+            zf.writestr("/abs/path.txt",
+                        "姓名：绝对路径\n学历：本科\n电话：13900139001\n")
+            zf.writestr("C:/evil/drive.txt",
+                        "姓名：盘符穿越\n学历：本科\n电话：13900139002\n")
         st, txt = _asgi(
             server.app, "POST",
             f"/api/upload?name={quote('国聘_2027届简历导出.zip')}",
@@ -540,8 +544,47 @@ class MailAiAndTodoTest(unittest.TestCase):
             ).fetchone()
             self.assertIsNotNone(row, "ZIP 嵌套目录里的周明轩应已成功入库")
             self.assertEqual(row["channel"], "国聘")
+            leaked = conn.execute(
+                "SELECT COUNT(*) AS n FROM candidates WHERE name IN ('越权测试','绝对路径','盘符穿越')"
+            ).fetchone()["n"]
+            self.assertEqual(leaked, 0, "路径穿越/绝对路径 ZIP 条目不应被解压入库")
         finally:
             conn.close()
+
+    def test_recursive_folder_zip_ingest_and_channel_detection(self):
+        """文件夹递归扫描 + 文件夹内 ZIP 安全解压 + 渠道自动识别。"""
+        import shutil
+        import tempfile
+        import zipfile
+        from unittest import mock
+        from app import ingest as ingest_mod
+        tmp = tempfile.mkdtemp(prefix="recursive-ingest-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        folder = os.path.join(tmp, "resumes")
+        nested = os.path.join(folder, "智联招聘", "子目录")
+        os.makedirs(nested)
+        with open(os.path.join(nested, "李四_简历.txt"), "w", encoding="utf-8") as fh:
+            fh.write("姓名：李四\n学历：本科\n电话：13800138888\n邮箱：lisi@example.com\n")
+        with zipfile.ZipFile(os.path.join(folder, "国聘导出.zip"), "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("国聘简历/王五_简历.txt",
+                        "姓名：王五\n学历：硕士\n电话：13800138889\n邮箱：wangwu@example.com\n")
+            zf.writestr("../escape.txt", "姓名：越权测试\n学历：本科\n")
+        dbp = os.path.join(tmp, "rec.db")
+        with mock.patch.object(ingest_mod, "spawn_auto_analysis"):
+            rep = ingest_mod.ingest_dir(folder, {}, {}, dbp,
+                                        cfg={"max_attachment_mb": 20}, job_id=None)
+        self.assertEqual(rep.get("added"), 2, rep)
+        self.assertEqual(rep.get("zips_unpacked"), 1, rep)
+        conn = db.connect(dbp)
+        try:
+            rows = {r["name"]: r["channel"] for r in conn.execute(
+                "SELECT c.name, a.channel FROM candidates c "
+                "JOIN applications a ON a.candidate_id = c.id").fetchall()}
+        finally:
+            conn.close()
+        self.assertEqual(rows.get("李四"), "智联招聘")
+        self.assertEqual(rows.get("王五"), "国聘")
+        self.assertNotIn("越权测试", rows)
 
     def test_brief_v5_separates_important_and_minor_todos(self):
         conn = db.connect(self.db_path)
