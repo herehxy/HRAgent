@@ -8574,4 +8574,29 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 .dlg.export-preview-modal .dlprev-actions{margin-top:14px;flex:0 0 auto}
 .dlg.export-preview-modal .dlprev-actions .btn{height:34px!important;padding:0 16px!important;font-size:calc(13px * var(--ui-fs, 1))!important}
 
+
+
+/* 80. 收件箱顶部搜索与翻页 */
+.mail-inbox-search{
+  display:flex;align-items:center;gap:6px;flex:1;min-width:260px;max-width:600px;
+}
+.mail-inbox-search input{
+  flex:1;min-width:0;height:34px;padding:0 12px;border-radius:9px;
+  border:1px solid var(--line);background:var(--surface);color:var(--ink);
+  font-size:calc(13px * var(--ui-fs, 1));
+}
+.mail-inbox-search input:focus{
+  outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);
+}
+.mail-inbox-pager{
+  max-width:1360px;margin:0 auto 10px;display:flex;align-items:center;
+  justify-content:space-between;gap:10px;flex-wrap:wrap;
+  font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-3);
+}
+.mail-inbox-pager .mail-pager-acts{display:flex;gap:6px}
+.mail-inbox-pager .btn.sm{height:28px;padding:0 12px;font-size:calc(12px * var(--ui-fs, 1))}
+@media (max-width:760px){
+  .mail-inbox-search{max-width:none;width:100%;order:3}
+}
+
 """

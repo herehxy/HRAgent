@@ -7865,11 +7865,20 @@ function renderMail(){
           '<button type="button" class="ov-ftab' + (!MAIL_AGENT_SHOW_ALL ? ' on' : '') + '" id="btnMailInboxImp" onclick="setMailInboxMode(false)">需处理来信</button>' +
           '<button type="button" class="ov-ftab' + (MAIL_AGENT_SHOW_ALL ? ' on' : '') + '" id="btnMailInboxAll" onclick="setMailInboxMode(true)">全部来信</button>' +
         '</div>' +
+        '<div class="mail-inbox-search">' +
+          '<input id="mailInboxSearch" type="search" placeholder="搜索主题 / 发件人 / 摘要 / 正文…" autocomplete="off" ' +
+            'value="' + esc(MAIL_AGENT_Q || '') + '" ' +
+            'onkeydown="if(event.key===\'Enter\'){mailInboxSearch()}">' +
+          '<button type="button" class="btn sm" onclick="mailInboxSearch()">搜索</button>' +
+          '<button type="button" class="btn sm" id="btnMailInboxSearchClear" onclick="mailInboxClearSearch()"' +
+            (MAIL_AGENT_Q ? '' : ' hidden') + '>清空</button>' +
+        '</div>' +
         '<div class="mail-inbox-acts">' +
           '<button type="button" class="btn sm primary" onclick="mailAgentBatch()">AI 批量分类</button>' +
           '<button type="button" class="btn sm" onclick="loadMailAgentInbox()">刷新</button>' +
         '</div>' +
       '</div>' +
+      '<div class="mail-inbox-pager" id="mailInboxPager" hidden></div>' +
       '<div class="mail-inbox-list" id="mailAgentBox"><div class="hint" style="padding:20px 0">加载收件记录…</div></div>' +
     '</div>';
 
@@ -15285,7 +15294,6 @@ function outcomeField(d){
   /* v4.0.17：面试结论只保留 未判/拟录用/不录用。
      已签约/拒签/毁约已经挪到「签约情况」，不再和面试结论抢同一个字段。 */
   var cur = (d.outcome === '拟录用' || d.outcome === '不录用') ? d.outcome : '';
-  var badge = outcomeChip(cur, d.stage);
   var opts = ['', '拟录用', '不录用'];
   var order = STAGE_CFG.order || [];
   var stageIdx = order.indexOf((d.stage || '').trim());
@@ -15298,7 +15306,7 @@ function outcomeField(d){
   var title = autoAdvance
     ? '面试结论（选择后会从当前阶段自动推进到「已面试」）'
     : '面试结论（只改标签，不改变当前阶段）';
-  return '<span class="ivout">' + badge +
+  return '<span class="ivout">' +
     '<select id="ivOutcome" class="vsel" title="' + esc(title) + '">' +
     opts.map(function(v){
       return '<option value="' + esc(v) + '"' + (cur === v ? ' selected' : '') + '>' +
@@ -16416,6 +16424,8 @@ async function genDraft(){
 /* ---------- 邮件 Agent：收件分类与待办提取 ---------- */
 var MAIL_AGENT_BOX = null;
 var MAIL_AGENT_SHOW_ALL = false;
+var MAIL_AGENT_Q = '', MAIL_AGENT_PAGE = 1, MAIL_AGENT_PAGE_SIZE = 12;
+var MAIL_AGENT_TOTAL = 0, MAIL_AGENT_PAGES = 1, MAIL_AGENT_SEQ = 0;
 function _mailIntentLabel(it){
   var m = {application:'投递简历', supplement:'补充材料', reschedule:'面试改期',
            offer_accept:'接受 Offer', offer_decline:'拒绝 Offer',
@@ -16440,6 +16450,7 @@ function setMailInboxMode(showAll){
   var b2 = document.getElementById('btnMailInboxAll');
   if(b1) b1.classList.toggle('on', !MAIL_AGENT_SHOW_ALL);
   if(b2) b2.classList.toggle('on', MAIL_AGENT_SHOW_ALL);
+  MAIL_AGENT_PAGE = 1;
   loadMailAgentInbox();
 }
 async function viewMailFullBody(mid, cid, replyGoal){
@@ -16535,23 +16546,77 @@ async function openMailAgent(){
 }
 function toggleMailAgentAll(){
   MAIL_AGENT_SHOW_ALL = !MAIL_AGENT_SHOW_ALL;
+  MAIL_AGENT_PAGE = 1;
   loadMailAgentInbox();
+}
+function mailInboxSearch(){
+  var inp = document.getElementById('mailInboxSearch');
+  MAIL_AGENT_Q = inp ? String(inp.value || '').trim() : '';
+  MAIL_AGENT_PAGE = 1;
+  loadMailAgentInbox();
+}
+function mailInboxClearSearch(){
+  var inp = document.getElementById('mailInboxSearch');
+  if(inp) inp.value = '';
+  MAIL_AGENT_Q = '';
+  MAIL_AGENT_PAGE = 1;
+  loadMailAgentInbox();
+}
+function mailInboxGoPage(p){
+  p = Number(p) || 1;
+  p = Math.max(1, Math.min(MAIL_AGENT_PAGES || 1, p));
+  if(p === MAIL_AGENT_PAGE) return;
+  MAIL_AGENT_PAGE = p;
+  loadMailAgentInbox();
+  var bar = document.getElementById('mailInboxPager');
+  if(bar && bar.scrollIntoView) bar.scrollIntoView({block:'start', behavior:'smooth'});
+}
+function renderMailInboxPager(){
+  var el = document.getElementById('mailInboxPager');
+  if(!el) return;
+  if(!MAIL_AGENT_TOTAL){ el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  var pages = Math.max(1, MAIL_AGENT_PAGES || 1), page = MAIL_AGENT_PAGE || 1;
+  var info = '共 ' + MAIL_AGENT_TOTAL + ' 封' +
+    (MAIL_AGENT_Q ? (' · 搜索「' + esc(MAIL_AGENT_Q) + '」') : '') +
+    ' · 第 ' + page + ' / ' + pages + ' 页';
+  el.innerHTML = '<span class="mail-pager-info">' + info + '</span>' +
+    '<span class="mail-pager-acts">' +
+      '<button type="button" class="btn sm" ' + (page <= 1 ? 'disabled' : '') +
+        ' onclick="mailInboxGoPage(' + (page - 1) + ')">上一页</button>' +
+      '<button type="button" class="btn sm" ' + (page >= pages ? 'disabled' : '') +
+        ' onclick="mailInboxGoPage(' + (page + 1) + ')">下一页</button>' +
+    '</span>';
 }
 async function loadMailAgentInbox(){
   var box = document.getElementById('mailAgentBox');
   if(!box) return;
-  var r = await api('/api/mail/agent/inbox?limit=20' + (MAIL_AGENT_SHOW_ALL ? '' : '&important_only=1'));
+  var seq = ++MAIL_AGENT_SEQ;
+  var url = '/api/mail/agent/inbox?page=' + MAIL_AGENT_PAGE +
+    '&page_size=' + MAIL_AGENT_PAGE_SIZE +
+    (MAIL_AGENT_SHOW_ALL ? '' : '&important_only=1') +
+    (MAIL_AGENT_Q ? ('&q=' + encodeURIComponent(MAIL_AGENT_Q)) : '');
+  var r = await api(url);
+  if(seq !== MAIL_AGENT_SEQ) return;
   if(r && r.__err){ box.innerHTML = '<div class="hint">' + esc(r.__err) + '</div>'; return; }
   var items = (r && r.items) || [];
+  MAIL_AGENT_TOTAL = Number((r && r.total) || 0);
+  MAIL_AGENT_PAGES = Math.max(1, Number((r && r.total_pages) || 1));
+  if(r && r.page) MAIL_AGENT_PAGE = Number(r.page);
   var badge = document.getElementById('mailInboxBadge');
   if(badge && !MAIL_AGENT_SHOW_ALL){
-    badge.hidden = !items.length;
-    badge.textContent = items.length ? String(items.length) : '';
+    badge.hidden = !MAIL_AGENT_TOTAL;
+    badge.textContent = MAIL_AGENT_TOTAL ? String(MAIL_AGENT_TOTAL) : '';
   }
+  var clearBtn = document.getElementById('btnMailInboxSearchClear');
+  if(clearBtn) clearBtn.hidden = !MAIL_AGENT_Q;
+  renderMailInboxPager();
   if(!items.length){
     box.innerHTML = '<div class="ov-empty" style="margin-top:8px"><div class="ov-empty-ico">✓</div>' +
-      '<div class="ov-empty-t">' + (MAIL_AGENT_SHOW_ALL ? '暂无收件记录' : '暂无需要特别处理的来信') + '</div>' +
-      (MAIL_AGENT_SHOW_ALL ? '' : '<div class="ov-empty-s">普通简历投递与系统通知已自动归档，可点上方「全部来信」查看</div>') +
+      '<div class="ov-empty-t">' + (MAIL_AGENT_Q ? '没有找到匹配的来信'
+        : (MAIL_AGENT_SHOW_ALL ? '暂无收件记录' : '暂无需要特别处理的来信')) + '</div>' +
+      (MAIL_AGENT_Q ? '<div class="ov-empty-s">换个关键词试试，或点上方「清空」恢复列表</div>'
+        : (MAIL_AGENT_SHOW_ALL ? '' : '<div class="ov-empty-s">普通简历投递与系统通知已自动归档，可点上方「全部来信」查看</div>')) +
     '</div>';
     return;
   }

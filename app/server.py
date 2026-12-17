@@ -10075,68 +10075,19 @@ class MailAgentAssignReq(BaseModel):
 
 @app.get("/api/mail/agent/inbox")
 def api_mail_agent_inbox(limit: int = 20, important_only: bool = False,
+                         q: str = "", page: int = 1, page_size: int = 0,
                          x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                          x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     s = _session(x_tp_token, x_tp_role)
     require(s, "chat")
-    lim = max(1, min(int(limit or 20), 100))
+    ps = int(page_size or limit or 20)
     conn = db.connect(DB_PATH)
     try:
-        total_row = conn.execute(
-            "SELECT COUNT(*) AS n FROM email_messages WHERE COALESCE(message_id,'') != ''").fetchone()
-        total_all = int(total_row["n"] or 0) if total_row else 0
-        _hv = list(mail_agent_mod.HIGH_VALUE_INTENTS)
-        _sql = """SELECT e.message_id, e.from_addr, e.subject, e.received_at,
-                      e.has_attachment, e.processed,
-                      substr(COALESCE(e.body_text,''),1,240) AS snippet,
-                      a.intent, a.intent_label, a.summary, a.todo_json, a.source,
-                      a.candidate_id, a.candidate_name, a.proposal_id
-               FROM email_messages e
-               LEFT JOIN mail_agent_analysis a ON a.message_id = e.message_id
-               WHERE COALESCE(e.message_id,'') != ''"""
-        _args: list = []
-        if important_only:
-            _ph = ",".join("?" * len(_hv))
-            _sql += f" AND a.intent IN ({_ph})"
-            _args.extend(_hv)
-        _sql += " ORDER BY e.id DESC LIMIT ?"
-        _args.append(lim if important_only else max(lim, 100))
-        rows = conn.execute(_sql, _args).fetchall()
-        items = []
-        hidden_routine = 0
-        if important_only:
-            _ph = ",".join("?" * len(_hv))
-            _hr = conn.execute(
-                f"""SELECT COUNT(*) AS n FROM email_messages e
-                    LEFT JOIN mail_agent_analysis a ON a.message_id = e.message_id
-                    WHERE COALESCE(e.message_id,'') != ''
-                      AND (a.intent IS NULL OR a.intent NOT IN ({_ph}))""",
-                _hv).fetchone()
-            hidden_routine = int(_hr["n"] or 0) if _hr else 0
-        for r in rows:
-            try:
-                todo = json.loads(r["todo_json"] or "{}") if r["todo_json"] else {}
-            except Exception:  # noqa: BLE001
-                todo = {}
-            intent = r["intent"] or ""
-            item = {
-                "message_id": r["message_id"], "from_addr": r["from_addr"] or "",
-                "subject": r["subject"] or "", "received_at": r["received_at"] or "",
-                "has_attachment": bool(r["has_attachment"]),
-                "processed": bool(r["processed"]), "snippet": r["snippet"] or "",
-                "intent": intent, "intent_label": r["intent_label"] or "",
-                "summary": r["summary"] or "", "source": r["source"] or "",
-                "candidate_id": int(r["candidate_id"] or 0),
-                "candidate_name": r["candidate_name"] or "",
-                "proposal_id": int(r["proposal_id"] or 0), "todo": todo,
-                "high_value": intent in mail_agent_mod.HIGH_VALUE_INTENTS,
-            }
-            items.append(item)
-        return {"ok": True, "items": items, "count": len(items),
-                "total_all": total_all, "hidden_routine": hidden_routine}
+        return mail_agent_mod.query_inbox(
+            conn, important_only=bool(important_only), q=q,
+            page=page, page_size=ps)
     finally:
         conn.close()
-
 
 @app.get("/api/mail/agent/message")
 def api_mail_agent_message(message_id: str = Query(default=""),

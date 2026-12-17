@@ -471,6 +471,90 @@ def assign_candidate(conn, message_id: str, candidate_id: int, *,
                     else "已归属到候选人"}
 
 
+def query_inbox(conn, *, important_only: bool = False, q: str = "",
+                page: int = 1, page_size: int = 20) -> dict:
+    """收件箱列表查询：支持关键词搜索与分页（返回总数/页码供前端翻页）。"""
+    hv = list(HIGH_VALUE_INTENTS)
+    kw = str(q or "").strip()[:100]
+    try:
+        page = int(page or 1)
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(page_size or 20)
+    except (TypeError, ValueError):
+        page_size = 20
+    page = max(1, page)
+    page_size = max(1, min(page_size, 100))
+    total_row = conn.execute(
+        "SELECT COUNT(*) AS n FROM email_messages WHERE COALESCE(message_id,'') != ''"
+    ).fetchone()
+    total_all = int(total_row["n"] or 0) if total_row else 0
+    base_from = ("FROM email_messages e LEFT JOIN mail_agent_analysis a "
+                 "ON a.message_id = e.message_id WHERE COALESCE(e.message_id,'') != ''")
+
+    def _q_clause():
+        if not kw:
+            return "", []
+        like = "%" + kw.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        sql = (" AND (e.subject LIKE ? ESCAPE '!' OR e.from_addr LIKE ? ESCAPE '!' "
+               "OR COALESCE(a.summary,'') LIKE ? ESCAPE '!' "
+               "OR COALESCE(a.candidate_name,'') LIKE ? ESCAPE '!' "
+               "OR COALESCE(e.body_text,'') LIKE ? ESCAPE '!')")
+        return sql, [like] * 5
+
+    where, args = [], []
+    if important_only:
+        where.append("a.intent IN (" + ",".join("?" * len(hv)) + ")")
+        args.extend(hv)
+    q_sql, q_args = _q_clause()
+    where_sql = ((" AND " + " AND ".join(where)) if where else "") + q_sql
+    args.extend(q_args)
+    cnt = conn.execute(f"SELECT COUNT(*) AS n {base_from}{where_sql}", args).fetchone()
+    total = int(cnt["n"] or 0) if cnt else 0
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, total_pages)
+    hidden_routine = 0
+    if important_only:
+        ph = ",".join("?" * len(hv))
+        h_sql = ("SELECT COUNT(*) AS n " + base_from +
+                 f" AND (a.intent IS NULL OR a.intent NOT IN ({ph}))" + q_sql)
+        h_row = conn.execute(h_sql, hv + q_args).fetchone()
+        hidden_routine = int(h_row["n"] or 0) if h_row else 0
+    rows = conn.execute(
+        """SELECT e.message_id, e.from_addr, e.subject, e.received_at,
+                  e.has_attachment, e.processed,
+                  substr(COALESCE(e.body_text,''),1,240) AS snippet,
+                  a.intent, a.intent_label, a.summary, a.todo_json, a.source,
+                  a.candidate_id, a.candidate_name, a.proposal_id
+        """ + base_from + where_sql +
+        " ORDER BY e.id DESC LIMIT ? OFFSET ?",
+        args + [page_size, (page - 1) * page_size]).fetchall()
+    items = []
+    for r in rows:
+        try:
+            todo = json.loads(r["todo_json"] or "{}") if r["todo_json"] else {}
+        except Exception:                                  # noqa: BLE001
+            todo = {}
+        intent = r["intent"] or ""
+        items.append({
+            "message_id": r["message_id"], "from_addr": r["from_addr"] or "",
+            "subject": r["subject"] or "", "received_at": r["received_at"] or "",
+            "has_attachment": bool(r["has_attachment"]),
+            "processed": bool(r["processed"]), "snippet": r["snippet"] or "",
+            "intent": intent, "intent_label": r["intent_label"] or "",
+            "summary": r["summary"] or "", "source": r["source"] or "",
+            "candidate_id": int(r["candidate_id"] or 0),
+            "candidate_name": r["candidate_name"] or "",
+            "proposal_id": int(r["proposal_id"] or 0), "todo": todo,
+            "high_value": intent in HIGH_VALUE_INTENTS,
+        })
+    return {"ok": True, "items": items, "count": len(items),
+            "total": total, "page": page, "page_size": page_size,
+            "total_pages": total_pages, "q": kw,
+            "total_all": total_all, "hidden_routine": hidden_routine}
+
+
 def auto_classify_pending(db_path: str, message_ids: list[str], limit: int = 30) -> dict:
     """邮件同步完成后的自动分类入口（后台线程调用）。
 

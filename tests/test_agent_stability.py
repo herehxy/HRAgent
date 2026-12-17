@@ -265,5 +265,36 @@ class MailAssignTest(unittest.TestCase):
                 _close_pool_path(dbp)
 
 
+class MailInboxQueryTest(unittest.TestCase):
+    def test_search_and_pagination(self):
+        from app.agent import mail_agent
+        with tempfile.TemporaryDirectory() as d:
+            dbp = os.path.join(d, "workbench.db")
+            conn = db.connect(dbp)
+            try:
+                for i in range(15):
+                    db.record_email(conn, {
+                        "message_id": f"m-inbox-{i}",
+                        "from_addr": f"user{i}@example.com",
+                        "subject": f"测试来信 {i}",
+                        "body_text": ("包含特殊关键词" if i == 7 else "普通内容") + f" #{i}",
+                        "received_at": db.now()})
+                conn.commit()
+                r1 = mail_agent.query_inbox(conn, page=1, page_size=5)
+                self.assertEqual(r1["total"], 15)
+                self.assertEqual(r1["total_pages"], 3)
+                self.assertEqual(len(r1["items"]), 5)
+                self.assertEqual(r1["items"][0]["message_id"], "m-inbox-14")
+                r2 = mail_agent.query_inbox(conn, page=2, page_size=5)
+                self.assertEqual(len(r2["items"]), 5)
+                self.assertEqual(r2["items"][0]["message_id"], "m-inbox-9")
+                rq = mail_agent.query_inbox(conn, q="特殊关键词", page=1, page_size=5)
+                self.assertEqual(rq["total"], 1)
+                self.assertEqual(rq["items"][0]["message_id"], "m-inbox-7")
+            finally:
+                conn.close()
+                _close_pool_path(dbp)
+
+
 if __name__ == "__main__":
     unittest.main()
