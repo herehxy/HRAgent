@@ -586,6 +586,30 @@ class MailAiAndTodoTest(unittest.TestCase):
         self.assertEqual(rows.get("王五"), "国聘")
         self.assertNotIn("越权测试", rows)
 
+    def test_avatar_exif_transpose_fixes_upside_down_photo(self):
+        """带 EXIF Orientation=3（180° 倒置）的照片经 _open_rgb 解码后必须自动转正。"""
+        import io
+        from PIL import Image
+        from app import avatar
+        im = Image.new("RGB", (100, 120), (255, 255, 255))
+        # 顶部涂红，底部涂蓝；标上 EXIF Orientation=3 后转正应变成顶部蓝、底部红
+        for y in range(60):
+            for x in range(100):
+                im.putpixel((x, y), (220, 20, 20))
+        for y in range(60, 120):
+            for x in range(100):
+                im.putpixel((x, y), (20, 20, 220))
+        exif = im.getexif()
+        exif[274] = 3  # Orientation = 180 deg
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", exif=exif.tobytes())
+        out = avatar._open_rgb(buf.getvalue())
+        self.assertIsNotNone(out)
+        top_px = out.getpixel((50, 10))
+        bot_px = out.getpixel((50, 110))
+        self.assertGreater(top_px[2], top_px[0], f"顶部应转为蓝色，实际 {top_px}")
+        self.assertGreater(bot_px[0], bot_px[2], f"底部应转为红色，实际 {bot_px}")
+
     def test_brief_v5_separates_important_and_minor_todos(self):
         conn = db.connect(self.db_path)
         try:

@@ -7352,7 +7352,7 @@ button[onclick*="closeCompareAll"]:hover{
 }
 .cockpit-main > .pinned-tabs .pinned-tab:hover{background:var(--surface-2)!important;color:var(--ink)!important}
 .cockpit-main > .pinned-tabs .pinned-tab.on{
-  background:#f1f1f3!important;border-color:transparent!important;
+  background:var(--surface-2)!important;border-color:var(--line)!important;
   color:var(--ink)!important;font-weight:600!important;
 }
 .cockpit-main > .pinned-tabs .pinned-tab.on .pt-name{color:var(--ink)!important}
@@ -7363,7 +7363,7 @@ button[onclick*="closeCompareAll"]:hover{
 }
 .cockpit-main > .pinned-tabs .pinned-tab-actions .btn.danger:hover,
 .cockpit-main > .pinned-tabs button[onclick*="closeCompareAll"]:hover{
-  background:#fee2e2!important;color:var(--bad)!important;border-color:#fca5a5!important;
+  background:var(--bad-soft)!important;color:var(--bad-ink)!important;border-color:var(--bad)!important;
 }
 
 /* 49. 布局优化：Tab 收进左栏、动作并入档案头部、三栏分层、紧凑分页 */
@@ -8577,6 +8577,31 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 .mag-unmatched{
   display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;
   background:var(--surface-2);color:var(--ink-3);font-size:calc(11px * var(--ui-fs, 1));font-weight:500;
+}
+/* 深色模式主按钮对比度修复（Google Material 3: 浅蓝底 #8ab4f8 配深蓝字 #062e6f） */
+:root[data-theme="dark"] .btn.primary,
+:root[data-theme="dark"] .top2 .btn.primary,
+:root[data-theme="dark"] .cockpit-acts .btn.primary{
+  color:#062e6f!important;font-weight:600!important;
+}
+:root[data-theme="dark"] .dhead .dhead-act .btn.primary{
+  background:var(--accent-soft)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
+}
+:root[data-theme="dark"] .dhead .dhead-act .btn.btn-green{
+  background:var(--ok-soft)!important;border-color:var(--ok-line)!important;color:var(--ok)!important;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]) .btn.primary,
+  :root:not([data-theme="light"]) .top2 .btn.primary,
+  :root:not([data-theme="light"]) .cockpit-acts .btn.primary{
+    color:#062e6f!important;font-weight:600!important;
+  }
+  :root:not([data-theme="light"]) .dhead .dhead-act .btn.primary{
+    background:var(--accent-soft)!important;border-color:var(--accent-line)!important;color:var(--accent-ink)!important;
+  }
+  :root:not([data-theme="light"]) .dhead .dhead-act .btn.btn-green{
+    background:var(--ok-soft)!important;border-color:var(--ok-line)!important;color:var(--ok)!important;
+  }
 }
 .rp-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%}
 .rp-bar-acts{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}

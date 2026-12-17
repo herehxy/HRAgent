@@ -25,7 +25,7 @@ import sys
 import threading
 import zipfile
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 #: 抽取算法版本。升级后启动时会把旧版本留下的「没抽到」再试一次，
 #: 避免历史失败记录永久挡住新的抽取能力。
@@ -146,6 +146,7 @@ def _square(im: Image.Image, size: int) -> Image.Image:
 
 
 def _jpeg(im: Image.Image, size: int) -> bytes:
+    im = _ensure_upright(im)
     buf = io.BytesIO()
     _square(im, size).save(buf, "JPEG", quality=88, optimize=True)
     return buf.getvalue()
@@ -193,29 +194,55 @@ def pdf_images(path: str) -> list[bytes]:
                 # 图片在页面上的实际占位：整页扫描/背景图通常 >60%，小图标 <1%。
                 # 证件照一般只占页面的一小块；这个信号能挡住“最大的整页图”。
                 try:
-                    rects = page.get_image_rects(xref)
+                    rect_mats = page.get_image_rects(xref, transform=True)
                     page_area = max(1.0, page.rect.width * page.rect.height)
-                    area_on_page = max(
-                        (r.width * r.height for r in rects), default=0.0)
+                    best_rm = max(
+                        rect_mats,
+                        key=lambda rm: rm[0].width * rm[0].height,
+                        default=None,
+                    )
+                    if not best_rm:
+                        continue
+                    best_rect, best_mat = best_rm
+                    area_on_page = best_rect.width * best_rect.height
                     ratio = area_on_page / page_area
                     if ratio > 0.60 or ratio < MIN_PAGE_RATIO:
                         continue
                 except Exception:                        # noqa: BLE001
                     continue
-                picked.append((w * h, xref, pno))
+                picked.append((w * h, xref, pno, best_rect, best_mat))
 
-        picked.sort(reverse=True)                        # 面积大的优先，但**不重复解同一张**
+        picked.sort(key=lambda x: x[0], reverse=True)    # 面积大的优先，但**不重复解同一张**
         seen: set[int] = set()
         out: list[bytes] = []
-        for _area, xref, _p in picked:
+        for _area, xref, pno, best_rect, best_mat in picked:
             if xref in seen or len(out) >= MAX_DECODE:
                 break
             seen.add(xref)
             try:
-                pix = pymupdf.Pixmap(doc, xref)
-                if pix.n - pix.alpha > 3:                # CMYK 之类要转 RGB 才能存
-                    pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-                out.append(pix.tobytes("png"))
+                # 若 PDF 嵌入图带有翻转/旋转变换矩阵（Word/WPS/Canva 导出常见），
+                # 直接按页面真实呈现区域渲染，避免原始 XObject 位图倒置或镜像。
+                needs_render = (
+                    best_mat is not None and (
+                        best_mat.a < 0 or best_mat.d < 0
+                        or abs(best_mat.b) > 0.1 or abs(best_mat.c) > 0.1
+                    )
+                )
+                if needs_render and best_rect is not None and best_rect.width > 10 and best_rect.height > 10:
+                    page_obj = doc[pno]
+                    scale = min(4.0, max(2.0, 360.0 / max(best_rect.width, best_rect.height)))
+                    pix = page_obj.get_pixmap(
+                        clip=best_rect,
+                        matrix=pymupdf.Matrix(scale, scale),
+                        colorspace=pymupdf.csRGB,
+                        alpha=False,
+                    )
+                    out.append(pix.tobytes("png"))
+                else:
+                    pix = pymupdf.Pixmap(doc, xref)
+                    if pix.n - pix.alpha > 3:            # CMYK 之类要转 RGB 才能存
+                        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+                    out.append(pix.tobytes("png"))
             except Exception:                            # noqa: BLE001 - 单张坏了不该中断整份
                 continue
     return out
@@ -406,11 +433,34 @@ def _face_photo_from_pdf(path: str) -> Image.Image | None:
     return None
 
 
+def _ensure_upright(im: Image.Image) -> Image.Image:
+    """用轻量人脸检测校正倒置/横置证件照（0° 没检测到正脸而 180°/90°/270° 明确检出时自动转正）。"""
+    try:
+        base_faces = _detect_faces(im)
+        base_score = max((f[4] for f in base_faces), default=0.0)
+        if base_score >= 0.65:
+            return im
+        best_im = im
+        best_score = base_score
+        for angle in (180, 90, 270):
+            rot = im.rotate(angle, expand=True)
+            faces = _detect_faces(rot)
+            sc = max((f[4] for f in faces), default=0.0)
+            if sc >= 0.70 and sc > best_score + 0.12:
+                best_score = sc
+                best_im = rot
+        return best_im
+    except Exception:                                    # noqa: BLE001
+        return im
+
+
 def _open_rgb(blob: bytes) -> Image.Image | None:
     try:
         im = Image.open(io.BytesIO(blob))
         if im.width * im.height > MAX_IMAGE_PIXELS:
             return None
+        # 自动处理 JPEG/DOCX 照片里的 EXIF Orientation 标签（3=180° 倒置、6/8=90°/270°）
+        im = ImageOps.exif_transpose(im)
         return im.convert("RGB")
     except Exception:                                    # noqa: BLE001
         return None
