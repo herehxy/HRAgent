@@ -75,6 +75,27 @@ DEFAULT_CONFIG = {
 _SAFE_NAME = re.compile(r"[^\w\u4e00-\u9fa5.\-]+")
 
 
+def normalize_attachment_ext(values) -> list[str]:
+    """把附件白名单规整成 `['.pdf', '.docx', ...]`。
+
+    界面上 HR 可能填 `pdf, docx` / `PDF` / 带空格；旧实现直接
+    `endswith(("pdf", ...))`，点号缺失或大小写不一致时所有附件都会被
+    判成“不在白名单”，看似收信成功其实一份简历都没解析。这里统一清洗。
+    """
+    out: list[str] = []
+    raw_items = values if isinstance(values, (list, tuple, set)) else [values]
+    for raw in raw_items:
+        for part in str(raw or "").replace("，", ",").split(","):
+            s = part.strip().lower()
+            if not s:
+                continue
+            if not s.startswith("."):
+                s = "." + s
+            if s not in out:
+                out.append(s)
+    return out
+
+
 def load_config(path: str | None = None) -> dict:
     target = path or CONFIG_PATH
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))  # 深拷贝默认值
@@ -89,6 +110,7 @@ def load_config(path: str | None = None) -> dict:
                     cfg[k] = v
         except (ValueError, OSError):
             pass
+    cfg["attachment_ext"] = normalize_attachment_ext(cfg.get("attachment_ext"))
     return cfg
 
 
@@ -144,7 +166,9 @@ def save_config(updates: dict, path: str | None = None) -> dict:
     for k, v in updates.items():
         if k not in _EDITABLE_KEYS:
             continue
-        if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+        if k == "attachment_ext":
+            cfg[k] = normalize_attachment_ext(v)
+        elif isinstance(v, dict) and isinstance(cfg.get(k), dict):
             cfg[k].update(v)
         else:
             cfg[k] = v
@@ -583,10 +607,12 @@ def attachment_resume_score(filename: str, text: str = "") -> float:
     return score
 
 
-#: 能当“简历”解析的格式。xlsx/xls 在白名单里（成绩单/证书常是表格），
-#: 但解析器不读表格，不能因为“只有一份”就把它建成一个空候选人。
+#: 能当“简历”候选的附件格式。旧版只列了解析器读得了的格式，导致单份
+#: .xls/.wps/.ofd 简历被当成 -1（other）归档、永远不建档；现在即使解析器
+#: 读不出内容，只要被选中就由 ingest_one 原样归档并建档标“简历读不出”。
 _RESUME_PARSE_EXTS = (
-    ".pdf", ".doc", ".docx", ".rtf", ".txt", ".md", ".xlsx",
+    ".pdf", ".doc", ".docx", ".rtf", ".txt", ".md", ".xlsx", ".xls",
+    ".wps", ".ofd", ".pptx", ".ppt", ".odt", ".ods", ".et", ".dps", ".csv",
     ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff",
 )
 
@@ -661,7 +687,7 @@ def extract_attachments_ex(msg: email.message.Message,
     以前这些情况直接 `continue`，HR 只看到“无附件/附件少了几份”，
     不知道是哪份、为什么。现在每一种都带回原因。
     """
-    exts = tuple(e.lower() for e in cfg.get("attachment_ext", []))
+    exts = tuple(normalize_attachment_ext(cfg.get("attachment_ext", [])))
     limit = int(cfg.get("max_attachment_mb", 20)) * 1024 * 1024
     # 正文里直接粘贴/嵌入的照片：很多客户端不给文件名，只给 image/* 和 inline。
     # 按 MIME 补扩展名；小于 16KB 的 inline 图片当作签名 logo/图标跳过，
@@ -1031,6 +1057,10 @@ def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
         # 带附件的邮件会被反复解析，邮件台账 processed 计数也一直涨。
         # 判据很简单：UID 小于 start 的一律不是"新邮件"。
         uids = [u for u in uids if u.isdigit() and int(u) >= start]
+        # 不信任服务器返回顺序：必须先按 UID 升序再截取最旧的 limit 封，
+        # 否则某些返回倒序的 IMAP 服务器会让游标直接跳到最大 UID，
+        # 较旧的未下载邮件永久漏收。
+        uids.sort(key=lambda _u: int(_u))
         # 死信重试：这些 UID 在游标之前，正常搜索不会返回，定点追加。
         # 必须去重后按 UID 升序，游标逻辑才继续成立。
         # 取**最旧**的一批（uids[:limit]），不能取最新的（uids[-limit:]）。
@@ -1095,6 +1125,7 @@ def iter_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
                 return
             mail["uid"] = uid_str
             mail["mailbox"] = folder
+            mail["uidvalidity"] = uidvalidity
             yield ("mail", mail)
             _report(f"已下载 {_i + 1}/{len(uids)} 封邮件…", _i + 1, len(uids))
     finally:
@@ -1205,7 +1236,17 @@ def fetch_imap(cfg: dict, cursor: str | None = None, limit: int = 200,
                 break
             mails.append(item)
             total_bytes += _mb
-            newest = item.get("uid") or newest
+            # 只进不退：死信重试 UID（在游标之前）会追加在列表末尾，
+            # 直接赋值会把“本次下载到哪”倒退回旧 UID，导致游标卡住、
+            # 每批重复下载同一批新邮件。取数值最大 UID。
+            _u = str(item.get("uid") or "")
+            if _u:
+                try:
+                    if not newest or int(_u) > int(newest):
+                        newest = _u
+                except (TypeError, ValueError):
+                    if not str(newest or "").isdigit():
+                        newest = _u
         # "total" / "mailbox_total" 是给逐封进度模式用的统计事件，
         # 一次性版只关心邮件本身，忽略即可（v3.1.2 新增了后者）。
     return mails, newest

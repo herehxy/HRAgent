@@ -395,6 +395,254 @@ class MailBodyProfileTest(unittest.TestCase):
         self.assertEqual(rep["from_mail_body"], 0)
         self.assertEqual(rows, [])
 
+    def _ingest_zip_mail(self, files: list[tuple[str, str]], subject: str):
+        import io
+        import zipfile
+        tmp = tempfile.mkdtemp(prefix="mail-zip-")
+        dbp = os.path.join(tmp, "t.db")
+        db.connect(dbp).close()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, text in files:
+                zf.writestr(name, text)
+        zdata = buf.getvalue()
+        mail = {
+            "message_id": "<zip-mail-%s@example.com>" % abs(hash(subject)),
+            "uid": "7", "mailbox": "INBOX",
+            "from_addr": "2798747439@qq.com", "subject": subject,
+            "received_at": "2026-12-17 14:16:30", "attachments": [],
+            "attachments_skipped": [{
+                "filename": "工艺技术_硕士_西安科技大学_材料与化工_翟平_女.zip",
+                "mime": "application/zip", "size": len(zdata),
+                "reason": "extension_not_allowed", "data": zdata,
+            }],
+        }
+        cfg = {"max_attachment_mb": 20,
+               "archive_dir": os.path.join(tmp, "archive")}
+        rep = ingest.ingest_mails([mail], cfg, {}, {}, dbp, spawn=False)
+        conn = db.connect(dbp)
+        try:
+            rows = {r["name"]: r for r in db.list_candidates(conn)}
+            docs = [dict(r) for r in conn.execute(
+                "SELECT kind, candidate_id, file_name FROM documents ORDER BY id")]
+        finally:
+            conn.close()
+        return rep, rows, docs
+
+    def test_zip_attachment_extracts_resume_and_creates_profile(self):
+        rep, rows, docs = self._ingest_zip_mail([
+            ("工艺技术/翟平_简历.txt",
+             "姓名：翟平\n学历：硕士\n毕业院校：西安科技大学\n"
+             "专业：材料与化工\n电话：13912345678\n邮箱：zhaiping@example.com\n"),
+            ("工艺技术/翟平_成绩单.txt", "姓名：翟平\n成绩单\n高等数学 90\n"),
+            ("工艺技术/就业推荐表第一页.png", "dummy"),
+            ("__MACOSX/._翟平_简历.txt", "junk"),
+            ("../../越权测试.txt", "姓名：越权测试\n学历：本科\n"),
+        ], "工艺技术+硕士+西安科技大学+材料与化工+翟平+女")
+        self.assertEqual(rep["added"], 1, rep)
+        self.assertIn("翟平", rows)
+        self.assertNotIn("越权测试", rows)
+        zip_docs = [d for d in docs if (d.get("file_name") or "").endswith(".zip")]
+        self.assertTrue(zip_docs, docs)
+        self.assertEqual(zip_docs[0]["candidate_id"], rows["翟平"]["id"])
+        self.assertFalse(any(isinstance(d, dict) and d.get("status") == "other_unassigned"
+                             for d in rep.get("details") or []), rep.get("details"))
+
+    def test_zip_attachment_multiple_resumes_do_not_cross_name(self):
+        rep, rows, _docs = self._ingest_zip_mail([
+            ("国聘/张三_简历.txt",
+             "姓名：张三\n学历：硕士\n电话：13900000001\n邮箱：zhangsan@example.com\n"),
+            ("国聘/李四_简历.txt",
+             "姓名：李四\n学历：硕士\n电话：13900000002\n邮箱：lisi@example.com\n"),
+        ], "工艺技术+硕士+西安科技大学+材料与化工+翟平+女")
+        self.assertEqual(rep["added"], 2, rep)
+        self.assertEqual(set(rows), {"张三", "李四"})
+
+    def test_zip_unparsed_resume_format_still_creates_profile(self):
+        """ZIP 里是解析器不支持的简历格式（如 .wps）：仍要建档并保留原件。"""
+        rep, rows, docs = self._ingest_zip_mail([
+            ("工艺技术/翟平简历.wps", "fake wps resume bytes"),
+        ], "工艺技术+硕士+西安科技大学+材料与化工+翟平+女")
+        self.assertEqual(rep["added"], 1, rep)
+        self.assertIn("翟平", rows)
+        self.assertTrue(any(d.get("candidate_id") == rows["翟平"]["id"] for d in docs))
+
+    def test_unknown_attachment_format_with_resume_subject_creates_profile(self):
+        """附件是任意未知格式（.ofd），但邮件主题是标准简历格式：仍按邮件信息建档并挂附件。"""
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="mail-anyfmt-")
+        dbp = os.path.join(tmp, "t.db")
+        db.connect(dbp).close()
+        mail = {
+            "message_id": "<anyfmt-1@example.com>", "uid": "8", "mailbox": "INBOX",
+            "from_addr": "2798747439@qq.com",
+            "subject": "工艺技术+硕士+西安科技大学+材料与化工+翟平+女",
+            "received_at": "2026-12-17 14:16:30", "attachments": [],
+            "attachments_skipped": [{
+                "filename": "翟平简历.ofd", "mime": "application/ofd",
+                "size": 12, "reason": "extension_not_allowed", "data": b"fake ofd doc",
+            }],
+        }
+        cfg = {"max_attachment_mb": 20, "archive_dir": os.path.join(tmp, "archive")}
+        rep = ingest.ingest_mails([mail], cfg, {}, {}, dbp, spawn=False)
+        conn = db.connect(dbp)
+        try:
+            rows = {r["name"]: r for r in db.list_candidates(conn)}
+            docs = [dict(r) for r in conn.execute(
+                "SELECT kind, candidate_id, file_name FROM documents ORDER BY id")]
+        finally:
+            conn.close()
+        self.assertEqual(rep["added"], 1, rep)
+        self.assertIn("翟平", rows)
+        ofd = [d for d in docs if d["file_name"] == "翟平简历.ofd"]
+        self.assertTrue(ofd)
+        self.assertEqual(ofd[0]["candidate_id"], rows["翟平"]["id"])
+        self.assertFalse(any(isinstance(d, dict) and d.get("status") == "other_unassigned"
+                             for d in rep.get("details") or []), rep.get("details"))
+
+    def test_orphan_document_does_not_swallow_resume_or_candidate(self):
+        """旧库存在 candidate_id=NULL/悬空的同哈希文档时，再次以简历投递必须补建档。"""
+        import hashlib
+        tmp = tempfile.mkdtemp(prefix="orphan-doc-")
+        dbp = os.path.join(tmp, "t.db")
+        cfg = {"max_attachment_mb": 20, "archive_dir": os.path.join(tmp, "archive")}
+        os.makedirs(cfg["archive_dir"], exist_ok=True)
+        cases = [("张三", None, "13900001111"),
+                 ("李四", 999999, "13900002222")]
+        conn = db.connect(dbp)
+        try:
+            for idx, (name, bad_cid, phone) in enumerate(cases, 1):
+                text = (f"姓名：{name}\n学历：本科\n电话：{phone}\n"
+                        f"邮箱：{name}{idx}@example.com\n")
+                data = text.encode("utf-8")
+                archived = os.path.join(cfg["archive_dir"], f"orphan_{idx}.txt")
+                with open(archived, "wb") as fh:
+                    fh.write(data)
+                did = db.insert_document(conn, {
+                    "file_hash": hashlib.sha256(data).hexdigest(),
+                    "candidate_id": bad_cid, "application_id": None,
+                    "file_name": f"old_{idx}.txt", "file_path": archived,
+                    "archived_path": archived, "mime": "text/plain",
+                    "size": len(data), "raw_text": "",
+                    "parse_engine": "非简历附件，未解析", "parse_ok": None,
+                    "kind": "other",
+                })
+                r = ingest.ingest_one(
+                    conn, cfg, {}, {}, filename=f"{name}-本科-简历.txt", data=data,
+                    local_path=None, channel="邮箱", applied_at=db.now(),
+                    source_message_id=f"m-orphan-{idx}", job_id=None,
+                    use_llm=False, subject_meta=None)
+                self.assertEqual(r.get("status"), "added", r)
+                self.assertEqual(r.get("name"), name)
+                doc = db.get_document(conn, did)
+                self.assertEqual(doc["candidate_id"], r.get("candidate_id"))
+                self.assertEqual(doc["kind"], "resume")
+                self.assertTrue(doc.get("raw_text"))
+                self.assertIsNotNone(doc.get("application_id"))
+            self.assertEqual({r["name"] for r in db.list_candidates(conn)},
+                             {"张三", "李四"})
+        finally:
+            conn.close()
+
+    def test_resume_filename_alone_can_create_profile_for_unknown_format(self):
+        """主题只写“翟平简历”、附件为 .ofd：没有任何主题字段也必须从文件名建档。"""
+        tmp = tempfile.mkdtemp(prefix="mail-anyfmt-name-")
+        dbp = os.path.join(tmp, "t.db")
+        db.connect(dbp).close()
+        mail = {
+            "message_id": "<anyfmt-name-1@example.com>", "uid": "9",
+            "mailbox": "INBOX", "from_addr": "hr@example.com",
+            "subject": "翟平简历", "body_text": "",
+            "received_at": "2026-12-17 14:20:00", "attachments": [],
+            "attachments_skipped": [{
+                "filename": "翟平简历.ofd", "mime": "application/ofd",
+                "size": 12, "reason": "extension_not_allowed",
+                "data": b"fake ofd resume",
+            }],
+        }
+        cfg = {"max_attachment_mb": 20, "archive_dir": os.path.join(tmp, "archive")}
+        rep = ingest.ingest_mails([mail], cfg, {}, {}, dbp, spawn=False)
+        conn = db.connect(dbp)
+        try:
+            rows = {r["name"]: r for r in db.list_candidates(conn)}
+            docs = [dict(r) for r in conn.execute(
+                "SELECT kind, candidate_id, file_name FROM documents ORDER BY id")]
+        finally:
+            conn.close()
+        self.assertEqual(rep["added"], 1, rep)
+        self.assertIn("翟平", rows)
+        ofd = [d for d in docs if d["file_name"] == "翟平简历.ofd"]
+        self.assertTrue(ofd)
+        self.assertEqual(ofd[0]["candidate_id"], rows["翟平"]["id"])
+
+    def test_ingest_dir_accepts_unknown_formats_and_zip_inner_formats(self):
+        """文件夹/压缩包里的任意格式（.wps/.ofd）也必须建档、保留原件。"""
+        import io
+        import zipfile
+        tmp = tempfile.mkdtemp(prefix="dir-anyfmt-")
+        folder = os.path.join(tmp, "resumes")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "张三-简历.wps"), "wb") as fh:
+            fh.write(b"fake wps resume")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("国聘/李四简历.ofd", b"fake ofd resume")
+        with open(os.path.join(folder, "国聘导出.zip"), "wb") as fh:
+            fh.write(buf.getvalue())
+        dbp = os.path.join(tmp, "t.db")
+        db.connect(dbp).close()
+        cfg = {"max_attachment_mb": 20,
+               "archive_dir": os.path.join(tmp, "archive")}
+        with patch.object(ingest, "spawn_auto_analysis"):
+            rep = ingest.ingest_dir(folder, {}, {}, dbp, cfg=cfg,
+                                    channel="文件夹", job_id=None)
+        self.assertEqual(rep.get("added"), 2, rep)
+        conn = db.connect(dbp)
+        try:
+            names = {r["name"] for r in db.list_candidates(conn)}
+            docs = [dict(r) for r in conn.execute(
+                "SELECT kind, candidate_id, file_name FROM documents")]
+        finally:
+            conn.close()
+        self.assertEqual(names, {"张三", "李四"})
+        self.assertTrue(docs)
+        self.assertTrue(all(d.get("candidate_id") for d in docs), docs)
+        self.assertIn("李四简历.ofd", {d.get("file_name") for d in docs})
+    def test_upload_keeps_original_file_when_ingest_incomplete(self):
+        """上传入库失败/超限时绝不能把 HR 刚上传的原件删掉。"""
+        from app import server
+        tmp = tempfile.mkdtemp(prefix="upload-keep-")
+        udir = os.path.join(tmp, "_upload_test")
+        os.makedirs(udir)
+        src = os.path.join(udir, "20261217_翟平简历.ofd")
+        with open(src, "wb") as fh:
+            fh.write(b"resume bytes")
+        with patch.object(server, "_save_upload",
+                          return_value=(udir, src, os.path.basename(src))), \
+                patch.object(server, "_ingest_upload",
+                             return_value={"added": 0, "failed": 1}):
+            stored, rep = server._store_upload_and_ingest(
+                b"resume bytes", "翟平简历.ofd", {}, {}, False, None)
+        self.assertTrue(os.path.isfile(src))
+        self.assertEqual(stored, os.path.basename(src))
+        self.assertEqual(rep.get("kept_upload_dir"), udir)
+        self.assertTrue(rep.get("notes"))
+    def test_safe_extract_zip_reports_truncation_warning(self):
+        import io
+        import zipfile
+        tmp = tempfile.mkdtemp(prefix="zip-warn-")
+        zpath = os.path.join(tmp, "pkg.zip")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("a.txt", "a")
+            zf.writestr("b.txt", "b")
+        with open(zpath, "wb") as fh:
+            fh.write(buf.getvalue())
+        warns: list[str] = []
+        out = ingest._safe_extract_zip(zpath, tmp, max_files=1, warnings=warns)
+        self.assertEqual(len(out), 1)
+        self.assertTrue(any("上限" in w for w in warns), warns)
+
 
 class StageModelTest(unittest.TestCase):
     def test_signed_offer_moves_to_onboarding(self):

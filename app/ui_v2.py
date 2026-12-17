@@ -184,10 +184,8 @@ _PAGE = r"""<!DOCTYPE html>
             title="每次点击都可以自己选择一个文件夹，批量导入里面的简历">导入本地文件夹</button>
     <button class="btn btn-lg" id="btnUpload" onclick="document.getElementById('upFile').click()"
             title="手机拍的纸质简历照片、扫描件，或 ZIP 批量包，直接选文件上传入库（不用先改配置目录）">上传简历照片/文件</button>
-    <input id="upFile" type="file" multiple hidden
-           accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.pdf,.docx,.doc,.txt,.zip" onchange="doUpload(this.files)">
-    <input id="upFolder" type="file" webkitdirectory directory multiple hidden
-           accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.pdf,.docx,.doc,.txt,.zip" onchange="doUploadFolder(this.files)">
+    <input id="upFile" type="file" multiple hidden onchange="doUpload(this.files)">
+    <input id="upFolder" type="file" webkitdirectory directory multiple hidden onchange="doUploadFolder(this.files)">
     <span class="vdiv"></span>
     <div class="more" id="poolExport">
       <button class="btn btn-green btn-lg" id="btnPoolExport" onclick="togglePoolExport()">导出 ▾</button>

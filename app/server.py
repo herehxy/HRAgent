@@ -1464,14 +1464,33 @@ def _ingest_upload(upload_dir: str, jd, tiers, use_llm: bool,
         _gate_release()
 
 
+def _upload_ingest_incomplete(rep: dict | None) -> bool:
+    """上传入库是否还有未处理完的原件（失败/超限/压缩包警告/提前停止）。
+
+    ZIP 解压出现警告/打不开/一个条目都没解出来时也必须保留上传原件：
+    不会再有第二份副本，删掉就是永久丢件。
+    """
+    rep = rep or {}
+    return bool(rep.get("failed") or rep.get("other_failed")
+                or rep.get("skipped_oversize") or rep.get("stopped")
+                or rep.get("zip_warnings")
+                or (int(rep.get("zips_unpacked") or 0) > 0
+                    and not int(rep.get("scanned") or 0)))
+
+
 def _store_upload_and_ingest(body: bytes, safe: str, jd, tiers,
                              use_llm: bool, conf: dict | None) -> tuple[str, dict]:
     """落盘 + 解析（**同步、耗时**：含 OCR 与模型调用）。"""
     import shutil as _shutil
     upload_dir, _dest, stored = _save_upload(body, safe)
-    try:
-        rep = _ingest_upload(upload_dir, jd, tiers, use_llm, conf, wait=False)
-    finally:
+    # 入库闸门忙/解析异常/部分失败时都不能删掉 HR 刚上传的原件：
+    # 失败/异常直接保留临时目录，下一次目录导入或手工排查还能找回。
+    rep = _ingest_upload(upload_dir, jd, tiers, use_llm, conf, wait=False)
+    if _upload_ingest_incomplete(rep):
+        rep["kept_upload_dir"] = upload_dir
+        rep.setdefault("notes", []).append(
+            f"有文件未能入库，原件已保留在：{_rel_or_abs(upload_dir)}")
+    else:
         _shutil.rmtree(upload_dir, ignore_errors=True)
     return stored, rep
 
@@ -1491,13 +1510,24 @@ def _start_upload_task(body: bytes, safe: str, jd, tiers,
             _progress_set(tid, message="等待入库…")
             rep = _ingest_upload(upload_dir, jd, tiers, use_llm, conf,
                                  wait=True, progress_tid=tid)
-            _progress_set(tid, done=1, status="done", message="解析完成",
-                          extra={"result": rep})
+            if _upload_ingest_incomplete(rep):
+                # 部分失败/超限/压缩包异常：原件必须留在磁盘上，不能删。
+                rep["kept_upload_dir"] = upload_dir
+                _zw = list(rep.get("zip_warnings") or [])
+                _warn_txt = ("；" + str(_zw[0])) if _zw else ""
+                _progress_set(
+                    tid, failed=1, status="error",
+                    message=("解析完成，但有文件未入库，原件已保留："
+                             + _rel_or_abs(upload_dir) + _warn_txt),
+                    extra={"result": rep})
+            else:
+                _shutil.rmtree(upload_dir, ignore_errors=True)
+                _progress_set(tid, done=1, status="done", message="解析完成",
+                              extra={"result": rep})
         except Exception as exc:                           # noqa: BLE001
             _progress_set(tid, failed=1, status="error",
-                          message=f"解析失败：{type(exc).__name__}: {exc}")
-        finally:
-            _shutil.rmtree(upload_dir, ignore_errors=True)
+                          message=(f"解析失败：{type(exc).__name__}: {exc}；"
+                                   f"原件已保留：{_rel_or_abs(upload_dir)}"))
 
     threading.Thread(target=_work, name="upload-ingest", daemon=True).start()
     return tid, stored
@@ -1610,9 +1640,6 @@ async def api_chat_upload(request: Request, name: str = Query(...),
     safe = os.path.basename(name or "attachment").strip() or "attachment"
     for ch in ("\\", "/", ":", "*", "?", "\"", "<", ">", "|"):
         safe = safe.replace(ch, "_")
-    if not safe.lower().endswith(tuple(parse_mod.SUPPORTED)):
-        raise HTTPException(status_code=415,
-                            detail=f"不支持的文件类型：{safe}（只收 {'/'.join(parse_mod.SUPPORTED)}）")
     try:
         token, folder, path, stored = _save_chat_upload(body, safe)
         tid = _start_chat_parse_task(token, folder, path, stored)
@@ -1649,8 +1676,8 @@ def api_chat_attachment_approve(token: str,
     except Exception as exc:                               # noqa: BLE001
         raise HTTPException(status_code=500,
                             detail=f"入库失败：{type(exc).__name__}: {exc}")
-    # 成功（或全部被去重）后临时文件使命结束；失败保留，允许重试。
-    if not rep.get("failed"):
+    # 成功（或全部被去重）后临时文件使命结束；失败/超限保留，允许重试或找回原件。
+    if not _upload_ingest_incomplete(rep):
         shutil.rmtree(folder, ignore_errors=True)
     conn = db.connect(DB_PATH)
     try:
@@ -1718,9 +1745,6 @@ async def api_upload(request: Request, name: str = Query(...),
     safe = os.path.basename(name or "resume").strip() or "resume"
     for ch in ("\\", "/", ":", "*", "?", "\"", "<", ">", "|"):
         safe = safe.replace(ch, "_")
-    if not (safe.lower().endswith(tuple(parse_mod.SUPPORTED)) or safe.lower().endswith(".zip")):
-        raise HTTPException(status_code=415,
-                            detail=f"不支持的文件类型：{safe}（只收 {'/'.join(parse_mod.SUPPORTED)}/.zip）")
     jd, tiers = _jd_tiers()
     # v1.23.2：**必须和「导入本地文件夹」同一口径**。
     # 这里原来写死 use_llm=False，等于上传的照片永远不做模型分析——
@@ -1746,6 +1770,9 @@ async def api_upload(request: Request, name: str = Query(...),
     return {"ok": True, "stored": stored,
             "bytes": len(body), "index": rep.get("index"),
             "notes": rep.get("notes") or [],
+            "zip_warnings": rep.get("zip_warnings") or [],
+            "kept_upload_dir": rep.get("kept_upload_dir") or "",
+            "details": rep.get("details") or [],
             "analyzed": bool(_use_llm),
             "hint": "到人才库里点开这个人的完整档案，看「简历原文」那一段——"
                     "那就是 OCR 识别出来的文字，可逐字核对。"}
@@ -9533,25 +9560,58 @@ def _backfill_grad_date(limit: int = 500) -> int:
     而 `documents.raw_text` 是解析原文，一定带着教育经历。启动时补一次，
     新导入的人下次启动也会被补齐——与"存量补分析"同一套兜底思路。
     v1.29.4 起顺带补"在读"（硕士 2024.9-至今 这类；判"往届未就业"前必须知道）。
+
+    2026-12-17 修复三处数据安全问题：
+      · 只取**最新一份简历**（kind != other），不再让成绩单/旧版本原文覆盖；
+      · 跳过 HR 手工改过的毕业时间/在读状态；
+      · 用游标分批轮转，避免永远只处理 id 最小的同一批 500 人。
     """
     from .pipeline import freshness
+    from . import ingest as _ingest_mod
     conn = db.connect(DB_PATH)
     n = 0
     try:
+        try:
+            cursor_id = int(db.get_setting(conn, "grad_backfill_cursor", 0) or 0)
+        except (TypeError, ValueError):
+            cursor_id = 0
         rows = conn.execute(
             """SELECT c.id, c.grad_date, c.in_school, d.raw_text FROM candidates c
-               JOIN documents d ON d.candidate_id = c.id
+               JOIN documents d ON d.id = (
+                   SELECT d2.id FROM documents d2
+                   WHERE d2.candidate_id = c.id
+                     AND COALESCE(d2.kind, 'resume') != 'other'
+                   ORDER BY d2.id DESC LIMIT 1)
                WHERE (COALESCE(c.grad_date, '') = '' OR c.in_school IS NULL)
                  AND COALESCE(d.raw_text, '') != ''
-               ORDER BY c.id LIMIT ?""", (int(limit),)).fetchall()
+                 AND c.id > ?
+               ORDER BY c.id LIMIT ?""", (cursor_id, int(limit))).fetchall()
+        if rows:
+            cursor_id = int(rows[-1]["id"])
+        elif cursor_id:
+            cursor_id = 0
         for r in rows:
-            gd = r["grad_date"] or freshness.find_grad_date(r["raw_text"])
-            ins = 1 if freshness.find_in_school(r["raw_text"]) else 0
-            if (gd or None) != (r["grad_date"] or None) or r["in_school"] != ins:
+            _hr = _ingest_mod._hr_edited_fields(conn, r["id"])
+            gd = r["grad_date"]
+            ins = r["in_school"]
+            changed = False
+            if "grad_date" not in _hr:
+                _gd = gd or freshness.find_grad_date(r["raw_text"])
+                if (_gd or None) != (gd or None):
+                    gd = _gd
+                    changed = True
+            if "in_school" not in _hr:
+                _ins = 1 if freshness.find_in_school(r["raw_text"]) else 0
+                if ins != _ins:
+                    ins = _ins
+                    changed = True
+            if changed:
                 conn.execute(
                     "UPDATE candidates SET grad_date = ?, in_school = ? WHERE id = ?",
                     (gd, ins, r["id"]))
                 n += 1
+        if rows or cursor_id:
+            db.set_setting(conn, "grad_backfill_cursor", cursor_id)
         conn.commit()
         if n:
             db.add_audit(conn, "candidate", "*", "backfill_grad_date", "",
@@ -9854,6 +9914,49 @@ def _imap_cursor_target(conn, folder: str, account: str, target_uid: str,
     db.set_email_cursor(conn, folder, payload)
 
 
+def _imap_row_namespace(conn, folder: str, row) -> tuple[str, str]:
+    """返回 (该邮件行的 UIDVALIDITY, 当前游标的 UIDVALIDITY)。
+
+    历史行没有 uidvalidity 列值时，尝试从 `imap:<folder>:<uv>:<uid>`
+    形式的占位 message_id 里还原；还原不出就返回空字符串（保守处理）。
+    """
+    raw = db.email_cursor(conn, folder)
+    payload = raw if isinstance(raw, dict) else {}
+    cur_uv = str(payload.get("uidvalidity") or "")
+    try:
+        row_uv = str(row["uidvalidity"] or "")
+    except Exception:                                    # noqa: BLE001
+        row_uv = ""
+    if not row_uv:
+        try:
+            mid = str(row["message_id"] or "")
+        except Exception:                                # noqa: BLE001
+            mid = ""
+        parts = mid.split(":")
+        if len(parts) >= 4 and parts[0] == "imap" and parts[1] == folder:
+            row_uv = parts[2]
+    return row_uv, cur_uv
+
+
+def _imap_namespace_same(row_uv: str, cur_uv: str,
+                         target_uid: str = "", cur_uid: str = "") -> bool:
+    """UID 是否能安全用于当前游标。
+
+    · 当前游标还没记 UIDVALIDITY → 放行（旧格式游标本来就会全量重扫）；
+    · 双方都有 UIDVALIDITY → 必须一致；
+    · 历史行没有记录 UIDVALIDITY → 只有 UID 不晚于当前游标才放行
+      （往前回退最多重复拉取，不会把游标推到未来跳过未收邮件）。
+    """
+    if not cur_uv:
+        return True
+    if row_uv:
+        return row_uv == cur_uv
+    try:
+        return int(str(target_uid or "")) <= int(str(cur_uid or "0"))
+    except (TypeError, ValueError):
+        return False
+
+
 @app.get("/api/mail/dead-letters")
 def api_mail_dead_letters(limit: int = 100,
                           x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
@@ -9885,19 +9988,31 @@ def api_mail_dead_letter_skip(req: MailDeadLetterReq,
     try:
         row = None
         if mid:
-            row = conn.execute("SELECT message_id,uid FROM email_messages WHERE message_id=?",
-                               (mid,)).fetchone()
+            row = conn.execute(
+                "SELECT message_id,uid,uidvalidity FROM email_messages WHERE message_id=?",
+                (mid,)).fetchone()
         if row is None and uid:
-            row = conn.execute("SELECT message_id,uid FROM email_messages WHERE uid=? AND mailbox=?",
-                               (uid, folder)).fetchone()
+            row = conn.execute(
+                "SELECT message_id,uid,uidvalidity FROM email_messages "
+                "WHERE uid=? AND mailbox=?", (uid, folder)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="没有找到这封邮件的台账")
         db.mark_email_dead(conn, row["message_id"], "用户手动跳过（死信）")
+        note = "已跳过这封，下次收取会从它之后继续"
         if row["uid"]:
-            _imap_cursor_target(conn, folder, account, row["uid"])
+            row_uv, cur_uv = _imap_row_namespace(conn, folder, row)
+            _raw_cur = db.email_cursor(conn, folder)
+            _cur_uid = str((_raw_cur or {}).get("uid") or "") \
+                if isinstance(_raw_cur, dict) else ""
+            if _imap_namespace_same(row_uv, cur_uv, row["uid"], _cur_uid):
+                _imap_cursor_target(conn, folder, account, row["uid"])
+            else:
+                # 邮箱重建/换账号后，旧 UID 不能拿来推进新游标：否则会把
+                # 游标直接推到几千，中间的新邮件全部永久漏收。
+                note = "已标记跳过该邮件；它属于旧 UID 命名空间，未改动当前收信游标"
         db.add_audit(conn, "mail", row["message_id"], "dead_letter_skip", "",
                      f"手动跳过邮件 UID {row['uid'] or '?'}", s["username"], s["role"])
-        return {"ok": True, "message": "已跳过这封，下次收取会从它之后继续"}
+        return {"ok": True, "message": note}
     finally:
         conn.close()
 
@@ -9916,13 +10031,23 @@ def api_mail_dead_letter_retry(req: MailDeadLetterReq,
     account = f"{ic.get('user') or ''}@{ic.get('host') or ''}"
     conn = db.connect(DB_PATH)
     try:
-        row = conn.execute("SELECT uid FROM email_messages WHERE message_id=?",
-                           (message_id,)).fetchone()
+        row = conn.execute(
+            "SELECT message_id,uid,uidvalidity FROM email_messages WHERE message_id=?",
+            (message_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="没有找到这封邮件的台账")
         # 先回退游标，再解除死信标记：中途崩溃时游标已经指回这封，
         # 下次收取会重新拉取；成功入库会顺带清掉死信标记。
         if row["uid"]:
+            row_uv, cur_uv = _imap_row_namespace(conn, folder, row)
+            _raw_cur = db.email_cursor(conn, folder)
+            _cur_uid = str((_raw_cur or {}).get("uid") or "") \
+                if isinstance(_raw_cur, dict) else ""
+            if not _imap_namespace_same(row_uv, cur_uv, row["uid"], _cur_uid):
+                raise HTTPException(
+                    status_code=409,
+                    detail="这封死信属于旧邮箱的 UID 命名空间（邮箱可能已重建或换过账号），"
+                           "不能按旧 UID 回退当前收信游标；请重新收取或到邮箱里查找该邮件。")
             _imap_cursor_target(conn, folder, account, row["uid"], reset_before=True)
         db.revive_email(conn, message_id)
         db.add_audit(conn, "mail", message_id, "dead_letter_retry", "",

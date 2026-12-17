@@ -5122,7 +5122,7 @@ function ingestFinal(label, rep, ar){
                  d.status === 'no_attachment' || d.status === 'skipped_dup' ||
                  d.status === 'dead_letter' || d.status === 'attachment_skipped' ||
                  d.status === 'other_failed' || d.status === 'other_reused' ||
-                 d.status === 'other_unassigned');
+                 d.status === 'other_unassigned' || d.status === 'zip_warning');
   });
   var badHtml = '';
   if(bad.length){
@@ -5135,6 +5135,7 @@ function ingestFinal(label, rep, ar){
                          other_failed: '补充附件归档失败',
                          other_reused: '补充附件已存在（未挂载）',
                          other_unassigned: '附件已归档但未挂人',
+                         zip_warning: '压缩包未完整解压',
                          no_attachment: '无附件', skipped_dup: '重复跳过'};
         var label = d.parse_failed ? '解析失败（已入库）'
                                   : (_labelMap[d.status] || '重复跳过');
@@ -5258,14 +5259,13 @@ async function doIngest(source){
 function doUploadFolder(files){
   var arr = Array.prototype.filter.call(files || [], function(f){
     var n = String(f.name || '');
-    return !/^[.~]/.test(n) &&
-      /[.](jpe?g|png|bmp|webp|tiff?|pdf|docx?|txt|zip)$/i.test(n);
+    return !/^[.~]/.test(n) && !/^(thumbs\.db|desktop\.ini)$/i.test(n);
   });
   var inp = document.getElementById('upFolder');
   if(inp) inp.value = '';
   if(!arr.length){
     resultModal({title:'导入本地文件夹', kind:'warn',
-      body:'这个文件夹里没有可导入的文件（支持图片 / PDF / Word / txt / ZIP）。'});
+      body:'这个文件夹里没有可导入的文件。'});
     return;
   }
   doUpload(arr, '导入本地文件夹');
@@ -5305,12 +5305,12 @@ async function doUpload(files, label){
     return;
   }
   var arr = Array.prototype.filter.call(files || [], function(f){
-    return !/^[.~]/.test(String(f.name || '')) &&
-      /[.](jpe?g|png|bmp|webp|tiff?|pdf|docx?|txt|zip)$/i.test(f.name);
+    var n = String(f.name || '');
+    return !/^[.~]/.test(n) && !/^(thumbs\.db|desktop\.ini)$/i.test(n);
   });
   if(!arr.length){
     resultModal({title: label || '上传', kind:'warn',
-      body:'没有可上传的文件（支持图片 / PDF / Word / txt / ZIP）'});
+      body:'没有可上传的文件'});
     return;
   }
   __uploading = true;
@@ -12239,8 +12239,7 @@ async function initChat(){
             'aria-label="回到底部" title="回到底部">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"></path>' +
               '<path d="m6 13 6 6 6-6"></path></svg></button>' +
-          '<input type="file" id="chatFile" style="display:none" multiple ' +
-            'accept=".pdf,.doc,.docx,.txt,.md,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff">' +
+          '<input type="file" id="chatFile" style="display:none" multiple>' +
           '<div class="ciwrap">' +
             /* 待发送附件：放在 composer 内部上方，发送后移进用户消息气泡。 */
             '<div class="chatpending" id="chatPending" hidden></div>' +

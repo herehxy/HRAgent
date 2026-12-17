@@ -61,7 +61,8 @@ def split_segments(text: str) -> list[str]:
     if not s:
         return []
     # 去掉扩展名（文件名进来时常见）
-    s = re.sub(r"\.(pdf|docx?|txt|md|wps)$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\.(pdf|docx?|txt|md|wps|ofd|rtf|xlsx?|pptx?|zip|rar|7z|"
+               r"png|jpe?g|webp|bmp|tiff?)$", "", s, flags=re.IGNORECASE)
     s = _DECOR.sub(" ", s)
     s = _PREFIX.sub("", s.strip())
     return [p.strip() for p in _SEP.split(s) if p.strip()]

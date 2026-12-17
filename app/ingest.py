@@ -758,11 +758,17 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
     # "重新投递"本身就是要记录的事实。此时复用既有原件（磁盘仍只有一份、不重复落盘），
     # 按最新简历新建一条投递；归档状态由 HR 自己决定，不自动改变。
     prior_doc: dict | None = None
+    orphan_doc = False
     if db.exists_hash(conn, digest):
         prior_doc = _find_doc_by_hash(conn, digest)
         prev_cand = (db.get_candidate(conn, prior_doc["candidate_id"])
                      if prior_doc and prior_doc.get("candidate_id") else None)
-        if not (prev_cand and prev_cand.get("archived_at")):
+        # 孤儿文档：`candidate_id` 为空（以前作为“未挂人附件”原样归档的
+        # other 文档）或指向已不存在的候选人。它并不代表“这个人已经入过库”——
+        # 如果按 skipped_dup 直接跳过，这一次真正以简历投递的同内容原件就会
+        # 连同候选人一起被永远吞掉（0 容忍数据丢失）。必须重新解析/补挂。
+        orphan_doc = bool(prior_doc and prev_cand is None)
+        if not orphan_doc and not (prev_cand and prev_cand.get("archived_at")):
             # 原件被手工删了/被杀软隔离：重复判定不能只看库里的哈希，
             # 否则一次次 skipped_dup，原件永远不补回来。
             from .paths import lp_isfile as _lp_isfile
@@ -813,17 +819,48 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
                          f"重复投递的附件 {filename} 未重复落盘（原件已在库）",
                          "system", "system")
             return result
-        result["notes"].append("该人此前已归档，本次为重新投递：复用既有原件（不重复落盘），新建投递")
+        if orphan_doc:
+            result["notes"].append(
+                "同一份原件此前归档但未挂到任何候选人，本次重新解析并补挂建档")
+        else:
+            result["notes"].append(
+                "该人此前已归档，本次为重新投递：复用既有原件（不重复落盘），新建投递")
 
     if prior_doc is not None:
-        # 归档后重新投递：原件与原文都已在本库，直接复用——
-        # **不重复落盘、不重复解析**（同一份文件再解析一次结果必然相同），
-        # 同时保证新投递的档位/岗位建议仍按当前口径重算。
         archived = prior_doc.get("archived_path") or ""
         size = prior_doc.get("size") or 0
-        text = prior_doc.get("raw_text") or ""
-        engine = prior_doc.get("parse_engine") or "复用既有原件"
-        ok = bool(prior_doc.get("parse_ok", 1))
+        if orphan_doc:
+            # 孤儿原件之前可能只是作为 other 附件原样归档（raw_text 为空、
+            # parse_ok=NULL），必须按简历重新解析，不能复用旧的“未解析”状态。
+            from .paths import lp_isfile as _lp_isfile_o
+            if not (archived and _lp_isfile_o(archived)):
+                try:
+                    _payload = data
+                    if _payload is None and local_path:
+                        from .paths import lp_open as _lp_open_o
+                        with _lp_open_o(local_path, "rb") as _fho:
+                            _payload = _fho.read()
+                    if _payload is not None:
+                        archived, size = archive_file(cfg, filename, _payload)
+                        result["notes"].append("孤儿原件磁盘文件缺失，本次已重新归档")
+                except Exception as _exc:                    # noqa: BLE001
+                    result["notes"].append(
+                        f"孤儿原件补回归档失败：{type(_exc).__name__}: {_exc}")
+            if preparsed is not None:
+                text, engine, ok = preparsed
+                text = str(text or "")
+                ok = bool(ok and text.strip())
+            elif archived and _lp_isfile_o(archived):
+                text, engine, ok = parse_mod.parse_file_ex(archived)
+            else:
+                text, engine, ok = "", "orphan_unavailable", False
+        else:
+            # 归档后重新投递：原件与原文都已在本库，直接复用——
+            # **不重复落盘、不重复解析**（同一份文件再解析一次结果必然相同），
+            # 同时保证新投递的档位/岗位建议仍按当前口径重算。
+            text = prior_doc.get("raw_text") or ""
+            engine = prior_doc.get("parse_engine") or "复用既有原件"
+            ok = bool(prior_doc.get("parse_ok", 1))
         reuse_doc = True
     else:
         reuse_doc = False
@@ -1043,16 +1080,37 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
         # 新版本简历的原文若与上一版不同，先清掉旧项目经历缓存；
         # 随后的 analyze_one 会按新原文重炼（否则会一直显示旧简历的项目）。
         _proj_reset = _reset_projects_cache_if_new_text(conn, cid, text)
-        doc_id = db.insert_document(conn, {
-            "file_hash": digest, "candidate_id": cid, "application_id": existing["id"],
-            "file_name": filename, "file_path": local_path or archived, "archived_path": archived,
-            "mime": parse_mod.mime_of(filename), "size": size, "received_at": applied_at,
-            "source_message_id": source_message_id, "raw_text": text,
-            "parse_engine": engine, "parse_ok": ok,
-            # 送进模型前剔除了什么（隐私红线要可核查），落库供档案页展示
-            "sensitive_found": json.dumps(cand.get("sensitive_found") or {},
-                                          ensure_ascii=False),
-        })
+        if orphan_doc and prior_doc is not None:
+            # 不能走 insert_document：旧台账若还挂着已删除候选人的 id，
+            # insert_document 的跨人保护会抛 ValueError 把本次入库打断。
+            doc_id = prior_doc["id"]
+        else:
+            doc_id = db.insert_document(conn, {
+                "file_hash": digest, "candidate_id": cid, "application_id": existing["id"],
+                "file_name": filename, "file_path": local_path or archived, "archived_path": archived,
+                "mime": parse_mod.mime_of(filename), "size": size, "received_at": applied_at,
+                "source_message_id": source_message_id, "raw_text": text,
+                "parse_engine": engine, "parse_ok": ok,
+                # 送进模型前剔除了什么（隐私红线要可核查），落库供档案页展示
+                "sensitive_found": json.dumps(cand.get("sensitive_found") or {},
+                                              ensure_ascii=False),
+            })
+        if orphan_doc:
+            # 命中同哈希旧行时 insert_document 不会更新字段（尤其 candidate_id
+            # 仍为 NULL/旧值），必须显式把孤儿台账补改成简历并挂人。
+            db.update_document(
+                conn, doc_id, candidate_id=cid, application_id=existing["id"],
+                kind="resume", file_name=filename, file_path=local_path or archived,
+                archived_path=archived, mime=parse_mod.mime_of(filename), size=size,
+                received_at=applied_at, source_message_id=source_message_id,
+                raw_text=text, text_len=len(text or ""), parse_engine=engine,
+                parse_ok=(1 if ok else 0),
+                sensitive_found=json.dumps(cand.get("sensitive_found") or {},
+                                           ensure_ascii=False))
+            db.add_audit(conn, "document", str(doc_id), "orphan_adopted",
+                         "未挂人原件",
+                         f"同一份原件此前未挂候选人，本次补挂到 #{cid} 并作为简历版本",
+                         "system", "system")
         # 让"当前简历"指针始终指向这一份最新版本；否则按岗位重算/导出仍会读旧版。
         conn.execute("UPDATE applications SET resume_doc_id = ?, updated_at = ? WHERE id = ?",
                      (doc_id, db.now(), existing["id"]))
@@ -1062,8 +1120,9 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
             file_hash=digest, file_name=filename, channel=channel,
             submitted_at=applied_at, source_message_id=source_message_id,
             duplicate=bool(reuse_doc),
-            note=("归档后重新投递，复用同一份原件" if reuse_doc
-                  else "新版本简历（内容与上一版不同）"),
+            note=("未挂人原件补挂到既有投递" if orphan_doc else
+                  ("归档后重新投递，复用同一份原件" if reuse_doc
+                   else "新版本简历（内容与上一版不同）")),
         )
         updated_fields = _apply_resume_fields(conn, cid, cand, text)
         result["candidate_id"] = cid
@@ -1107,7 +1166,25 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
         # 复用既有原件：`documents.file_hash` 是 UNIQUE，同一份文件只允许一条台账，
         # 因此不新建 document（磁盘上也确实只有一份文件），把已有附件挂到新投递上。
         doc_id = prior_doc["id"]
-        conn.execute("UPDATE documents SET application_id = ? WHERE id = ?", (doc_id, app_id))
+        if orphan_doc:
+            # 孤儿台账（candidate_id 为空/指向已删候选人）要完整改成这份简历的台账：
+            # 否则档案页/时间线/预览都找不到这份原件，原件区还会显示“未挂人”。
+            db.update_document(
+                conn, doc_id, candidate_id=cid, application_id=app_id, kind="resume",
+                file_name=filename, file_path=local_path or archived,
+                archived_path=archived, mime=parse_mod.mime_of(filename), size=size,
+                received_at=applied_at, source_message_id=source_message_id,
+                raw_text=text, text_len=len(text or ""), parse_engine=engine,
+                parse_ok=(1 if ok else 0),
+                sensitive_found=json.dumps(cand.get("sensitive_found") or {},
+                                           ensure_ascii=False))
+            db.add_audit(conn, "document", str(doc_id), "orphan_adopted",
+                         "未挂人原件",
+                         f"同一份原件此前未挂候选人，本次补挂到 #{cid} 并建档",
+                         "system", "system")
+        else:
+            conn.execute("UPDATE documents SET application_id = ? WHERE id = ?",
+                         (doc_id, app_id))
     else:
         doc_id = db.insert_document(conn, {
             "file_hash": digest, "candidate_id": cid, "application_id": app_id,
@@ -1125,7 +1202,8 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
         file_hash=digest, file_name=filename, channel=channel,
         submitted_at=applied_at, source_message_id=source_message_id,
         duplicate=bool(reuse_doc),
-        note=("归档后重新投递，复用同一份原件" if reuse_doc else "首次投递/新投递"),
+        note=("未挂人原件补挂并首次建档" if orphan_doc else
+              ("归档后重新投递，复用同一份原件" if reuse_doc else "首次投递/新投递")),
     )
     if not is_new:
         # 历史档案没有投递、或已归档后重新投递时，按最新简历刷新一次主档。
@@ -1226,10 +1304,10 @@ def _hr_edited_fields(conn, cid: int) -> set[str]:
         for part in f"{r[0] or ''}；{r[1] or ''}".split("；"):
             if "=" in part:
                 keys.add(part.split("=", 1)[0].strip())
-    # 审计里用的是中文标签，映射回字段名
-    label2field = {"姓名": "name", "学历": "edu_level", "学校": "school",
-                   "专业": "major", "性别": "gender",
-                   "电话": "phone_enc", "邮箱": "email_enc"}
+    # 审计里用的是中文标签，映射回字段名（必须覆盖全部可编辑字段，
+    # 旧写法漏了毕业时间/在读状态/现单位等，HR 改过的值会被重分析冲掉）
+    label2field = {v: k for k, v in db.AUDIT_FIELD_LABEL.items()}
+    label2field.update({"电话": "phone_enc", "邮箱": "email_enc"})
     return {label2field.get(k, k) for k in keys if k}
 
 
@@ -1625,13 +1703,21 @@ def _save_other_attachments(conn, cfg: dict, atts: list[dict],
             # 原件区留下第二份“无台账野文件”。命中已有台账时直接复用路径；
             # 跨候选人/未挂人也在这一步判断，避免先写文件再报冲突。
             _existing = conn.execute(
-                "SELECT id, candidate_id, archived_path FROM documents "
-                "WHERE file_hash = ?", (digest,)).fetchone()
+                "SELECT id, candidate_id, archived_path "
+                "FROM documents WHERE file_hash = ?", (digest,)).fetchone()
             if _existing and _existing["archived_path"] \
                     and lp_exists(_existing["archived_path"]):
                 _ecid = _existing["candidate_id"]
                 if (_ecid is not None and candidate_id is not None
                         and int(_ecid) != int(candidate_id)):
+                    # 旧台账挂着已删除的候选人 id 时，应视为孤儿台账并可补挂
+                    if db.get_candidate(conn, int(_ecid)) is None:
+                        conn.execute(
+                            "UPDATE documents SET candidate_id = ? WHERE id = ?",
+                            (candidate_id, _existing["id"]))
+                        conn.commit()
+                        saved.append(name)
+                        continue
                     reused.append({
                         "filename": name,
                         "note": f"同一份文件已归档到候选人 #{_ecid}",
@@ -1646,6 +1732,14 @@ def _save_other_attachments(conn, cfg: dict, atts: list[dict],
                 saved.append(name)
                 continue
             archived, size = archive_file(cfg, name, data)
+            if _existing:
+                # 旧台账原件已丢失：**先修复旧台账路径再 insert**。
+                # 否则跨候选人同哈希时 insert_document 抛 ValueError 被当
+                # “reused”吞掉，新文件成野文件、旧候选人依旧 404。
+                conn.execute(
+                    "UPDATE documents SET archived_path = ?, size = ? WHERE id = ?",
+                    (archived, size, _existing["id"]))
+                conn.commit()
             # 邮件路径已经预解析过：图片在这里已经 OCR，文本一并落库。
             # 没有预解析的旧调用方保持原行为（raw_text 空、parse_ok=None），
             # 界面仍显示“未解析”，不会把“没尝试”误报成“解析失败”。
@@ -1714,6 +1808,8 @@ _SKIP_REASON_LABEL = {
     "decode_failed": "附件解码失败，未收取",
     "inline_image_ignored": "内嵌小图（签名/图标）未收取",
 }
+# 带字节的附件即使超过解析上限也会原样归档，说明文案不能写成“未收取”。
+_ARCHIVE_SKIP_LABEL = dict(_SKIP_REASON_LABEL, oversize="超过附件体积上限，按原件归档（未解析）")
 
 
 def _attachment_skip_meta(items: list[dict]) -> list[dict]:
@@ -1745,15 +1841,29 @@ def _mail_body_text(mail: dict) -> str:
     return txt.strip()[:30000]
 
 
-def _mail_profile_text(mail: dict) -> str:
-    """把主题/发件人/正文拼成一份可分析的“简历文本”。"""
+def _mail_profile_text(mail: dict, meta: dict | None = None) -> str:
+    """把主题/发件人/正文拼成一份可分析的“简历文本”。
+
+    主题若按固定投递格式解析出字段（方向+学历+学校+专业+姓名+性别），
+    额外写成「姓名：XX」这类独立行——否则姓名只出现在含“大学/硕士”的
+    主题行里，会被 `subject_meta._name_evidence` 当成教育上下文而拒收。
+    """
     subj = str(mail.get("subject") or "").strip()
     body = _mail_body_text(mail)
     _from = str(mail.get("from_addr") or "").strip()
     _when = str(mail.get("received_at") or "").strip()
-    head = [f"邮件主题：{subj}" if subj else "",
-            f"发件人：{_from}" if _from else "",
-            f"收件时间：{_when}" if _when else ""]
+    fields = (meta or {}).get("fields") or {}
+    known = []
+    for k, label in (("name", "姓名"), ("education", "学历"),
+                     ("school", "毕业院校"), ("major", "专业"),
+                     ("gender", "性别")):
+        if fields.get(k):
+            known.append(f"{label}：{fields[k]}")
+    head = known + [
+        f"邮件主题：{subj}" if subj else "",
+        f"发件人：{_from}" if _from else "",
+        f"收件时间：{_when}" if _when else "",
+    ]
     return "\n".join(x for x in head if x) + "\n\n" + body
 
 
@@ -1785,6 +1895,87 @@ def _has_mail_identity(subject: str, body: str, meta: dict) -> bool:
     if re.search(r"姓\s*名\s*[:：]\s*[一-龥A-Za-z]{2,}", text):
         return True
     return False
+
+
+_RESUMEISH_LABEL_HINTS = ("简历", "resume", "cv", "求职信", "自荐信")
+_RESUME_NAME_STOP = {
+    "模板", "样本", "范例", "空白", "通用", "下载", "附件", "文档", "表格",
+    "应聘者", "求职者", "个人简历", "个人信息", "招聘", "应聘", "求职",
+}
+
+
+def _resumeish_label(name: str) -> bool:
+    """文件名/主题是否明确写着“简历”（不把普通的“应聘通知”算进来）。"""
+    low = str(name or "").lower()
+    return any(h in low for h in _RESUMEISH_LABEL_HINTS)
+
+
+def _infer_name_from_label(text: str) -> str:
+    """从“张三简历.pdf”“个人简历-李四.ofd”这类文件名/主题里取姓名。
+
+    只在标题/文件名明确带“简历”类字样时使用；取不到就返回空，绝不硬猜。
+    """
+    s = str(text or "").strip()
+    s = re.sub(r"\.(pdf|docx?|txt|md|wps|ofd|rtf|xlsx?|pptx?|zip|rar|7z|"
+               r"png|jpe?g|webp|bmp|tiff?)$", "", s, flags=re.IGNORECASE)
+    pats = (
+        r"(?:个人|求职|应聘)?(?:简历|resume|cv)[\s_\-—:：]*([一-龥]{2,4})",
+        r"([一-龥]{2,4})[\s_\-—:：]*(?:的)?(?:个人|求职|应聘)?(?:简历|resume|cv)",
+        r"([一-龥]{2,4})[\s_\-—:：]*(?:求职|应聘)",
+        r"(?:求职|应聘)[\s_\-—:：]*([一-龥]{2,4})",
+    )
+    for pat in pats:
+        for m in re.finditer(pat, s, flags=re.IGNORECASE):
+            nm = m.group(1)
+            if nm in _RESUME_NAME_STOP:
+                continue
+            if any(w in nm for w in ("简历", "模板", "求职", "应聘", "个人", "信息", "招聘")):
+                continue
+            return nm
+    return ""
+
+
+def _fallback_resume_meta(meta: dict | None, subject: str,
+                          names: list[str]) -> dict:
+    """邮件主题没有解析出完整字段时，从附件文件名补齐字段（尤其姓名）。"""
+    fields = dict((meta or {}).get("fields") or {})
+    for nm in list(names or []) + [str(subject or "")]:
+        try:
+            _f = (subject_meta_mod.parse(nm).get("fields") or {})
+        except Exception:                                    # noqa: BLE001
+            _f = {}
+        for k, v in _f.items():
+            fields.setdefault(k, v)
+    if not fields.get("name"):
+        for src in list(names or []) + [str(subject or "")]:
+            if _resumeish_label(src):
+                _nm = _infer_name_from_label(src)
+                if _nm:
+                    fields["name"] = _nm
+                    break
+    return {"fields": fields,
+            "note": (meta or {}).get("note") or "",
+            "segments": (meta or {}).get("segments") or []}
+
+
+def _meta_with_filename_name(meta: dict | None, filename: str) -> dict | None:
+    """给单份/批量压缩包附件补一份带姓名的 meta（邮件主题缺姓名时用文件名补）。"""
+    try:
+        _fm = subject_meta_mod.parse(str(filename or ""))
+    except Exception:                                        # noqa: BLE001
+        _fm = {"fields": {}, "note": "", "segments": []}
+    merged = dict((meta or {}).get("fields") or {})
+    for k, v in (_fm.get("fields") or {}).items():
+        merged.setdefault(k, v)
+    if not merged.get("name") and _resumeish_label(filename):
+        _nm = _infer_name_from_label(filename)
+        if _nm:
+            merged["name"] = _nm
+    if not merged:
+        return meta
+    return {"fields": merged,
+            "note": (meta or {}).get("note") or _fm.get("note") or "",
+            "segments": (meta or {}).get("segments") or []}
 
 
 def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: str,
@@ -1856,6 +2047,7 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
             _manifest = _attachment_skip_meta(_skip_rejected)
             db.record_email(conn, {
                 "message_id": mid, "uid": mail.get("uid"), "mailbox": mail.get("mailbox"),
+                "uidvalidity": mail.get("uidvalidity"),
                 "from_addr": mail.get("from_addr"), "subject": mail.get("subject"),
                 "body_text": mail.get("body_text"), "body_html": mail.get("body_html"),
                 "received_at": mail.get("received_at"),
@@ -1863,6 +2055,33 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                 "attachment_count": len(atts) + len(_att_skipped),
                 "error": mail.get("error"),
             })
+
+            # ZIP 简历包：邮件只带 zip（或配置把 .zip 放进了白名单）时，
+            # 安全解压出里面的简历按简历附件入库；zip 原件仍然留在
+            # `_skip_archive` 里原样归档，不会丢。
+            _zip_resume_mode = False
+            _zip_notes: list[str] = []
+            if atts:
+                _keep_atts = []
+                for _a in atts:
+                    if (str(_a.get("filename") or "").lower().endswith(".zip")
+                            and _a.get("data")):
+                        _a["kind"] = "other"
+                        _a.setdefault("reason", "extension_not_allowed")
+                        _a["_archive_note"] = _SKIP_REASON_LABEL["extension_not_allowed"]
+                        _skip_archive.append(_a)
+                    else:
+                        _keep_atts.append(_a)
+                atts = _keep_atts
+            if not atts and _skip_archive:
+                _zip_atts = [s for s in _skip_archive
+                             if str(s.get("filename") or "").lower().endswith(".zip")
+                             and s.get("data")]
+                if _zip_atts:
+                    _zip_extracted, _zip_notes = _extract_email_zip_resumes(_zip_atts)
+                    if _zip_extracted:
+                        atts = _zip_extracted
+                        _zip_resume_mode = True
 
             if not atts and not _skip_archive:
                 if _skip_rejected:
@@ -1890,7 +2109,7 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                         and _has_mail_identity(_subj, _body, meta)):
                     _fname = re.sub(r'[\\/:*?"<>|]+', "_", _subj).strip()[:80]
                     _fname = (_fname or "无附件邮件") + ".txt"
-                    _text = _mail_profile_text(mail)
+                    _text = _mail_profile_text(mail, meta)
                     _body_failed = False
                     try:
                         _r = ingest_one(
@@ -1934,11 +2153,14 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                         "notes": [f"发件人：{mail.get('from_addr') or '未知'}；"
                                   f"{mail.get('error') or '没有简历附件'}"],
                     })
-                    if _skip_rejected:
-                        # 附件被超限/解码挡下、正文也没建出人：不能标已处理，
-                        # 否则原件永远没有，下次还被 processed 跳过。
+                    if _skip_rejected or mail.get("error"):
+                        # 附件被超限/解码挡下，或这封邮件本身解析失败（eml-error）：
+                        # 正文也没建出人时不能标已处理，否则下次被 processed 跳过、
+                        # 原件永远没有，候选人永久丢失。
                         report["failed"] += 1
                         _body_failed = True
+                        if mail.get("error") and not _skip_rejected:
+                            report["details"][-1]["status"] = "failed"
                 if _body_failed:
                     # 正文建档失败不能标 processed=1，否则下次被跳过、人永久丢失。
                     db.bump_email_retry(conn, mid, "按邮件正文建档失败")
@@ -1993,16 +2215,31 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                     conn, mid, f"附件预处理失败：{type(exc).__name__}: {exc}")
                 db.update_email(conn, mid, error=f"附件预处理失败：{exc}")
                 continue
-            _resume_idx = mb.choose_resume_attachment(atts)
-            for _i, _a in enumerate(atts):
-                _a["kind"] = "resume" if _i == _resume_idx else "other"
-            _resume_atts = [atts[_resume_idx]] if _resume_idx >= 0 else []
-            _other_atts = [a for _i, a in enumerate(atts) if _i != _resume_idx]
+            if _zip_resume_mode:
+                # 压缩包里可能是单份简历，也可能是多人的批量包：全部按简历入库
+                _resume_atts = list(atts)
+                _other_atts = []
+                for _a in _resume_atts:
+                    _a["kind"] = "resume"
+            else:
+                _resume_idx = mb.choose_resume_attachment(atts)
+                for _i, _a in enumerate(atts):
+                    _a["kind"] = "resume" if _i == _resume_idx else "other"
+                _resume_atts = [atts[_resume_idx]] if _resume_idx >= 0 else []
+                _other_atts = [a for _i, a in enumerate(atts) if _i != _resume_idx]
             # 白名单外但拿到字节的附件：原样归档，不解析、不参与“谁是简历”。
-            _skip_names = {str(s.get("filename") or "") for s in _skip_archive}
+            # 保留每个附件的原始拒绝原因（oversize / extension_not_allowed…），
+            # 不能在清单里一律写成“格式不在白名单”。
+            _skip_reason = {
+                str(s.get("filename") or ""): str(s.get("reason") or "extension_not_allowed")
+                for s in _skip_archive
+            }
+            _skip_names = set(_skip_reason)
             for _s in _skip_archive:
                 _s["kind"] = "other"
-                _s["_archive_note"] = _SKIP_REASON_LABEL["extension_not_allowed"]
+                _s["_archive_note"] = _ARCHIVE_SKIP_LABEL.get(
+                    str(_s.get("reason") or ""),
+                    _ARCHIVE_SKIP_LABEL["extension_not_allowed"])
                 _other_atts.append(_s)
             # 本封邮件建出来的人（**局部变量**）。不能回头扫 `report["details"]` ——
             # 那个列表是**整批累积**的，会把上一封邮件的人挂到这封的附件上。
@@ -2018,17 +2255,31 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                     parse_engine=att.get("_engine") or "",
                     parse_ok=att.get("_ok") if "_ok" in att else None))
                 try:
+                    _att_meta = meta
+                    if _zip_resume_mode:
+                        # 压缩包里可能是批量包（每份简历姓名/方向不同，不能套用
+                        # 邮件主题里某一个人的元信息），也可能是一份无法解析的
+                        # 非常规格式（.wps/.ofd，需要从压缩包内文件名补姓名）。
+                        if len(_resume_atts) > 1:
+                            _att_meta = _meta_with_filename_name(None, str(
+                                att.get("filename") or ""))
+                        else:
+                            _att_meta = _meta_with_filename_name(
+                                meta, str(att.get("filename") or ""))
                     r = ingest_one(conn, cfg, eff_jd, tiers,
                                    filename=att["filename"], data=att["data"],
                                    local_path=None, channel="邮箱",
                                    applied_at=mail.get("received_at") or db.now(),
                                    source_message_id=mid, job_id=eff_job_id,
                                    use_llm=use_llm, llm_conf=llm_conf,
-                                   subject_meta=meta,
+                                   subject_meta=_att_meta,
                                    preparsed=((att.get("_text") or "",
                                                att.get("_engine") or "",
                                                bool(att.get("_ok")))
                                               if "_ok" in att else None))
+                    if att.get("_from_zip"):
+                        r.setdefault("notes", []).append(
+                            "来自邮件压缩包：" + str(att.get("_from_zip")))
                     if r["status"] == "added":
                         added += 1
                     elif r["status"] == "merged_version":
@@ -2069,6 +2320,66 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                     report["details"].append({"file": att.get("filename"), "status": "failed",
                                               "notes": [f"处理异常：{exc}"]})
 
+            # 若附件格式无法直接解析出简历（zip 里只有补充材料、rar/ofd/wps 等
+            # 任意格式），但邮件主题/正文看起来就是投递（例如固定投递格式
+            # 「方向+学历+学校+专业+姓名+性别」）：仍然按邮件信息建档，
+            # 并把已归档的附件挂到这个档案下，绝不出现“附件已归档但未挂人”。
+            if _mail_cid is None and not _resume_atts:
+                _subj = str(mail.get("subject") or "")
+                _body = _mail_body_text(mail)
+                _from_addr = str(mail.get("from_addr") or "")
+                # 附件格式不在解析白名单（ofd/wps/rar…）或压缩包里只有材料时：
+                # 除了看邮件主题/正文，也要看附件文件名——像「张三简历.ofd」
+                # 这种一眼就是简历的，必须建档，不能因为格式不认识就丢人。
+                _all_att_names = [
+                    str(_a.get("filename") or "")
+                    for _a in (list(atts or []) + list(_skip_archive or []))
+                    if _a.get("filename")
+                ]
+                _fb_meta = _fallback_resume_meta(meta, _subj, _all_att_names)
+                _resumeish = (_resumeish_label(_subj)
+                              or any(_resumeish_label(_n) for _n in _all_att_names))
+                if ((_looks_like_application(_subj, _body, _fb_meta) or _resumeish)
+                        and (_has_mail_identity(_subj + "\n" + _from_addr,
+                                                _body, _fb_meta)
+                             or _resumeish)):
+                    _fname = re.sub(r'[\\/:*?"<>|]+', "_", _subj).strip()[:80]
+                    if not _fname and _all_att_names:
+                        _fname = re.sub(r'[\\/:*?"<>|]+', "_", _all_att_names[0]).strip()[:80]
+                    _fname = (_fname or "无附件邮件") + ".txt"
+                    _text = _mail_profile_text(mail, _fb_meta)
+                    try:
+                        _r = ingest_one(
+                            conn, cfg, eff_jd, tiers, filename=_fname,
+                            data=_text.encode("utf-8"), local_path=None,
+                            channel="邮件正文",
+                            applied_at=mail.get("received_at") or db.now(),
+                            source_message_id=mid, job_id=eff_job_id,
+                            use_llm=use_llm, llm_conf=llm_conf,
+                            subject_meta=_fb_meta,
+                            preparsed=(_text, "邮件正文", True))
+                        _r.setdefault("notes", []).append(
+                            "附件格式未能直接解析：已按邮件主题与正文建档，建议 HR 核对原件")
+                        if _r.get("status") in ("added", "merged_version"):
+                            report["from_mail_body"] = int(
+                                report.get("from_mail_body") or 0) + 1
+                            if _r["status"] == "added":
+                                added += 1
+                            else:
+                                mm += 1
+                        else:
+                            skipped += 1
+                        if _r.get("candidate_id"):
+                            _mail_cid = _r["candidate_id"]
+                        report["details"].append(_r)
+                    except Exception as exc:               # noqa: BLE001
+                        failed += 1
+                        report["details"].append({
+                            "file": _subj or "（邮件正文建档）",
+                            "status": "failed",
+                            "notes": [f"按邮件正文建档失败：{exc}"],
+                        })
+
             # 非简历附件：挂到**这封邮件建出来的人**下面。
             # 挂不上的（本封没有任何简历成功建档）也要归档，只是暂时找不到归属
             # —— 不能静默丢弃，那等于"收到了但没存"。
@@ -2078,16 +2389,19 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                     received_at=mail.get("received_at"))
                 other_saved += len(_save_res.get("saved") or [])
                 report["other_attachments"] += len(_other_atts)
-                _notes = []
+                _notes = list(_zip_notes)
                 for n in (_save_res.get("saved") or []):
+                    _sreason = _skip_reason.get(n)
+                    _snote = (_ARCHIVE_SKIP_LABEL.get(_sreason, "原样归档（未解析）")
+                              if _sreason else "")
                     _notes.append(
                         f"{n}已归档"
-                        + ("（原样归档，未解析）" if n in _skip_names else "")
+                        + (f"（{_snote}）" if _sreason else "")
                         + ("" if _mail_cid else "（本封没有可归属的简历，暂存未挂人）"))
                     _manifest.append({
                         "filename": n, "status": "archived",
-                        "reason": "extension_not_allowed" if n in _skip_names else "other",
-                        "note": ("原样归档（未解析）" if n in _skip_names else "已解析/已归档"),
+                        "reason": _sreason or "other",
+                        "note": (_snote if _sreason else "已解析/已归档"),
                     })
                 for f in (_save_res.get("failed") or []):
                     other_failed += 1
@@ -2134,6 +2448,14 @@ def ingest_mails(mails: list[dict], cfg: dict, jd: dict, tiers: dict, db_path: s
                     "candidate_id": _mail_cid,
                     "notes": _notes,
                 })
+                if _zip_notes:
+                    # 压缩包条目损坏/超限被跳过时，即使已建出人也要让 HR 看到
+                    # “压缩包未完整解压”（原压缩包已归档，仍可手工取出）。
+                    report["details"].append({
+                        "file": "邮件压缩包",
+                        "status": "zip_warning",
+                        "notes": list(_zip_notes),
+                    })
             report["added"] += added
             report["merged_versions"] += mm
             report["skipped_dup"] += skipped
@@ -2291,14 +2613,17 @@ def _db_retry(fn, *args, **kwargs):
 
 def _ingest_dir_file(path: str, *, db_path: str, cfg: dict, jd: dict,
                      tiers: dict, channel: str, job_id: int | None,
-                     use_llm: bool, llm_conf: dict | None, limit: int) -> dict:
+                     use_llm: bool, llm_conf: dict | None, limit: int,
+                     display_name: str | None = None) -> dict:
     """处理一个文件（**不共享连接**，每个并发线程自己开自己的）。
 
     返回 `{"kind": added/merged/skipped_dup/oversize/failed, "detail": …,
            "routed": bool, "parse_failed": bool}`，由调用方汇总，
     这样串行与并发两条路共用同一份解析逻辑，不会长歪。
     """
-    base = os.path.basename(path)
+    # 压缩包解压出来的临时文件带 z0001_ 前缀防重名；台账/解析用的文件名
+    # 必须是压缩包里的原始文件名，否则文件名里的姓名/岗位都读不出来。
+    base = display_name or os.path.basename(path)
     try:
         size = _lp_size(path)
     except OSError as exc:
@@ -2324,6 +2649,8 @@ def _ingest_dir_file(path: str, *, db_path: str, cfg: dict, jd: dict,
         conn = db.connect(db_path)
         fj_id, fj_jd = _db_retry(db.match_job_by_subject, conn, base)
         fmeta = subject_meta_mod.parse(base)
+        if not (fmeta.get("fields") or {}).get("name"):
+            fmeta = _meta_with_filename_name(fmeta, base)
         if not fj_id and fmeta["fields"].get("direction"):
             fj_id, fj_jd = _db_retry(db.match_job_by_direction, conn,
                                      fmeta["fields"]["direction"])
@@ -2367,8 +2694,10 @@ def _infer_channel_from_hint(path_hint: str, default_channel: str = "文件夹")
 
 
 def _safe_extract_zip(zip_path: str, dest_dir: str, *,
-                      max_total_bytes: int = 200 * 1024 * 1024,
-                      max_files: int = 500) -> list[tuple[str, str]]:
+                      max_total_bytes: int = 1024 * 1024 * 1024,
+                      max_files: int = 5000,
+                      allow_any_ext: bool = False,
+                      warnings: list[str] | None = None) -> list[tuple[str, str]]:
     """安全解压 ZIP 中的简历文件，返回 [(本地路径, 原始路径提示), ...]。
 
     防护：
@@ -2376,6 +2705,10 @@ def _safe_extract_zip(zip_path: str, dest_dir: str, *,
       - 防压缩炸弹（总解压字节上限 + 文件数上限）
       - 自动兼容 Windows GBK 编码中文文件名（常见于国聘后台批量导出）
       - 自动跳过 __MACOSX / 隐藏文件与非简历格式
+
+    `warnings`：任何一个条目读取失败、超限被跳过都会写入原因，绝不静默截断。
+    单个坏条目不中断其余条目的解压（旧实现一个异常就 `return out`，后面的
+    简历会全部丢失）。
     """
     import zipfile as _zf
 
@@ -2383,8 +2716,19 @@ def _safe_extract_zip(zip_path: str, dest_dir: str, *,
     dest_real = os.path.realpath(dest_dir)
     zip_base = os.path.basename(zip_path)
     total_written = 0
+
+    def _warn(msg: str) -> None:
+        if warnings is not None:
+            warnings.append(msg)
+
     try:
-        with _zf.ZipFile(zip_path, "r") as zf:
+        zf = _zf.ZipFile(zip_path, "r")
+    except Exception as exc:                                 # noqa: BLE001
+        _warn(f"{zip_base} 无法打开压缩包：{type(exc).__name__}: {exc}")
+        return out
+    try:
+        with zf:
+            oversized: list[str] = []
             for idx, info in enumerate(zf.infolist(), 1):
                 if info.is_dir():
                     continue
@@ -2407,38 +2751,147 @@ def _safe_extract_zip(zip_path: str, dest_dir: str, *,
                         or any(p.startswith("__MACOSX") or p.startswith(".") for p in parts)):
                     continue
                 leaf = parts[-1]
-                if not leaf.lower().endswith(parse_mod.SUPPORTED):
+                if leaf.startswith("~$") or leaf.lower() in ("thumbs.db", "desktop.ini"):
+                    continue
+                if not allow_any_ext and not leaf.lower().endswith(parse_mod.SUPPORTED):
                     continue
                 if len(out) >= max_files:
+                    _warn(f"{zip_base} 内文件超过单次解压上限 {max_files} 个，"
+                          "其余条目未解压（原压缩包仍保留，未丢失）")
                     break
                 if info.file_size > 0 and total_written + info.file_size > max_total_bytes:
+                    oversized.append(leaf)
                     continue
                 safe_leaf = re.sub(r'[\\/:*?"<>|]+', "_", leaf).strip() or f"resume_{idx}"
                 target = os.path.join(dest_dir, f"z{idx:04d}_{safe_leaf}")
                 if not os.path.realpath(target).startswith(dest_real + os.sep):
                     continue
                 written = 0
-                with zf.open(info, "r") as src, open(target, "wb") as dst:
-                    while True:
-                        chunk = src.read(65536)
-                        if not chunk:
-                            break
-                        written += len(chunk)
-                        if total_written + written > max_total_bytes:
-                            dst.close()
-                            try:
-                                os.remove(target)
-                            except OSError:
-                                pass
-                            written = -1
-                            break
-                        dst.write(chunk)
-                if written >= 0:
+                try:
+                    with zf.open(info, "r") as src, open(target, "wb") as dst:
+                        while True:
+                            chunk = src.read(65536)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if total_written + written > max_total_bytes:
+                                try:
+                                    os.remove(target)
+                                except OSError:
+                                    pass
+                                written = -1
+                                break
+                            dst.write(chunk)
+                except Exception as exc:                     # noqa: BLE001
+                    try:
+                        if os.path.exists(target):
+                            os.remove(target)
+                    except OSError:
+                        pass
+                    _warn(f"{zip_base}/{leaf} 读取失败已跳过："
+                          f"{type(exc).__name__}: {exc}")
+                    continue
+                if written == -1:
+                    oversized.append(leaf)
+                elif written >= 0:
                     total_written += written
                     out.append((target, f"{zip_base}/{norm}"))
-    except Exception:  # noqa: BLE001
-        return out
+            if oversized:
+                _warn(f"{zip_base} 内有 {len(oversized)} 个文件超过单次解压"
+                      f"总字节上限（{max_total_bytes // (1024 * 1024)} MB），未解压："
+                      + "、".join(oversized[:5])
+                      + ("…" if len(oversized) > 5 else "")
+                      + "（原压缩包仍保留，未丢失）")
+    except Exception as exc:                                 # noqa: BLE001
+        _warn(f"{zip_base} 解压中断：{type(exc).__name__}: {exc}")
     return out
+
+
+def _extract_email_zip_resumes(zip_atts: list[dict]) -> tuple[list[dict], list[str]]:
+    """从邮件附件里的 .zip 安全解压出简历，返回 (简历附件列表, 说明)。
+
+    典型国聘/招聘邮箱压缩包 = 一份简历 + 成绩单/学籍验证/证书等材料：
+    优先只取文件名明确是简历（含“简历/resume/cv/求职信”等）的条目；没有明确
+    简历名时，再排除成绩单/推荐表/学籍/证书等补充材料，剩余条目作为简历
+    （单个或批量）。解压复用 `_safe_extract_zip`（拒绝路径穿越/绝对路径、
+    防压缩炸弹、兼容 GBK）。
+    """
+    import tempfile as _tmp
+
+    extracted: list[dict] = []
+    notes: list[str] = []
+    non_resume_hints = set(mb._OTHER_HINTS) | {
+        "成绩", "推荐表", "学籍", "验证报告", "在线验证", "就业推荐", "就业推荐表",
+        "四六级", "四级", "六级", "登记表", "报名表", "审批表", "鉴定表",
+        "体检", "证件照", "获奖", "奖励", "证明", "鉴定", "证书", "成绩单",
+    }
+
+    def _named_resume(leaf: str) -> bool:
+        low = leaf.lower()
+        # 明确写着“简历/resume/cv”的文件优先当简历（即使文件名里还带
+        # “证书/证明”等材料词，如「张三简历及证书.pdf」，也不能因此丢掉）。
+        if any(h in low for h in ("简历", "resume", "cv", "求职信", "自荐信")):
+            return True
+        if any(h in low for h in non_resume_hints):
+            return False
+        return any(h in low for h in mb._RESUME_HINTS)
+
+    with _tmp.TemporaryDirectory(prefix="hragent-mailzip-",
+                                 ignore_cleanup_errors=True) as td:
+        for zi, z in enumerate(zip_atts):
+            zname = str(z.get("filename") or f"attachment-{zi}.zip")
+            data = z.get("data") or b""
+            if not data:
+                continue
+            zpath = os.path.join(td, f"in_{zi}.zip")
+            dest = os.path.join(td, f"out_{zi}")
+            _zw: list[str] = []
+            try:
+                os.makedirs(dest, exist_ok=True)
+                with open(zpath, "wb") as fh:
+                    fh.write(data)
+                raw_items = _safe_extract_zip(zpath, dest, allow_any_ext=True,
+                                              warnings=_zw)
+            except Exception as exc:                       # noqa: BLE001
+                notes.append(f"{zname} 解压失败：{type(exc).__name__}: {exc}")
+                continue
+            if _zw:
+                notes.extend(_zw)
+            if not raw_items:
+                if not _zw:
+                    notes.append(f"{zname} 内没有可识别的简历文件")
+                continue
+            items: list[tuple[str, str, str]] = []
+            for local, hint in raw_items:
+                rel = hint.split("/", 1)[1] if "/" in hint else hint
+                leaf = rel.rsplit("/", 1)[-1] or os.path.basename(local)
+                items.append((local, rel, leaf))
+            chosen = [it for it in items if _named_resume(it[2])]
+            if not chosen:
+                # 没有明确叫“简历”的文件：排除成绩单/推荐表/学籍/证书等
+                # 明显补充材料，剩下的作为简历（单份或批量）。
+                chosen = [it for it in items
+                          if not any(h in it[2].lower() for h in non_resume_hints)]
+            if not chosen:
+                notes.append(f"{zname} 内未找到简历文件（仅含补充材料，已随压缩包归档）")
+                continue
+            for local, rel, leaf in chosen:
+                try:
+                    with open(local, "rb") as fh:
+                        blob = fh.read()
+                except OSError as exc:
+                    notes.append(f"{zname}/{leaf} 读取失败：{exc}")
+                    continue
+                if not blob:
+                    continue
+                extracted.append({
+                    "filename": leaf,
+                    "mime": parse_mod.mime_of(leaf),
+                    "data": blob,
+                    "_from_zip": zname,
+                    "_zip_inner": rel,
+                })
+    return extracted, notes
 
 
 def ingest_dir(folder: str, jd: dict, tiers: dict, db_path: str,
@@ -2464,31 +2917,46 @@ def ingest_dir(folder: str, jd: dict, tiers: dict, db_path: str,
     for root, dirs, fnames in os.walk(folder):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__MACOSX")
         for fn in sorted(fnames):
-            if fn.startswith("."):
+            if fn.startswith(".") or fn.startswith("~$") \
+                    or fn.lower() in ("thumbs.db", "desktop.ini"):
                 continue
             fp = os.path.join(root, fn)
             low = fn.lower()
             if low.endswith(".zip"):
                 zip_files.append(fp)
-            elif low.endswith(parse_mod.SUPPORTED):
+            else:
+                # 所有格式都收（wps/ofd/rtf/pptx…）：解析器不认识的格式
+                # 仍按原件归档、建档并标记“简历读不出”，不能因为后缀直接丢人。
                 entries.append((fp, fp))
 
     zip_tmp_dir = ""
+    zip_warnings: list[str] = []
     try:
         if zip_files:
             zip_tmp_dir = _tmp.mkdtemp(prefix="hragent-zip-")
             for zi, zfp in enumerate(zip_files):
                 sub_dir = os.path.join(zip_tmp_dir, f"pkg_{zi}")
                 os.makedirs(sub_dir, exist_ok=True)
-                for ex_path, hint in _safe_extract_zip(zfp, sub_dir):
+                _zw: list[str] = []
+                for ex_path, hint in _safe_extract_zip(
+                        zfp, sub_dir, allow_any_ext=True, warnings=_zw):
                     entries.append((ex_path, f"{zfp}/{hint}"))
+                zip_warnings.extend(_zw)
 
         files = [e[0] for e in entries]
         hint_map = {e[0]: e[1] for e in entries}
+        name_map = {e[0]: os.path.basename(str(e[1]).replace("\\", "/")) for e in entries}
         report = {"scanned": len(files), "added": 0, "merged_versions": 0,
                   "skipped_dup": 0, "skipped_oversize": 0, "failed": 0,
                   "parse_failed": 0, "max_attachment_mb": limit // (1024 * 1024),
-                  "zips_unpacked": len(zip_files), "details": []}
+                  "zips_unpacked": len(zip_files), "zip_warnings": zip_warnings,
+                  "details": []}
+        for _zw_msg in zip_warnings:
+            report["details"].append({
+                "file": _zw_msg.split("：", 1)[0][:120],
+                "status": "zip_warning",
+                "notes": [_zw_msg],
+            })
         # 并发度：1 = 老行为（逐份）；2–4 由系统配置开启。
         # 每个文件独立连接，偶发 locked/readonly 由 `_db_retry` 吸收；
         # 并发只影响解析/模型等待，不会让两个线程共用一条连接。
@@ -2511,7 +2979,8 @@ def ingest_dir(folder: str, jd: dict, tiers: dict, db_path: str,
             return _ingest_dir_file(
                 path, db_path=db_path, cfg=cfg, jd=jd, tiers=tiers,
                 channel=_ch, job_id=job_id, use_llm=use_llm,
-                llm_conf=llm_conf, limit=limit)
+                llm_conf=llm_conf, limit=limit,
+                display_name=name_map.get(path))
 
         def _apply(res: dict) -> None:
             kind = res.get("kind")
@@ -2805,7 +3274,8 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
     if cfg.get("mode") == "imap":
         try:
             retry_uids = db.dead_letter_retry_uids(
-                conn, folder_name, limit=5, max_retry=10)
+                conn, folder_name, limit=5, max_retry=10,
+                uidvalidity=old_uidvalidity)
         except Exception as exc:                             # noqa: BLE001
             print(f"[ingest] 读取死信重试清单失败（不影响正常收取）："
                   f"{type(exc).__name__}: {exc}", file=sys.stderr)
@@ -3028,6 +3498,7 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                                 "message_id": _mid,
                                 "uid": item.get("uid"),
                                 "mailbox": item.get("mailbox"),
+                                "uidvalidity": item.get("uidvalidity"),
                                 "from_addr": item.get("from_addr"),
                                 "subject": item.get("subject"),
                                 "received_at": item.get("received_at"),
@@ -3190,6 +3661,7 @@ def sync_mailbox(jd: dict, tiers: dict, db_path: str, job_id: int | None = None,
                             db.record_email(_c, {
                                 "message_id": _fmid, "uid": _eu,
                                 "mailbox": folder_name,
+                                "uidvalidity": cursor_uidvalidity,
                                 "from_addr": "", "subject": "（无法下载/解析的邮件）",
                                 "received_at": db.now(), "has_attachment": False,
                                 "attachment_count": 0, "error": _er,

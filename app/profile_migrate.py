@@ -399,6 +399,12 @@ def normalize_existing_data_paths(db_path: str, new_data: str) -> int:
                     normalized = value.replace("\\", "/")
                     if normalized.lower().startswith(new_norm):
                         continue
+                    # 只重写“旧绝对路径已失效、且新数据根下确实存在对应文件”
+                    # 的路径。外部配置的独立 archive_dir（如 /data/archive）在
+                    # /app/data/archive 没有同名文件时绝不能按 rfind('/data/')
+                    # 猜着改，否则会把好端端的归档路径全改到不存在的目录。
+                    if _lp_exists(value):
+                        continue
                     marker = normalized.lower().rfind("/data/")
                     if marker < 0:
                         continue
@@ -406,7 +412,7 @@ def normalize_existing_data_paths(db_path: str, new_data: str) -> int:
                         os.path.abspath(new_data),
                         normalized[marker + 6:].replace("/", os.sep),
                     )
-                    if replacement != value:
+                    if replacement != value and _lp_exists(replacement):
                         changed_rows.append((table, name, int(rowid), replacement))
         if changed_rows:
             backup = os.path.join(

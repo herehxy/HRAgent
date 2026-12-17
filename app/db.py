@@ -425,6 +425,9 @@ CREATE TABLE IF NOT EXISTS email_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id TEXT UNIQUE,
     uid TEXT, mailbox TEXT,
+    -- 该 UID 所属的 IMAP UIDVALIDITY 命名空间；死信/重试/跳过游标时
+    -- 必须核对，防止邮箱重建后旧 UID 把新游标推到未来、跳过未收邮件。
+    uidvalidity TEXT,
     from_addr TEXT, subject TEXT,
     -- v5.1.1：邮件正文入库（只读存档；用于「正文里提到某关键词」检索）
     body_text TEXT,
@@ -699,16 +702,46 @@ def _migrate_v01(conn: sqlite3.Connection) -> dict | None:
     返回迁移统计；无需迁移时返回 None。
     """
     cols = _cols(conn, "candidates")
-    if not cols or "identity_key" in cols:
+    old_cols = _cols(conn, "candidates_v01")
+    try:
+        _st_row = conn.execute(
+            "SELECT value FROM _migration_state WHERE key='v01'").fetchone()
+        state = str(_st_row[0]) if _st_row else ""
+    except sqlite3.Error:
+        state = ""
+    if state == "done":
         return None
+    resuming = state == "started"
+    if resuming:
+        # 上次迁移在 RENAME 之后、写完之前中断：从 candidates_v01 继续补齐，
+        # 不再因为 candidates 已有 identity_key 而判成“无需迁移”把数据丢在旧表。
+        if not old_cols:
+            if cols and "identity_key" not in cols:
+                resuming = False          # 标记写下后还没来得及 RENAME
+            else:
+                return None
+        elif cols and "identity_key" not in cols:
+            return None
+        else:
+            conn.executescript(SCHEMA)
+    if not resuming:
+        if not cols or "identity_key" in cols:
+            return None
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS _migration_state "
+            "(key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute(
+            "INSERT OR REPLACE INTO _migration_state(key,value) VALUES ('v01','started')")
+        conn.commit()
+        conn.execute("ALTER TABLE candidates RENAME TO candidates_v01")
+        if _cols(conn, "audit"):
+            conn.execute("ALTER TABLE audit RENAME TO audit_v01")
+        conn.executescript(SCHEMA)
 
     stat = {"candidates": 0, "applications": 0, "documents": 0, "audit": 0}
-    conn.execute("ALTER TABLE candidates RENAME TO candidates_v01")
-    if _cols(conn, "audit"):
-        conn.execute("ALTER TABLE audit RENAME TO audit_v01")
-    conn.executescript(SCHEMA)
 
-    from .identity import build_identity_key  # 延迟导入，避免循环依赖
+    from .identity import build_identity_key, normalize_phone  # 延迟导入，避免循环依赖
+    from .crypto import blind_index, encrypt
 
     rows = conn.execute("SELECT * FROM candidates_v01").fetchall()
     id_map: dict[int, int] = {}
@@ -719,24 +752,44 @@ def _migrate_v01(conn: sqlite3.Connection) -> dict | None:
             contact = json.loads(contact) if contact else {}
         except (ValueError, TypeError):
             contact = {}
-        key = build_identity_key(d.get("name"), contact.get("phone"), contact.get("email"),
+        if not isinstance(contact, dict):
+            contact = {}
+        phone = contact.get("phone")
+        email = contact.get("email")
+        key = build_identity_key(d.get("name"), phone, email,
                                  d.get("school"), None)
+        pidx = blind_index(phone) if normalize_phone(phone) else None
+        eidx = blind_index(email)
         cur = conn.execute(
             """INSERT OR IGNORE INTO candidates
-               (identity_key, name, edu_level, school, major, years_exp, source_first,
+               (identity_key, name, gender, phone_enc, email_enc, phone_bidx, email_bidx,
+                edu_level, school, major, years_exp, current_org, source_first,
                 first_seen_at, last_active_at, pool_status, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,'在池',?,?)""",
-            (key, d.get("name"), d.get("education"), d.get("school"), d.get("major"),
-             d.get("years"), d.get("source", "folder"), d.get("created_at"), d.get("updated_at"),
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'在池',?,?)""",
+            (key, d.get("name"), d.get("gender"), encrypt(phone), encrypt(email),
+             pidx, eidx, d.get("education"), d.get("school"), d.get("major"),
+             d.get("years"), d.get("current_org"), d.get("source", "folder"),
+             d.get("created_at"), d.get("updated_at"),
              d.get("created_at"), d.get("updated_at")),
         )
-        cid = cur.lastrowid
-        if not cid:  # 身份已存在，取既有档
+        # 用 rowcount 判断是否真的插入；INSERT OR IGNORE 被忽略时 lastrowid
+        # 可能是上一条的旧值，旧写法 `if not cid` 会把不同人映射到同一档。
+        if (cur.rowcount or 0) > 0:
+            cid = cur.lastrowid
+        else:
             found = conn.execute("SELECT id FROM candidates WHERE identity_key = ?", (key,)).fetchone()
             cid = found["id"] if found else None
         if cid:
             id_map[d["id"]] = cid
             stat["candidates"] += 1
+            if resuming:
+                _prev = conn.execute(
+                    "SELECT 1 FROM applications WHERE candidate_id = ? "
+                    "AND COALESCE(applied_at,'') = ? AND COALESCE(channel,'') = ? LIMIT 1",
+                    (cid, d.get("created_at"), d.get("source", "文件夹"))).fetchone()
+                if _prev:
+                    # 中断重试时这条投递已迁移过，跳过避免重复投递。
+                    continue
 
         doc_id = None
         if d.get("file_hash"):
@@ -750,7 +803,13 @@ def _migrate_v01(conn: sqlite3.Connection) -> dict | None:
                  d.get("extract_mode"), 0 if d.get("extract_mode") == "parse_failed" else 1,
                  d.get("created_at")),
             )
-            doc_id = dc.lastrowid or None
+            if (dc.rowcount or 0) > 0:
+                doc_id = dc.lastrowid or None
+            else:
+                _fd = conn.execute(
+                    "SELECT id FROM documents WHERE file_hash = ?",
+                    (d["file_hash"],)).fetchone()
+                doc_id = _fd["id"] if _fd else None
             stat["documents"] += 1
 
         conn.execute(
@@ -783,6 +842,15 @@ def _migrate_v01(conn: sqlite3.Connection) -> dict | None:
             )
             stat["audit"] += 1
     conn.commit()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS _migration_state "
+            "(key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute(
+            "INSERT OR REPLACE INTO _migration_state(key,value) VALUES ('v01','done')")
+        conn.commit()
+    except sqlite3.Error:
+        pass
     return stat
 
 
@@ -1522,6 +1590,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             "dead_at": "TEXT",
             # 白名单外/超限等未收取附件的可追溯清单（JSON）。
             "attachment_skipped_json": "TEXT",
+            "uidvalidity": "TEXT",
         },
         # 发信幂等状态机：老库只有 client_request_id/task_id，补状态与结果。
         # ⚠️ status 不加 DEFAULT 'queued'：老行补列后必须是 NULL（未知），
@@ -2395,6 +2464,18 @@ def _resolve_candidate_root(conn: sqlite3.Connection, row: dict | None) -> dict 
         seen.add(cur_id)
         nxt = _row(conn.execute("SELECT * FROM candidates WHERE id = ?", (nxt_id,)).fetchone())
         if not nxt:
+            # 合并目标已被彻底删除：源档不能继续挂在悬空 merged_into 上，
+            # 否则它永远不出现在人才库/归档页，后续投递也会挂到“隐形档”。
+            try:
+                conn.execute(
+                    "UPDATE candidates SET merged_into = NULL, pool_status = '在池', "
+                    "updated_at = ? WHERE id = ? AND merged_into = ?",
+                    (now(), cur_id, nxt_id))
+                conn.commit()
+                row = _row(conn.execute(
+                    "SELECT * FROM candidates WHERE id = ?", (cur_id,)).fetchone()) or row
+            except sqlite3.Error:
+                pass
             break
         row = nxt
     return row
@@ -4142,6 +4223,40 @@ def purge_due_candidates(conn: sqlite3.Connection, days: int | None = None,
                                    "application_id": _signed[0]["id"],
                                    "reason": "有签约/拒签/毁约记录，删除会破坏进度表或面试名单"})
             continue
+        # 合并到本档的源档：删除目标档前，把当初搬来的投递/附件/事件/分析
+        # 搬回源档并解除合并，否则它们会随目标一起被删，源档还会变成
+        # 挂在失效 merged_into 上的隐形空壳。
+        for _sh in conn.execute(
+                "SELECT id FROM candidates WHERE merged_into = ?", (cid,)).fetchall():
+            sid = int(_sh["id"])
+            _moved_aids = [x["id"] for x in conn.execute(
+                "SELECT id FROM applications WHERE candidate_id = ? "
+                "AND merged_from_candidate = ?", (cid, sid)).fetchall()]
+            conn.execute(
+                "UPDATE applications SET candidate_id = ?, "
+                "merged_from_candidate = NULL, updated_at = ? "
+                "WHERE candidate_id = ? AND merged_from_candidate = ?",
+                (sid, now(), cid, sid))
+            conn.execute(
+                "UPDATE documents SET candidate_id = ?, merged_from_candidate = NULL "
+                "WHERE candidate_id = ? AND merged_from_candidate = ?",
+                (sid, cid, sid))
+            if _moved_aids:
+                _ph = ",".join("?" for _ in _moved_aids)
+                conn.execute(
+                    f"UPDATE submission_events SET candidate_id = ? "
+                    f"WHERE candidate_id = ? AND application_id IN ({_ph})",
+                    (sid, cid, *_moved_aids))
+                # 合并时分析结论是复制到目标档的（源档原行仍在），删除目标副本即可。
+                conn.execute(
+                    f"DELETE FROM candidate_insights WHERE candidate_id = ? "
+                    f"AND application_id IN ({_ph})", (cid, *_moved_aids))
+            # 合并时技能/标签是“复制”到目标档（源档那份仍在，合并时未删），
+            # 不需要搬回；这里只需解除合并并把源档恢复在池。
+            conn.execute(
+                "UPDATE candidates SET merged_into = NULL, pool_status = '在池', "
+                "updated_at = ? WHERE id = ? AND merged_into = ?",
+                (now(), sid, cid))
         docs = conn.execute(
             "SELECT id, file_name, file_path, archived_path FROM documents WHERE candidate_id = ?",
             (cid,)).fetchall()
@@ -5964,11 +6079,12 @@ def record_email(conn: sqlite3.Connection, rec: dict) -> int:
     if mid:
         conn.execute(
             """INSERT OR IGNORE INTO email_messages
-               (message_id, uid, mailbox, from_addr, subject, body_text, body_html,
+               (message_id, uid, mailbox, uidvalidity, from_addr, subject, body_text, body_html,
                 received_at, has_attachment, attachment_count, processed, added, skipped,
                 failed, error, fetched_at, processed_at, attachment_skipped_json)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (mid, rec.get("uid"), rec.get("mailbox"), rec.get("from_addr"),
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (mid, rec.get("uid"), rec.get("mailbox"), rec.get("uidvalidity"),
+             rec.get("from_addr"),
              rec.get("subject"), rec.get("body_text") or "", rec.get("body_html") or "",
              rec.get("received_at"),
              1 if rec.get("has_attachment") else 0, rec.get("attachment_count", 0),
@@ -5989,19 +6105,22 @@ def record_email(conn: sqlite3.Connection, rec: dict) -> int:
             # JSON 为空时写入 NULL（不保留上一次的旧清单）。
             conn.execute(
                 "UPDATE email_messages SET has_attachment = ?, attachment_count = ?, "
-                "attachment_skipped_json = ? WHERE id = ?",
+                "attachment_skipped_json = ?, "
+                "uidvalidity = COALESCE(NULLIF(?, ''), uidvalidity) WHERE id = ?",
                 (1 if rec.get("has_attachment") else 0,
                  rec.get("attachment_count", 0),
-                 rec.get("attachment_skipped_json"), row["id"]))
+                 rec.get("attachment_skipped_json"),
+                 str(rec.get("uidvalidity") or ""), row["id"]))
             conn.commit()
             return int(row["id"])
     cur = conn.execute(
         """INSERT INTO email_messages
-           (message_id, uid, mailbox, from_addr, subject, body_text, body_html,
+           (message_id, uid, mailbox, uidvalidity, from_addr, subject, body_text, body_html,
             received_at, has_attachment, attachment_count, processed, added, skipped,
             failed, error, fetched_at, processed_at, attachment_skipped_json)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (mid, rec.get("uid"), rec.get("mailbox"), rec.get("from_addr"),
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (mid, rec.get("uid"), rec.get("mailbox"), rec.get("uidvalidity"),
+         rec.get("from_addr"),
          rec.get("subject"), rec.get("body_text") or "", rec.get("body_html") or "",
          rec.get("received_at"),
          1 if rec.get("has_attachment") else 0, rec.get("attachment_count", 0),
@@ -6064,24 +6183,32 @@ def revive_email(conn: sqlite3.Connection, message_id: str) -> bool:
 
 def list_dead_letters(conn: sqlite3.Connection, limit: int = 100) -> list[dict]:
     return [_decode(dict(r)) for r in conn.execute(
-        "SELECT id,message_id,uid,mailbox,from_addr,subject,received_at,"
+        "SELECT id,message_id,uid,mailbox,uidvalidity,from_addr,subject,received_at,"
         "attachment_count,retry_count,error,dead_at FROM email_messages "
         "WHERE dead_letter=1 ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()]
 
 
 def dead_letter_retry_uids(conn: sqlite3.Connection, mailbox: str,
-                           limit: int = 5, max_retry: int = 10) -> list[str]:
+                           limit: int = 5, max_retry: int = 10,
+                           uidvalidity: str = "") -> list[str]:
     """下次收取时值得自动重试的死信 UID（最老的先来，单批限量）。
 
     只取带 UID 的：没有 UID 的死信（eml/手工导入）走不了 IMAP 定点重抓。
     `retry_count` 超过上限的不再自动试，避免一封永久坏的邮件每批都拖时间；
     HR 仍可在死信页面手动重试。
+
+    当前邮箱 UIDVALIDITY 已知时，只取同一命名空间的死信；否则邮箱重建后
+    旧 UID 会被当成新命名空间里的浮标抓取，串到别的邮件或跳过新邮件。
     """
-    rows = conn.execute(
-        "SELECT uid FROM email_messages WHERE dead_letter=1 AND mailbox=? "
-        "AND COALESCE(uid,'')<>'' AND COALESCE(retry_count,0)<=? "
-        "ORDER BY COALESCE(dead_at,''), id LIMIT ?",
-        (str(mailbox or "INBOX"), int(max_retry), max(0, int(limit)))).fetchall()
+    sql = ("SELECT uid FROM email_messages WHERE dead_letter=1 AND mailbox=? "
+           "AND COALESCE(uid,'')<>'' AND COALESCE(retry_count,0)<=? ")
+    args: list = [str(mailbox or "INBOX"), int(max_retry)]
+    if uidvalidity:
+        sql += "AND COALESCE(uidvalidity,'')=? "
+        args.append(str(uidvalidity))
+    sql += "ORDER BY COALESCE(dead_at,''), id LIMIT ?"
+    args.append(max(0, int(limit)))
+    rows = conn.execute(sql, args).fetchall()
     return [str(r["uid"]) for r in rows]
 
 

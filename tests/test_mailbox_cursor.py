@@ -151,6 +151,18 @@ class MailboxCursorTest(unittest.TestCase):
             mailbox.fetch_imap({}, "50", extra_uids=["10", "9"])
         self.assertEqual(seen.get("extra"), ["10", "9"])
 
+    def test_extra_dead_letter_uid_does_not_roll_back_newest(self):
+        """死信重试 UID 在游标之前：不能把本次下载到的最新 UID 倒退回旧值。"""
+        def fake_iter(*args, **kwargs):
+            yield ("mail", {"uid": "101"})
+            yield ("mail", {"uid": "102"})
+            yield ("mail", {"uid": "50"})       # 死信重试（旧 UID）排在末尾
+
+        with mock.patch.object(mailbox, "iter_imap", side_effect=fake_iter):
+            mails, newest = mailbox.fetch_imap({}, "100", extra_uids=["50"])
+        self.assertEqual([m["uid"] for m in mails], ["101", "102", "50"])
+        self.assertEqual(newest, "102", "游标必须取最大新 UID，不能被死信重试倒退")
+
     def test_stop_after_download_before_ingest_keeps_cursor(self):
         mails = [{"uid": "101", "subject": "a"}, {"uid": "102", "subject": "b"}]
         with mock.patch.object(mailbox, "fetch_imap", return_value=(mails, "102")), \
