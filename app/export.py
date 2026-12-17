@@ -242,12 +242,19 @@ INTERVIEW_COLS = ["序号", "面试日期", "时段", "面试单位", "姓名", 
 def build_interview_schedule(conn, *, stage: str = "待面试",
                              date_from: str | None = None,
                              date_to: str | None = None,
+                             job_id: int | None = None,
+                             interview_unit: str | None = None,
                              operator: str = "HR", role: str = "hr",
                              ) -> tuple[list[str], list[list], set[int], int]:
     """面试日程（xlsx 行集）。只取有 `interview_date` 的人，按日期/时段/姓名排序。"""
     from . import db as db_mod
 
-    items = db_mod.list_candidates(conn, stage=stage or "待面试", archived=False)
+    kw: dict = {"stage": stage or "待面试", "archived": False}
+    if job_id:
+        kw["job_id"] = int(job_id)
+    if interview_unit and str(interview_unit).strip():
+        kw["interview_unit"] = str(interview_unit).strip()
+    items = db_mod.list_candidates(conn, **kw)
     df = str(date_from or "").strip()[:10]
     dt = str(date_to or "").strip()[:10]
     picked = []

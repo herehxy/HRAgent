@@ -426,6 +426,54 @@ class MailAiAndTodoTest(unittest.TestCase):
         self.assertIn("待入职", err_res.get("error", ""))
         self.assertIn("材料研发岗", err_res.get("error", ""))
 
+    def test_export_roster_tier_scope_cids_and_no_fake_proposal_false_positive(self):
+        """export_roster 必须按 tier / scope 里的档位 / candidate_ids 过滤，且导出回复不被假提案护栏误杀。"""
+        from app.agent import loop as agent_loop, tools as agent_tools
+        conn = db.connect(self.db_path)
+        try:
+            # 插入一个 B 档候选人（初始 self.cid 是 A 档）
+            cid_b = db.insert_candidate(conn, {"identity_key": "exp-b", "name": "乙档人", "edu_level": "本科"})
+            db.insert_application(conn, {"candidate_id": cid_b, "job_id": self.jid, "stage": "新投递", "tier_suggested": "B"})
+            conn.commit()
+        finally:
+            conn.close()
+
+        ctx = agent_tools.ToolCtx(db_path=self.db_path, session_id="t-exp", operator="HR", role="hr")
+        r1 = json.loads(agent_tools.execute("export_roster", {"tier": "A"}, ctx))
+        self.assertEqual(r1.get("count"), 1, r1)
+        self.assertIn("tier=A", r1.get("download_url", ""))
+
+        # 真实下载接口 /api/export/roster?tier=A&format=csv 也只导出 A 档（不含乙档人）
+        st_csv, csv_txt = _asgi(server.app, "GET", "/api/export/roster?tier=A&format=csv")
+        self.assertEqual(st_csv, 200)
+        self.assertIn("林知远", csv_txt)
+        self.assertNotIn("乙档人", csv_txt)
+
+        # 漏传 tier 但 scope 写了「A档名单」，也必须自动按 A 档过滤，绝不导出全库
+        r2 = json.loads(agent_tools.execute("export_roster", {"scope": "A档名单"}, ctx))
+        self.assertEqual(r2.get("count"), 1, r2)
+
+        # 指定 candidate_ids（按姓名）只导出指定人
+        r3 = json.loads(agent_tools.execute("export_roster", {"candidate_ids": ["乙档人"]}, ctx))
+        self.assertEqual(r3.get("count"), 1, r3)
+        self.assertIn("candidate_ids=", r3.get("download_url", ""))
+
+        # 未知筛选参数必须拦截报错，严禁静默导出全库
+        r_unk = json.loads(agent_tools.execute("export_roster", {"min_years": 5}, ctx))
+        self.assertIn("不支持参数", r_unk.get("error", ""))
+
+        # export_interview_schedule 支持按 interview_unit 过滤
+        r_iv1 = json.loads(agent_tools.execute("export_interview_schedule", {"interview_unit": "工艺研究所"}, ctx))
+        self.assertEqual(r_iv1.get("count"), 1, r_iv1)
+        r_iv0 = json.loads(agent_tools.execute("export_interview_schedule", {"interview_unit": "不存在单位"}, ctx))
+        self.assertEqual(r_iv0.get("count"), 0, r_iv0)
+
+        # 导出成功后回复「已为您生成完整 Excel 表格（含档位、阶段…）」不得触发假提案拦截
+        trace = [{"tool": "export_roster", "write": False, "ok": True}]
+        self.assertFalse(agent_loop._looks_like_fake_proposal(
+            "已为您生成完整 A 档名单 Excel 表格，包含姓名、学校、学历、档位、阶段等信息。", trace
+        ))
+
     def test_brief_v5_separates_important_and_minor_todos(self):
         conn = db.connect(self.db_path)
         try:

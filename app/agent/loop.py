@@ -476,6 +476,15 @@ def _looks_like_fake_proposal(answer: str, trace: list[dict]) -> bool:
     # 是同一类假承诺，也必须拦（实测：写入报错后模型照样说“已提交提案”）。
     if any(t.get("write") and t.get("ok", True) for t in trace):
         return False
+    # 纯导出/草拟场景（例如 export_roster 成功生成 Excel 表格）：
+    # 模型说「已为您生成完整 Excel 表格（含档位、阶段…）」是在描述导出文件，
+    # 只要本轮没调用失败的写工具且正文没声称“提案/待确认”，就绝不能误杀。
+    _ARTIFACT_TOOLS = {"export_roster", "export_interview_schedule", "export_interview_ics",
+                       "export_resume_bundle", "recruit_export", "draft_email"}
+    if (any(t.get("tool") in _ARTIFACT_TOOLS and t.get("ok", True) for t in trace)
+            and not any(t.get("write") for t in trace)
+            and not re.search(r"提案|待确认|待\s*(?:HR|您|你)\s*确认", a)):
+        return False
     # 完成态 + 动作动词。将来式/条件式不匹配这个结构，天然排除。
     return bool(_COMPLETED_ACTION_RE.search(a))
 

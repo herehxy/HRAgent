@@ -691,10 +691,11 @@ TOOL_SPECS = [
            "what": {"type": "string", "description": "resumes=简历原件包（默认）/ csv=人才清单"}},
           []),
     _spec("export_resume_bundle",
-          "按岗位/阶段/投递时间段/关键词/指定候选人 id 打包**简历原件 zip**，返回下载链接。"
+          "按档位(tier)/岗位/阶段/投递时间段/关键词/指定候选人 id 打包**简历原件 zip**，返回下载链接。"
           "用户一次要多个人的简历时用 candidate_ids 打成一个包，**不要逐个返回单人的下载链接**。"
           "用户说“导出名单并下载简历附件”时，名单用 export_roster，附件用这个。",
-          {"job": {"type": "string", "description": "岗位名；留空=全部岗位"},
+          {"tier": {"type": "string", "description": "档位筛选：A / B / C / D；留空=全部"},
+           "job": {"type": "string", "description": "岗位名；留空=全部岗位"},
            "stage": {"type": "string", "description": "阶段；留空=全部"},
            "candidate_ids": {"type": "array", "items": {"type": "string"},
                               "description": "候选人 id 或姓名；给定时只打包这些人"},
@@ -705,15 +706,24 @@ TOOL_SPECS = [
            "school": {"type": "string", "description": "就读院校（显式字段，支持简称，逗号分隔=并集）"},
            "major": {"type": "string", "description": "专业（显式字段，逗号分隔=并集）"},
            "strong": {"type": "string", "description": "特定强势院校（具体校名，逗号分隔=并集）"},
+           "cet": {"type": "string", "description": "英语四六级：CET-4/CET-6/未提供"},
+           "overseas": {"type": "string", "description": "海外院校：1/0/未识别"},
+           "bachelor": {"type": "string", "description": "第一学历：985/211/特殊/未识别"},
+           "interview_unit": {"type": "string", "description": "面试单位（逗号分隔=并集）"},
            "outcome": {"type": "string", "description": "面试结论（拟录用/不录用/已签约/拒签）"},
            "date_from": {"type": "string", "description": "投递开始日期 YYYY-MM-DD"},
            "date_to": {"type": "string", "description": "投递结束日期 YYYY-MM-DD（含当天）"}},
           []),
     _spec("export_roster",
-          "生成候选人名单的下载链接（xlsx）。可按岗位/阶段/学历/院校/投递时间段/关键词筛选；"
+          "生成候选人名单的下载链接（xlsx）。可按档位(tier)/岗位/阶段/学历/院校/投递时间段/关键词或指定 candidate_ids 筛选；"
           "导出「待面试」时可再按面试日期筛选。返回 count 与 download_url，"
           "回答时请把下载链接原样写成 Markdown 链接，不要编造文件。",
-          {"stage": {"type": "string",
+          {"tier": {"type": "string",
+                    "description": "档位筛选：A / B / C / D（例如只导出 A 档名单时传 A）；留空=全部档位"},
+           "candidate_ids": {"type": "array",
+                             "items": {"type": "string"},
+                             "description": "可选：只导出指定候选人（传 candidate_id 或姓名列表）"},
+           "stage": {"type": "string",
                      "description": "留空=全部；可选：" + "/".join(STAGES)},
            "job": {"type": "string",
                    "description": "岗位名（如「数字化工程师」）；按归岗关系筛选，留空=全部岗位"},
@@ -751,10 +761,12 @@ TOOL_SPECS = [
           []),
     _spec("export_interview_schedule",
           "生成面试日程 Excel（xlsx）下载链接：日期/时段/单位/姓名/岗位/学历/学校/方式/阶段/电话。"
-          "可按日期范围筛选。只读。HR 要面试安排表、打印或发群时用这个。",
+          "可按日期范围、岗位、面试单位筛选。只读。HR 要面试安排表、打印或发群时用这个。",
           {"date_from": {"type": "string", "description": "面试开始日期 YYYY-MM-DD"},
            "date_to": {"type": "string", "description": "面试结束日期 YYYY-MM-DD（含当天）"},
-           "stage": {"type": "string", "description": "默认 待面试；一般不用改"}},
+           "stage": {"type": "string", "description": "默认 待面试；一般不用改"},
+           "job": {"type": "string", "description": "可选：岗位名"},
+           "interview_unit": {"type": "string", "description": "可选：面试单位（如「工艺研究所」）"}},
           []),
     _spec("export_interview_ics",
           "生成面试日程的 .ics 日历文件下载链接（可加日期范围），"
@@ -2451,6 +2463,19 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
     _perm_err = _permission_error(name, ctx)
     if _perm_err:
         return _perm_err
+
+    # 导出类工具严禁静默忽略未知筛选参数（避免模型传了不支持的条件却被静默导出全库）
+    if name in _EXPORT_TOOLS and args:
+        _spec_entry = next((s["function"] for s in TOOL_SPECS if s["function"]["name"] == name), None)
+        if _spec_entry:
+            _allowed = set((_spec_entry.get("parameters") or {}).get("properties", {}).keys()) | {"ids", "kw"}
+            _unknown = [k for k, v in args.items() if k not in _allowed and v not in (None, "", [], {})]
+            if _unknown:
+                return _err(
+                    f"导出工具 {name} 不支持参数：{', '.join(_unknown)}（为防误导出全库已拦截）",
+                    hint="支持参数：" + "、".join(sorted(_allowed - {"ids", "kw"}))
+                         + "；若需其他条件，请先用 search_candidates 查出 candidate_ids 再导出",
+                )
 
     # 域级写入口：把 action 还原成旧工具名，直接复用原有 handler 的校验、
     # 摘要、风险与提案逻辑。旧工具名仍在 execute() 里可用（兼容旧提示词/脚本）。
@@ -4426,6 +4451,11 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             ids_arg = ids_arg[:500]
             if ids_arg:
                 filters["candidate_ids"] = ids_arg
+            _rb_tier = str(args.get("tier") or "").strip().upper().replace("档", "").strip()
+            if _rb_tier:
+                if _rb_tier not in tiers_mod.all_tiers():
+                    return _err(f"档位「{_rb_tier}」不存在", hint=f"可用：{tiers_mod.enum_str()}")
+                filters["tier"] = _rb_tier
             stage = str(args.get("stage") or "").strip()
             if stage:
                 filters["stage"] = stage
@@ -4436,7 +4466,8 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                     return _err(_jerr)
                 filters["job_id"] = _jid
             for _k in ("education", "univ", "keyword", "gender",
-                       "school", "major", "strong", "outcome"):
+                       "school", "major", "strong", "outcome",
+                       "interview_unit", "cet", "overseas", "bachelor"):
                 _v = str(args.get(_k) or "").strip()
                 if _v:
                     filters[_k] = _v
@@ -4452,12 +4483,15 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                             "note": "该筛选条件下没有可打包的简历原件"
                                     "（可能未上传原件或已归档）。"})
             qs = []
+            if _rb_tier:
+                qs.append("tier=" + urllib.parse.quote(_rb_tier))
             if filters.get("job_id"):
                 qs.append("job_id=" + str(filters["job_id"]))
             if stage:
                 qs.append("stage=" + urllib.parse.quote(stage))
             for _k in ("education", "univ", "keyword", "gender",
-                       "school", "major", "strong", "outcome"):
+                       "school", "major", "strong", "outcome",
+                       "interview_unit", "cet", "overseas", "bachelor"):
                 if filters.get(_k):
                     qs.append(_k + "=" + urllib.parse.quote(str(filters[_k])))
             if df:
@@ -4478,6 +4512,25 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             stage = str(args.get("stage") or "").strip()
             if stage and stage not in STAGES:
                 return _err(f"阶段「{stage}」不存在", hint="可用：" + "/".join(STAGES))
+            _tier_raw = str(args.get("tier") or "").strip().upper().replace("档", "").strip()
+            if _tier_raw and _tier_raw not in tiers_mod.all_tiers():
+                return _err(f"档位「{_tier_raw}」不存在", hint=f"可用：{tiers_mod.enum_str()}")
+            # 防呆：模型有时漏传 tier 却在 scope 里写「A档名单」，不能把全库 1400 人贴上 A 档标签导出
+            if not _tier_raw:
+                _sc_txt = str(args.get("scope") or "").strip()
+                _tm = re.search(r"(?<![A-Za-z])([A-Da-d])\s*档", _sc_txt)
+                if _tm and _tm.group(1).upper() in tiers_mod.all_tiers():
+                    _tier_raw = _tm.group(1).upper()
+            _exp_cids: list[int] | None = None
+            _raw_cids = args.get("candidate_ids") or args.get("ids")
+            if isinstance(_raw_cids, (list, tuple)) and _raw_cids:
+                _exp_cids = []
+                for _x in _raw_cids:
+                    _cid_i, _cerr = _resolve_cid(conn, _x)
+                    if _cid_i:
+                        _exp_cids.append(int(_cid_i))
+                if not _exp_cids:
+                    return _err("candidate_ids 未匹配到任何有效候选人")
             interview_date = _resolve_date_arg(args.get("interview_date"))
             if interview_date and stage != "待面试":
                 return _err("interview_date 只在 stage=待面试 时使用",
@@ -4510,6 +4563,8 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             df = _resolve_date_arg(args.get("date_from"))
             dt = _resolve_date_arg(args.get("date_to"))
             filters: dict = {}
+            if _tier_raw:
+                filters["tier"] = _tier_raw
             if stage:
                 filters["stage"] = stage
             if interview_date:
@@ -4546,8 +4601,10 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                 filters["date_to"] = dt
             headers, rows, tcols, n = export_mod.build_roster(
                 conn, operator=ctx.operator, role=ctx.role,
-                include_archived=True, **filters)
+                include_archived=True, candidate_ids=_exp_cids, **filters)
             parts = []
+            if _tier_raw:
+                parts.append(f"{_tier_raw}档")
             if stage:
                 parts.append(stage)
             if job_title:
@@ -4589,6 +4646,10 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                             "note": "没有符合条件的候选人，未生成文件。"
                                     "请放宽岗位/阶段/日期条件后再试。"})
             qs = []
+            if _tier_raw:
+                qs.append("tier=" + urllib.parse.quote(_tier_raw))
+            if _exp_cids:
+                qs.append("candidate_ids=" + ",".join(str(x) for x in _exp_cids))
             if stage:
                 qs.append("stage=" + urllib.parse.quote(stage))
             if interview_date:
@@ -4641,19 +4702,32 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                 return _err(f"阶段「{stage}」不存在", hint="可用：" + "/".join(STAGES))
             df = _resolve_date_arg(args.get("date_from"))
             dt = _resolve_date_arg(args.get("date_to"))
+            _is_job = str(args.get("job") or "").strip()
+            _is_jid = None
+            if _is_job:
+                _is_jid, _jerr = _resolve_job_id(conn, _is_job)
+                if _jerr:
+                    return _err(_jerr)
+            _is_unit = str(args.get("interview_unit") or "").strip()
             _h, _r, _t, n = export_mod.build_interview_schedule(
                 conn, stage=stage, date_from=df, date_to=dt,
+                job_id=_is_jid, interview_unit=_is_unit or None,
                 operator=ctx.operator, role=ctx.role)
-            label = "面试日程" + (f"（{df or '最早'}至{dt or '最新'}）" if df or dt else "")
+            _lbl_bits = [x for x in (_is_unit, _is_job, (f"{df or '最早'}至{dt or '最新'}" if df or dt else "")) if x]
+            label = "面试日程" + (f"（{'·'.join(_lbl_bits)}）" if _lbl_bits else "")
             if not n:
                 return _ok({"count": 0, "scope": label,
-                            "note": "该日期范围内没有面试安排，未生成文件。"
-                                    "请确认日期，或先看该阶段的待面试名单。"})
+                            "note": "该条件下没有面试安排，未生成文件。"
+                                    "请确认日期/单位/岗位，或先看该阶段的待面试名单。"})
             qs = ["stage=" + urllib.parse.quote(stage)]
             if df:
                 qs.append("date_from=" + urllib.parse.quote(df))
             if dt:
                 qs.append("date_to=" + urllib.parse.quote(dt))
+            if _is_jid:
+                qs.append("job_id=" + str(_is_jid))
+            if _is_unit:
+                qs.append("interview_unit=" + urllib.parse.quote(_is_unit))
             url = "/api/export/interview-schedule?" + "&".join(qs)
             return _ok({"count": n, "scope": label,
                         "download_url": url,

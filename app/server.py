@@ -4361,6 +4361,7 @@ def _export_response(headers: list[str], rows: list[list], text_cols: set[int],
 @app.get("/api/export/roster")
 def api_export_roster(scope: str = "候选人名单",
                        fmt: str = "xlsx", format: str | None = None,
+                       tier: str | None = None, candidate_ids: str | None = None,
                        overseas: str | None = None, bachelor: str | None = None,
                        date_from: str | None = None, date_to: str | None = None,
                        interview_date: str | None = None,
@@ -4388,13 +4389,23 @@ def api_export_roster(scope: str = "候选人名单",
     require(s, "export")
     conn = db.connect(DB_PATH)
     try:
-        headers, rows, tcols, n = export_mod.build_roster(
-            conn, operator=s["username"], role=s["role"], include_archived=True,
-            **_export_filters(overseas, bachelor, date_from, date_to,
+        flt = _export_filters(overseas, bachelor, date_from, date_to,
                               interview_unit, cet, univ, stage, education, kw,
                               interview_date, job_id, gender=gender,
                               school=school, major=major, strong=strong,
-                              outcome=outcome))
+                              outcome=outcome)
+        if tier and str(tier).strip():
+            flt["tier"] = str(tier).strip().upper().replace("档", "").strip()
+        cids_list: list[int] | None = None
+        if candidate_ids:
+            cids_list = []
+            for _part in str(candidate_ids).replace(" ", ",").split(","):
+                _part = _part.strip()
+                if _part.isdigit():
+                    cids_list.append(int(_part))
+        headers, rows, tcols, n = export_mod.build_roster(
+            conn, operator=s["username"], role=s["role"], include_archived=True,
+            candidate_ids=cids_list or None, **flt)
     finally:
         conn.close()
     meta = xlsx_mod.meta_line(
@@ -4480,7 +4491,9 @@ def api_export_interview_ics(date_from: str | None = None, date_to: str | None =
 
 @app.get("/api/export/interview-schedule")
 def api_export_interview_schedule(date_from: str | None = None, date_to: str | None = None,
-                                  stage: str = "待面试", fmt: str = "xlsx",
+                                  stage: str = "待面试",
+                                  job_id: int | None = None, interview_unit: str | None = None,
+                                  fmt: str = "xlsx",
                                   format: str | None = None,
                                   x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                                   x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> Response:
@@ -4491,6 +4504,7 @@ def api_export_interview_schedule(date_from: str | None = None, date_to: str | N
     try:
         headers, rows, tcols, n = export_mod.build_interview_schedule(
             conn, stage=stage or "待面试", date_from=date_from, date_to=date_to,
+            job_id=job_id, interview_unit=interview_unit,
             operator=s["username"], role=s["role"])
     finally:
         conn.close()
@@ -4502,13 +4516,16 @@ def api_export_interview_schedule(date_from: str | None = None, date_to: str | N
 
 
 @app.get("/api/export/resume-bundle")
-def api_export_resume_bundle(job_id: int | None = None, stage: str | None = None,
+def api_export_resume_bundle(tier: str | None = None,
+                             job_id: int | None = None, stage: str | None = None,
                              date_from: str | None = None, date_to: str | None = None,
                              keyword: str | None = None, education: str | None = None,
                              univ: str | None = None, candidate_ids: str | None = None,
                              gender: str | None = None,
                              school: str | None = None, major: str | None = None,
                              strong: str | None = None, outcome: str | None = None,
+                             interview_unit: str | None = None, cet: str | None = None,
+                             overseas: str | None = None, bachelor: str | None = None,
                              x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                              x_tp_role: str | None = Header(default=None, alias="X-TP-Role")):
     """按筛选条件打包**最新一份简历原件**（zip）。
@@ -4520,6 +4537,8 @@ def api_export_resume_bundle(job_id: int | None = None, stage: str | None = None
     s = _session(x_tp_token, x_tp_role)
     require(s, "export")
     filters: dict = {}
+    if tier and str(tier).strip():
+        filters["tier"] = str(tier).strip().upper().replace("档", "").strip()
     if job_id:
         filters["job_id"] = int(job_id)
     if stage:
@@ -4537,7 +4556,9 @@ def api_export_resume_bundle(job_id: int | None = None, stage: str | None = None
     if gender:
         filters["gender"] = str(gender).strip()
     for _k, _v in (("school", school), ("major", major),
-                   ("strong", strong), ("outcome", outcome)):
+                   ("strong", strong), ("outcome", outcome),
+                   ("interview_unit", interview_unit), ("cet", cet),
+                   ("overseas", overseas), ("bachelor", bachelor)):
         if _v:
             filters[_k] = str(_v).strip()
     if candidate_ids:
