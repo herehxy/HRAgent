@@ -3170,7 +3170,7 @@ function fullDetail(d){
     '</div>' +
 
     /* ---- 备注 ---- */
-    '<div class="sec"><h3>备注</h3>' +
+    '<div class="sec profile-wide note-sec"><h3>备注</h3>' +
       '<textarea id="edNote" rows="3" placeholder="沟通印象、内推关系、谈薪情况……">' +
         esc(d.note || '') + '</textarea>' +
     '</div>' +
@@ -3832,22 +3832,45 @@ function copilotCopy(){
   if(!txt){ toast('还没有可复制的候选人助手结果', 'warn'); return; }
   copyText(txt);
 }
+/* 把候选人助手回复压成便于写进备注的简洁摘要：去掉 Markdown 标记与表格，
+   只取开头段落/结论，最多 180 字，避免把整篇回复原样灌进备注。 */
+function _copilotNoteSummary(txt){
+  var raw = String(txt || '').replace(/\r/g, '');
+  var lines = raw.split('\n');
+  var out = [];
+  for(var i = 0; i < lines.length; i++){
+    var ln = String(lines[i] || '').trim();
+    if(!ln){ if(out.length) break; continue; }
+    if(/^#{1,6}\s/.test(ln)){ if(out.length) break; continue; }
+    if(/^\|/.test(ln) || /^```/.test(ln)) break;
+    ln = ln.replace(/^[-*•]\s+/, '').replace(/^>\s*/, '');
+    ln = ln.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1')
+           .replace(/`([^`]+)`/g, '$1').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+    if(ln) out.push(ln);
+  }
+  var s = out.join(' ').replace(/[ \t]+/g, ' ').trim();
+  if(!s) s = raw.replace(/[#*`|>_-]/g, ' ').replace(/\s+/g, ' ').trim();
+  if(s.length > 180) s = s.slice(0, 179) + '…';
+  return s;
+}
 async function copilotSaveNote(){
   var cid = Number(COPILOT_STATE.cid || CUR || 0);
   var txt = String(COPILOT_STATE.answer || '').trim();
   if(!cid){ toast('请先打开一个候选人档案', 'warn'); return; }
   if(!txt){ toast('还没有可写入的候选人助手结论', 'warn'); return; }
+  var brief = _copilotNoteSummary(txt);
+  if(!brief){ toast('没有可写入的结论摘要', 'warn'); return; }
   var d = await api('/api/candidates/' + cid);
   if(d && d.__err){ toast(d.__err, 'danger'); return; }
   var old = String((d && d.note) || '').trim();
-  var entry = '【候选人助手】' + txt.replace(/\s+/g, ' ').trim();
+  var entry = '【候选人助手】' + brief;
   var room = 500 - (old ? old.length + 1 : 0);
   if(room < 20){ toast('档案备注已接近 500 字上限，请先精简备注', 'warn'); return; }
   if(entry.length > room) entry = entry.slice(0, room - 1) + '…';
   var combined = old ? (old + '\n' + entry) : entry;
   var ok = await askConfirm({
     title: '写入档案备注',
-    body: '将把本次候选人助手结论追加到档案备注（最多 500 字）：\n\n' + entry,
+    body: '将把本次候选人助手结论的简洁摘要追加到档案备注（最多 500 字）：\n\n' + entry,
     okText: '写入备注', cancelText: '取消'});
   if(!ok) return;
   var r = await api('/api/candidates/' + cid + '/note', {

@@ -8511,4 +8511,12 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   gap:8px!important;align-items:center!important;
 }
 
+/* 77. 备注区域通栏显示，输入框更宽、可纵向拖动 */
+.profile-layout > .note-sec{grid-column:1/-1;width:100%}
+.profile-layout .note-sec textarea,
+#detail .profile-layout .note-sec textarea{
+  width:100%!important;max-width:none!important;min-height:96px;
+  padding:10px 12px;line-height:1.7;resize:vertical;box-sizing:border-box;
+}
+
 """
