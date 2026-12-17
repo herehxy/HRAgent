@@ -1542,7 +1542,7 @@ function _ovTodoCardHtml(item, idx){
   }
   var firstCid = item.cids[0] || 0;
   var firstName = item.names[0] || '';
-  var firstNameJs = JSON.stringify(firstName).replace(/"/g, '&quot;');
+  var firstNameJs = esc(JSON.stringify(firstName));
   var single = (item.count === 1 || item.names.length === 1);
   var btns = '';
   if(item.actionType === 'assign_job'){
@@ -3644,8 +3644,8 @@ async function runCopilotAction(idx){
       body: JSON.stringify({stage: a.stage})
     });
     if(r && r.__err){ toast(r.__err, 'danger'); return; }
-    toast('已推进到「' + a.stage + '」', 'ok');
-    refreshDetailKeepCockpit();
+    await refreshDetailKeepCockpit();
+    showSaveOk();
   }
 }
 function _copilotRenderEvidence(items){
@@ -5943,6 +5943,21 @@ async function _flushAutoSave(){
     try{ await runAutoSave(null); }catch(e){}
   }
 }
+window.addEventListener('beforeunload', function(ev){
+  if(typeof MODE !== 'undefined' && MODE === 'detail' && CUR &&
+     typeof _detailFormDirty === 'function' && _detailFormDirty()){
+    try{ _flushAutoSave(); }catch(e){}
+    ev.preventDefault();
+    ev.returnValue = '档案有尚未保存的修改，确定离开？';
+    return ev.returnValue;
+  }
+});
+document.addEventListener('visibilitychange', function(){
+  if(document.hidden && typeof MODE !== 'undefined' && MODE === 'detail' && CUR &&
+     typeof _detailFormDirty === 'function' && _detailFormDirty()){
+    try{ _flushAutoSave(); }catch(e){}
+  }
+});
 async function saveAll(cid, aid, opts){
   opts = opts || {};
   var diff = formDiff();
@@ -5957,43 +5972,50 @@ async function saveAll(cid, aid, opts){
   var sentSnap = formSnapshot();
   var advanced = false;
   var savedMods = [];
+  var _savedB = false, _savedF = false, _savedN = false;
+  function _commitSaved(){
+    FORM_FIELDS.forEach(function(f){
+      if((_savedB && Object.prototype.hasOwnProperty.call(diff.基本信息, f[2])) ||
+         (_savedF && Object.prototype.hasOwnProperty.call(diff.面试与录用, f[2]))){
+        CUR_SNAP[f[1]] = sentSnap[f[1]];
+      }
+    });
+    if(_savedN && diff.备注 !== null) CUR_SNAP.edNote = sentSnap.edNote;
+    try{ refreshSaveState(); }catch(e){}
+  }
+  function _failSave(err){
+    _commitSaved();
+    toast('保存失败：' + err + (savedMods.length ? '（已保存：' + savedMods.join('、') + '）' : ''), 'danger');
+    return false;
+  }
   try{
     if(nB){
       var r = await api('/api/candidates/' + cid + '/rename',
         {method:'POST', headers:{'Content-Type':'application/json'},
          body: JSON.stringify(diff.基本信息)});
-      if(r.__err){ toast('保存失败：' + r.__err, 'danger'); return false; }
-      savedMods.push('基本信息');
+      if(r.__err) return _failSave(r.__err);
+      _savedB = true; savedMods.push('基本信息'); _commitSaved();
     }
     if(nF){
       if(!aid){ toast('这条投递还没有编号，面试与录用信息没保存', 'warn'); return false; }
       var r2 = await api('/api/applications/' + aid + '/interview-info',
         {method:'POST', headers:{'Content-Type':'application/json'},
          body: JSON.stringify(diff.面试与录用)});
-      if(r2.__err){ toast('保存失败：' + r2.__err, 'danger'); return false; }
+      if(r2.__err) return _failSave(r2.__err);
       if(r2.advanced_to) advanced = true;
-      savedMods.push('面试与录用');
+      _savedF = true; savedMods.push('面试与录用'); _commitSaved();
     }
     if(nN){
       var r3 = await api('/api/candidates/' + cid + '/note',
         {method:'POST', headers:{'Content-Type':'application/json'},
          body: JSON.stringify({note: diff.备注})});
-      if(r3.__err){ toast('保存失败：' + r3.__err, 'danger'); return false; }
-      savedMods.push('备注');
+      if(r3.__err) return _failSave(r3.__err);
+      _savedN = true; savedMods.push('备注'); _commitSaved();
     }
   }catch(e){
-    toast('保存失败：' + String((e && e.message) || e), 'danger');
-    return false;
+    return _failSave(String((e && e.message) || e));
   }
-  /* 只把本次已保存的字段写回快照；保存期间新输入的改动仍保留为未保存。 */
-  FORM_FIELDS.forEach(function(f){
-    if((_wantB && Object.prototype.hasOwnProperty.call(diff.基本信息, f[2])) ||
-       (_wantF && Object.prototype.hasOwnProperty.call(diff.面试与录用, f[2]))){
-      CUR_SNAP[f[1]] = sentSnap[f[1]];
-    }
-  });
-  if(nN) CUR_SNAP.edNote = sentSnap.edNote;
-  try{ refreshSaveState(); }catch(e){}
+  _commitSaved();
   showSaveOk(savedMods);
   if(MODE === 'compare' && COMPARE_DATA[cid]){
     await load();

@@ -12,7 +12,7 @@ from unittest import mock
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
 
-from app import crypto, db, server  # noqa: E402
+from app import actions, crypto, db, server  # noqa: E402
 from app.agent import brief, llm, mail_agent  # noqa: E402
 from tests.selftest import _asgi  # noqa: E402
 
@@ -401,7 +401,14 @@ class MailAiAndTodoTest(unittest.TestCase):
             self.assertEqual(r_oa["intent"], "offer_accept")
             prow = db.get_proposal(conn, r_oa["proposal_id"])
             self.assertEqual(prow["tool"], "set_sign_status")
-            self.assertEqual((prow.get("args") or {}).get("sign_status"), "已签约")
+            self.assertEqual((prow.get("args") or {}).get("status"), "已签约")
+            # 确认提案必须能真正执行（本轮修复：原先传 sign_status 键导致确认必失败）
+            r_apply = actions.apply_proposal(self.db_path, r_oa["proposal_id"], "approve", "HR", "hr")
+            self.assertTrue(r_apply.get("ok"), r_apply)
+            arow = conn.execute("SELECT sign_status, signed_at FROM applications WHERE id=?",
+                                (self.aid,)).fetchone()
+            self.assertEqual(arow["sign_status"], "已签约")
+            self.assertTrue(arow["signed_at"])
 
             # 3) 一人多投调 set_stage 时，报错应列明每条投递的岗位与阶段
             jid2 = db.upsert_job(conn, {"code": "J-MAIL-2", "min_edu": "本科"}, title="材料研发岗")
@@ -416,7 +423,7 @@ class MailAiAndTodoTest(unittest.TestCase):
             {"action": "set_stage", "payload": {"name": "林知远", "stage": "已面试"}},
             ctx,
         ))
-        self.assertIn("已发放offer", err_res.get("error", ""))
+        self.assertIn("待入职", err_res.get("error", ""))
         self.assertIn("材料研发岗", err_res.get("error", ""))
 
     def test_brief_v5_separates_important_and_minor_todos(self):

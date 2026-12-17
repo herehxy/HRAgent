@@ -10474,12 +10474,20 @@ def api_mail_precheck(req: MailPrecheckReq,
             "blockers": blockers, "warnings": warnings}
 
 
+_STATE_REV_LOCK = threading.Lock()
+_STATE_REV_CACHE: dict = {"ts": 0.0, "rev": ""}
+
+
 @app.get("/api/state/revision")
 def api_state_revision(x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
                        x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     """轻量数据版本号：前端定时轮询，发现变化后自动刷新当前页面，无需人工 F5。"""
     s = _session(x_tp_token, x_tp_role)
     require(s, "read")
+    _now = time.time()
+    with _STATE_REV_LOCK:
+        if _STATE_REV_CACHE.get("rev") and _now - float(_STATE_REV_CACHE.get("ts") or 0) < 2.0:
+            return {"ok": True, "rev": _STATE_REV_CACHE["rev"]}
     conn = db.connect(DB_PATH)
     try:
         def _q(sql: str) -> str:
@@ -10501,8 +10509,11 @@ def api_state_revision(x_tp_token: str | None = Header(default=None, alias="X-TP
                        "COALESCE(SUM(CASE WHEN status='待确认' THEN 1 ELSE 0 END),0) "
                        "FROM proposals"),
         }
-        return {"ok": True,
-                "rev": "&".join(f"{k}={v}" for k, v in sorted(parts.items()))}
+        _rev = "&".join(f"{k}={v}" for k, v in sorted(parts.items()))
+        with _STATE_REV_LOCK:
+            _STATE_REV_CACHE["ts"] = time.time()
+            _STATE_REV_CACHE["rev"] = _rev
+        return {"ok": True, "rev": _rev}
     finally:
         conn.close()
 

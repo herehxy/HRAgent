@@ -91,7 +91,8 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
     # 同时清理仍停留在「新投递/已结束」阶段的旧缺联系方式低价值提案，避免刷屏淹没重要待办
     try:
         _stale_mc = conn.execute(
-            """UPDATE proposals SET status='已拒绝', decided_by='system', decided_at=?
+            """UPDATE proposals SET status='已拒绝', decided_by='system', decided_at=?,
+                      result='阶段为「新投递/已结束」，自动清理低价值提醒'
                WHERE status='待确认' AND dedup_key LIKE 'missing_contact:app#%'
                  AND EXISTS (
                    SELECT 1 FROM applications a
@@ -101,6 +102,9 @@ def scan_and_propose(conn, stuck_days: int = 7, max_per_run: int = MAX_PER_RUN,
             (db.now(),),
         ).rowcount
         if _stale_mc:
+            db.add_audit(conn, "proposal", "*", "cleanup_missing_contact", "",
+                         f"自动清理 {_stale_mc} 条非活跃阶段的缺联系方式提醒",
+                         "system", "system")
             conn.commit()
             print(f"[proactive] 已自动清理 {_stale_mc} 条非活跃阶段的缺联系方式提醒")
     except Exception as exc:  # noqa: BLE001

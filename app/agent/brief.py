@@ -246,7 +246,7 @@ def _enrich_llm_priorities(raw_list: list[dict], workload: dict) -> list[dict]:
                     break
         item = dict(p)
         item.setdefault("category", cat)
-        item.setdefault("category_label", stage or label)
+        item.setdefault("category_label", label)
         item.setdefault("priority", default_prio)
         item.setdefault("action_type", act_type)
         if stage:

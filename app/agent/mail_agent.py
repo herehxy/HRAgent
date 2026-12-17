@@ -271,7 +271,7 @@ def _propose_todo(conn, mid: str, cls: dict, cand_id: int, cand_name: str,
         sign_val = "已签约" if cls["intent"] == "offer_accept" else "拒签"
         pid = db.create_proposal(
             conn, "mail-agent-auto", "set_sign_status",
-            {"application_id": int(app["id"]), "candidate_id": str(cand_id), "sign_status": sign_val},
+            {"application_id": int(app["id"]), "candidate_id": str(cand_id), "status": sign_val},
             f"邮件待办：{cand_name or cls.get('summary') or ''} · {cls['intent_label']}（建议设签约状态为「{sign_val}」）",
             "中", source="agent_auto", dedup_key=dkey)
         return int(pid or 0)
@@ -342,7 +342,8 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
                     out["matched"] = True
             should = bool(_mid and out.get("intent") in HIGH_VALUE_INTENTS)
             if should:
-                cls = {"intent_label": out["intent_label"], "action": out["todo"].get("action") or "",
+                cls = {"intent": out["intent"], "intent_label": out["intent_label"],
+                       "action": out["todo"].get("action") or "",
                        "summary": out["summary"], "due_date": out["todo"].get("due_date") or ""}
                 pid = _propose_todo(conn, mid, cls, _mid, out.get("candidate_name") or "",
                                     operator=operator, role=role)
@@ -452,6 +453,7 @@ def assign_candidate(conn, message_id: str, candidate_id: int, *,
     intent = str(row["intent"] or "")
     if intent in HIGH_VALUE_INTENTS:
         cls = {
+            "intent": intent,
             "intent_label": str(row["intent_label"] or MAIL_INTENT_LABELS.get(intent, "")),
             "action": str(todo.get("action") or ""),
             "summary": str(row["summary"] or ""),

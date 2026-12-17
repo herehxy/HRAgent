@@ -1446,7 +1446,7 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
         _detail_err = ""
         if _failed:
             _last = _failed[-1]
-            _raw = str(_last.get("result_brief") or _last.get("error") or "").strip()
+            _raw = _result_brief(str(_last.get("result") or "")).strip()
             try:
                 _j = json.loads(_raw) if _raw.startswith("{") else {}
                 _detail_err = str(_j.get("error") or "").strip()
@@ -1540,7 +1540,7 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 _failed_writes = [t for t in trace if t.get("write") and not t.get("ok", True)]
                 if _failed_writes and not _write_retry_nudged and _looks_like_fake_proposal(answer, trace):
                     _write_retry_nudged = True
-                    _last_err = str(_failed_writes[-1].get("result_brief") or _failed_writes[-1].get("error") or "")[:240]
+                    _last_err = _result_brief(str(_failed_writes[-1].get("result") or ""))[:240]
                     messages.append({"role": "assistant", "content": answer})
                     messages.append({"role": "user", "content":
                         f"刚才的写工具调用失败，返回错误：{_last_err}。"

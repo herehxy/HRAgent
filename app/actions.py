@@ -586,7 +586,7 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             cur = db.get_application(conn, aid)
             if not cur:
                 return {"ok": False, "error": f"未找到投递 #{aid}"}
-            status = str(args.get("status") or "").strip()
+            status = str(args.get("status") or args.get("sign_status") or "").strip()
             if status not in db.SIGN_STATUSES:
                 return {"ok": False, "error": "签约情况只能是：" + "/".join(db.SIGN_STATUSES)}
             patch = {"sign_status": status}
