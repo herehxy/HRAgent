@@ -1470,7 +1470,7 @@ function _ovGoPool(tabKey, openPipe){
 
 document.addEventListener('click', function(ev){
   var el = ev.target && ev.target.closest
-    ? ev.target.closest('[data-ov-open],[data-ov-reply],[data-ov-decide],[data-mail-full],[data-mail-reply]')
+    ? ev.target.closest('[data-ov-open],[data-ov-reply],[data-ov-decide],[data-mail-full],[data-mail-reply],[data-mail-assign]')
     : null;
   if(!el) return;
   if(el.hasAttribute('data-ov-open')){
@@ -1487,6 +1487,8 @@ document.addEventListener('click', function(ev){
   }else if(el.hasAttribute('data-mail-reply')){
     mailReplyFor(Number(el.getAttribute('data-cid') || 0), el.getAttribute('data-goal') || '',
                  el.getAttribute('data-mid') || '');
+  }else if(el.hasAttribute('data-mail-assign')){
+    openMailAssign(el.getAttribute('data-mid') || '', el.getAttribute('data-name') || '');
   }
 });
 function _ovOpenCandidate(cid, name){
@@ -1593,6 +1595,7 @@ function dismissOvTodo(idx){
   var item = list[idx];
   if(!item) return;
   dismissBrief(String(item.title || ''));
+  renderChatBrief(window.OV_BRIEF || null);
   list.splice(idx, 1);
   renderOverviewTodoCenter();
   toast('已忽略（今日生效）');
@@ -1765,14 +1768,13 @@ async function showOverview(){
     '<div class="ov-dashboard">' +
     '<div class="dhead ov-head"><div style="min-width:0">' +
       '<div class="dname">今日概览</div>' +
-      '<div class="dmeta"><span>' + esc(br.date || '') + ' · ' +
+      '<div class="dmeta"><span id="ovBriefMeta">' + esc(br.date || '') + ' · ' +
         (br.source === 'llm' ? 'AI 智能排序' : '重要节点规则') +
         (br.generated_at ? ' · 更新于 ' + esc(String(br.generated_at).slice(11, 16)) : '') +
       '</span></div></div>' +
       '<div class="dact">' +
         '<span id="ovAgentPulse" class="agent-pulse" hidden></span>' +
-        '<button class="btn" onclick="rebuildBrief()">重算待办</button>' +
-        '<button class="btn" onclick="runScan()">主动扫描</button>' +
+        '<button class="btn" onclick="refreshTodos(this)">刷新待办</button>' +
       '</div>' +
     '</div>' +
 
@@ -1809,6 +1811,7 @@ async function showOverview(){
     '</div>';
 
   renderOverviewTodoCenter();
+  renderChatBrief(window.OV_BRIEF || br);
   refreshAgentPulse();
   var _cnt2 = document.getElementById('count');
   if(_cnt2) _cnt2.innerHTML = '共 <b class="num">' + st.people + '</b> 人';
@@ -1825,11 +1828,32 @@ function openTodo(i){
   if(n.names.length){ _ovOpenCandidate(0, n.names[0]); return; }
   _ovGoPool('ALL', false);
 }
-async function rebuildBrief(){
-  toast('重算今日待办…');
-  await api('/api/brief/rebuild?use_llm=1', {method:'POST'});
-  showOverview();
+async function refreshTodos(btn){
+  if(btn){ btn.disabled = true; btn.textContent = '刷新中…'; }
+  toast('正在刷新待办…');
+  try{
+    /* 合并原「重算待办」与「主动扫描」：一次点击同时重算摘要 + 巡检生成待确认提案。 */
+    var results = await Promise.all([
+      api('/api/brief/rebuild?use_llm=1', {method: 'POST'}),
+      api('/api/proactive/scan', {method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({stuck_days: 7})})
+    ]);
+    var rb = results[0] || {}, sc = results[1] || {};
+    if(rb.__err) toast('重算待办失败：' + rb.__err, 'danger');
+    if(sc.__err) toast('主动扫描失败：' + sc.__err, 'warn');
+    var n = Number(sc.created_count || sc.proposed || (sc.created || 0)) || 0;
+    if(!rb.__err && !sc.__err){
+      toast(n ? ('待办已刷新：新增 ' + n + ' 条待确认提案') : '待办已刷新', 'ok');
+    }
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '刷新待办'; }
+  }
+  if(MODE === 'overview') await showOverview();
+  else { loadProps(); refreshDailyBrief(); }
 }
+async function rebuildBrief(){ return refreshTodos(); }
+async function runScan(){ return refreshTodos(); }
 
 /* ---------- 多档案对比 ----------
    勾选 2-5 人后，每个人渲染成独立只读窗口：横向并排、窗口内各自滚动。
@@ -3366,6 +3390,7 @@ function _cockpitSideHtml(d){
     '<div class="copilot-result-actions">' +
       '<button type="button" class="btn sm copilot-stop-btn" id="copilotStopBtn" onclick="copilotStop()" hidden>停止生成</button>' +
       '<button type="button" class="btn sm" onclick="copilotCopy()">一键复制</button>' +
+      '<button type="button" class="btn sm" onclick="copilotSaveNote()">写入档案备注</button>' +
       '<button type="button" class="btn sm" onclick="copilotToChat()">带入完整对话</button>' +
       '<button type="button" class="copilot-fb fb-up" id="copilotFbUp" onclick="copilotFeedback(1)" title="有用" aria-label="有用">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -3806,6 +3831,31 @@ function copilotCopy(){
   var txt = String(COPILOT_STATE.answer || '').trim();
   if(!txt){ toast('还没有可复制的副驾结果', 'warn'); return; }
   copyText(txt);
+}
+async function copilotSaveNote(){
+  var cid = Number(COPILOT_STATE.cid || CUR || 0);
+  var txt = String(COPILOT_STATE.answer || '').trim();
+  if(!cid){ toast('请先打开一个候选人档案', 'warn'); return; }
+  if(!txt){ toast('还没有可写入的副驾结论', 'warn'); return; }
+  var d = await api('/api/candidates/' + cid);
+  if(d && d.__err){ toast(d.__err, 'danger'); return; }
+  var old = String((d && d.note) || '').trim();
+  var entry = '【AI副驾】' + txt.replace(/\s+/g, ' ').trim();
+  var room = 500 - (old ? old.length + 1 : 0);
+  if(room < 20){ toast('档案备注已接近 500 字上限，请先精简备注', 'warn'); return; }
+  if(entry.length > room) entry = entry.slice(0, room - 1) + '…';
+  var combined = old ? (old + '\n' + entry) : entry;
+  var ok = await askConfirm({
+    title: '写入档案备注',
+    body: '将把本次副驾结论追加到档案备注（最多 500 字）：\n\n' + entry,
+    okText: '写入备注', cancelText: '取消'});
+  if(!ok) return;
+  var r = await api('/api/candidates/' + cid + '/note', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({note: combined})});
+  if(r && r.__err){ toast(r.__err, 'danger'); return; }
+  if(CUR_DETAIL && Number(CUR_DETAIL.id) === cid) CUR_DETAIL.note = combined;
+  toast('已写入档案备注', 'ok');
 }
 async function copilotToChat(){
   var cid = Number(COPILOT_STATE.cid || CUR || 0);
@@ -6425,6 +6475,7 @@ function refreshAfterIngest(){
     try{ load({push:false}); }catch(e){}
     try{ if(typeof MODE !== 'undefined' && MODE === 'overview') showOverview(); }catch(e){}
     try{ loadProps(); }catch(e){}
+    try{ refreshDailyBrief(); }catch(e){}
   }, 600);
 }
 async function load(opts){
@@ -6767,7 +6818,7 @@ function setView(v, fromHash){
   if(v === 'archive') initArch();
   if(v === 'recruit') initRecruit();
   if(v === 'schedule') initSchedule();
-  if(v === 'chat') initChat();
+  if(v === 'chat'){ initChat(); refreshDailyBrief(); }
   else closeChatConv();
 }
 /* v4.0.17：登录/启动完成后的默认视图。
@@ -12167,6 +12218,101 @@ function dismissBrief(title){
       JSON.stringify({date: briefDateKey(), keys: Object.keys(map)}));
   }catch(e){}
 }
+function _briefMetaText(br){
+  if(!br) return '';
+  return String(br.date || '') + ' · ' +
+    (br.source === 'llm' ? 'AI 智能排序' : '重要节点规则') +
+    (br.generated_at ? ' · 更新于 ' + String(br.generated_at).slice(11, 16) : '');
+}
+/* 把同一条今日建议同步到欢迎页「今日建议」区（覆盖旧内容，保持与概览一致）。 */
+function renderChatBrief(br){
+  var box = document.getElementById('chatWelcome');
+  if(!box) return;
+  var old = box.querySelector('.cw-brief');
+  if(old) old.remove();
+  box.setAttribute('data-brief', '0');
+  if(!br || br.__err || !(br.priorities || []).length) return;
+  var _dismissed = briefDismissedMap();
+  var items = (br.priorities || []).filter(function(p){
+    return !_dismissed[String(p.title || '')];
+  }).slice(0, 3);
+  if(!items.length) return;
+  box.setAttribute('data-brief', '1');
+  var html = '<div class="cw-brief"><div class="cw-brief-h">今日建议' +
+    (br.source === 'rule' ? ' · 规则排序' : '') + '</div>' +
+    items.map(function(p){
+      var q = '帮我处理：' + (p.title || '') +
+        (p.why ? '（' + p.why + '）' : '');
+      return '<button class="cw-card cw-brief-card" data-q="' + esc(q) +
+        '" data-brief-title="' + esc(p.title || '') + '">' +
+        '<span class="cw-q">' + esc(p.title || '') + '</span>' +
+        (p.why ? '<span class="cw-w">' + esc(p.why) + '</span>' : '') +
+        '</button>';
+    }).join('') + '</div>';
+  box.insertAdjacentHTML('beforeend', html);
+  Array.prototype.forEach.call(box.querySelectorAll('.cw-brief-card'), function(b){
+    b.addEventListener('click', function(){
+      var inp = document.getElementById('chatIn');
+      if(!inp || CHAT_CTRL) return;
+      dismissBrief(b.dataset.briefTitle || '');
+      _syncOverviewTodosFromCache();
+      inp.value = b.dataset.q;
+      askAgent();
+      setTimeout(function(){
+        if(!CHAT_CTRL) return;
+        var sec = b.closest('.cw-brief');
+        b.remove();
+        if(sec && !sec.querySelector('.cw-brief-card')) sec.remove();
+      }, 0);
+    });
+  });
+}
+function _syncOverviewTodosFromCache(){
+  if(typeof MODE === 'undefined' || MODE !== 'overview') return;
+  var br = window.OV_BRIEF;
+  if(!br || !document.getElementById('ovTodoCenter')) return;
+  var _d = briefDismissedMap();
+  var prios = (br.priorities || []).filter(function(x){
+    return !_d[String(x.title || '')];
+  });
+  window.OV_TODOS = prios;
+  window.OV_TODO_BASE = prios.length;
+  renderOverviewTodoCenter();
+  var meta = document.getElementById('ovBriefMeta');
+  if(meta) meta.textContent = _briefMetaText(br);
+}
+var _BRIEF_REFRESHING = false;
+/* 今日建议/今日待办共用 /api/brief/today：数据每次实时从库里算，前端定时与
+   切回页面时刷新，并同时更新欢迎页与概览，两边始终一致。 */
+async function refreshDailyBrief(){
+  if(_BRIEF_REFRESHING) return null;
+  _BRIEF_REFRESHING = true;
+  try{
+    var br = await api('/api/brief/today?_=' + Date.now());
+    if(!br || br.__err) return null;
+    window.OV_BRIEF = br;
+    renderChatBrief(br);
+    _syncOverviewTodosFromCache();
+    return br;
+  }catch(e){
+    return null;
+  }finally{
+    _BRIEF_REFRESHING = false;
+  }
+}
+function _briefAutoTick(){
+  if(document.hidden) return;
+  var chatVisible = (typeof VIEW !== 'undefined' && VIEW === 'chat' &&
+                     !!document.getElementById('chatWelcome'));
+  var ovVisible = (typeof MODE !== 'undefined' && MODE === 'overview' &&
+                   !!document.getElementById('ovTodoCenter'));
+  if(chatVisible || ovVisible) refreshDailyBrief();
+}
+setInterval(_briefAutoTick, 30000);
+document.addEventListener('visibilitychange', function(){
+  if(!document.hidden) _briefAutoTick();
+});
+window.addEventListener('focus', function(){ _briefAutoTick(); });
 function _restoreChatInput(){
   var inp = document.querySelector('.chatinput');
   if(!inp) return;
@@ -12222,48 +12368,8 @@ function renderWelcome(){
     });
   });
   /* 主动建议：复用概览页同一份「今日待办」（规则版或模型判断版）。
-     没有待办就不显示，避免把一个空区块挂在欢迎页上。 */
-  api('/api/brief/today').then(function(br){
-    var box = document.getElementById('chatWelcome');
-    if(!box || box.getAttribute('data-brief') === '1') return;
-    if(!br || br.__err || !(br.priorities || []).length) return;
-    box.setAttribute('data-brief', '1');
-    var _dismissed = briefDismissedMap();
-    var items = (br.priorities || []).filter(function(p){
-      return !_dismissed[String(p.title || '')];
-    }).slice(0, 3);
-    if(!items.length) return;
-    var html = '<div class="cw-brief"><div class="cw-brief-h">今日建议' +
-      (br.source === 'rule' ? ' · 规则排序' : '') + '</div>' +
-      items.map(function(p){
-        var q = '帮我处理：' + (p.title || '') +
-          (p.why ? '（' + p.why + '）' : '');
-        return '<button class="cw-card cw-brief-card" data-q="' + esc(q) +
-          '" data-brief-title="' + esc(p.title || '') + '">' +
-          '<span class="cw-q">' + esc(p.title || '') + '</span>' +
-          (p.why ? '<span class="cw-w">' + esc(p.why) + '</span>' : '') +
-          '</button>';
-      }).join('') + '</div>';
-    box.insertAdjacentHTML('beforeend', html);
-    Array.prototype.forEach.call(box.querySelectorAll('.cw-brief-card'), function(b){
-      b.addEventListener('click', function(){
-        var inp = document.getElementById('chatIn');
-        if(!inp || CHAT_CTRL) return;
-        dismissBrief(b.dataset.briefTitle || '');
-        inp.value = b.dataset.q;
-        askAgent();
-        /* askAgent 在第一个 await 前已同步设置 CHAT_CTRL。
-           确认真的开始运行后，把**这一条**待办从快捷区移除；
-           如果整个欢迎页已被 pushMsg 移除，这段自然是空操作。 */
-        setTimeout(function(){
-          if(!CHAT_CTRL) return;
-          var sec = b.closest('.cw-brief');
-          b.remove();
-          if(sec && !sec.querySelector('.cw-brief-card')) sec.remove();
-        }, 0);
-      });
-    });
-  });
+     数据实时从库里算，并会定时/切回页面时自动刷新，与概览保持同步。 */
+  refreshDailyBrief();
 }
 
 var CHAT_TRACE_TIMER = null;
@@ -16082,6 +16188,9 @@ function _mailAgentItemHtml(x){
       '" data-goal="' + goalAttr + '" data-mid="' + midAttr + '">AI 写回复</button>';
   }else if(cid && x.intent === 'application'){
     primaryAct = '<button type="button" class="btn sm primary" onclick="mailFor(' + cid + ')">发面试邀请</button>';
+  }else if(!cid && isHigh){
+    primaryAct = '<button type="button" class="btn sm primary" data-mail-assign="1" data-mid="' +
+      midAttr + '" data-name="' + esc(x.candidate_name || '') + '">指定候选人</button>';
   }
   return '<div class="mag-item" data-mid="' + esc(x.message_id) + '">' +
     '<div class="mag-head">' +
@@ -16138,6 +16247,67 @@ async function loadMailAgentInbox(){
     var bCls = el.querySelector('[data-mag-cls]');
     if(bCls) bCls.addEventListener('click', function(){ mailAgentClassify(mid, false, bCls); });
   });
+}
+async function openMailAssign(mid, defaultName){
+  if(!mid) return;
+  window.__MAIL_ASSIGN_MID = mid;
+  openProgDlg('指定候选人',
+    '<div class="hint" style="margin-bottom:8px">选择这封邮件对应的候选人；若为高价值来信，会自动生成待办提案。</div>' +
+    '<div style="display:flex;gap:8px;margin-bottom:10px">' +
+      '<input id="mailAssignKw" value="' + esc(defaultName || '') + '" placeholder="输入候选人姓名 / 学校 / 专业搜索" style="flex:1;height:32px;padding:0 10px">' +
+      '<button type="button" class="btn primary" id="mailAssignSearch">搜索</button>' +
+    '</div>' +
+    '<div id="mailAssignList" class="picklist" role="listbox"><div class="hint" style="padding:8px">输入姓名后点搜索</div></div>' +
+    '<div class="dbar" style="margin-top:12px;justify-content:flex-end">' +
+      '<button type="button" class="btn" onclick="closeProgDlg()">取消</button></div>');
+  var kw = document.getElementById('mailAssignKw');
+  var sBtn = document.getElementById('mailAssignSearch');
+  if(sBtn) sBtn.onclick = function(){ searchMailAssign(); };
+  if(kw) kw.addEventListener('keydown', function(ev){
+    if(ev.key === 'Enter'){ ev.preventDefault(); searchMailAssign(); }
+  });
+  if(defaultName) searchMailAssign();
+  else setTimeout(function(){ if(kw) kw.focus(); }, 30);
+}
+async function searchMailAssign(){
+  var kwEl = document.getElementById('mailAssignKw');
+  var box = document.getElementById('mailAssignList');
+  if(!box) return;
+  var kw = kwEl ? String(kwEl.value || '').trim() : '';
+  box.innerHTML = '<div class="hint" style="padding:8px">搜索中…</div>';
+  var r = await api('/api/candidates?kw=' + encodeURIComponent(kw) + '&page=1&page_size=12');
+  if(!document.getElementById('mailAssignList')) return;
+  if(r && r.__err){ box.innerHTML = '<div class="hint" style="padding:8px">' + esc(r.__err) + '</div>'; return; }
+  var items = (r && r.items) || [];
+  if(!items.length){ box.innerHTML = '<div class="hint" style="padding:8px">没有找到匹配的候选人</div>'; return; }
+  box.innerHTML = items.map(function(x){
+    var meta = [x.edu_level, x.school, x.major].filter(Boolean).join(' · ');
+    return '<button type="button" class="pickrow" data-assign-cid="' + Number(x.id) +
+      '" data-assign-name="' + esc(x.name || '') + '">' +
+      '<span><b>' + esc(x.name || '未识别') + '</b>' +
+      (meta ? ' <span class="hint">' + esc(meta) + '</span>' : '') + '</span>' +
+      '<span class="pickcheck">选择</span></button>';
+  }).join('');
+  Array.prototype.forEach.call(box.querySelectorAll('[data-assign-cid]'), function(b){
+    b.addEventListener('click', function(){
+      mailAgentAssign(Number(b.dataset.assignCid || 0), b.dataset.assignName || '');
+    });
+  });
+}
+async function mailAgentAssign(cid, name){
+  var mid = window.__MAIL_ASSIGN_MID || '';
+  if(!mid || !cid) return;
+  var r = await api('/api/mail/agent/assign', {method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({message_id: mid, candidate_id: cid})});
+  if(r && r.__err){ toast(r.__err, 'danger'); return; }
+  if(!r || !r.ok){ toast((r && r.error) || '指定失败', 'danger'); return; }
+  closeProgDlg();
+  var who = name || r.candidate_name || '候选人';
+  toast(r.proposal_id ? ('已指定为「' + who + '」并生成待办提案 #' + r.proposal_id)
+                      : ('已指定为「' + who + '」'), 'ok');
+  loadMailAgentInbox();
+  loadProps();
 }
 async function mailAgentClassify(mid, withTodo, btn){
   if(!mid) return;

@@ -246,7 +246,8 @@ def _match_candidate(conn, name: str, from_addr: str = "") -> tuple[int, str]:
 
 
 def _propose_todo(conn, mid: str, cls: dict, cand_id: int, cand_name: str,
-                  operator: str = "system", role: str = "system") -> int:
+                  operator: str = "system", role: str = "system",
+                  force: bool = False) -> int:
     # 自动分类线程用 system；任何真实用户角色都必须具备 propose 权限
     if role != "system" and not auth.can(role, "propose"):
         return 0
@@ -258,7 +259,7 @@ def _propose_todo(conn, mid: str, cls: dict, cand_id: int, cand_name: str,
     ).fetchone()
     if existing:
         return int(existing["id"])
-    if db.recent_proposal_exists(conn, dkey, 14):
+    if not force and db.recent_proposal_exists(conn, dkey, 14):
         return 0
     app = conn.execute(
         "SELECT id FROM applications WHERE candidate_id = ? ORDER BY id DESC LIMIT 1",
@@ -394,6 +395,71 @@ def classify_one(conn, message_id: str, *, create_todo: bool = False,
             "candidate_id": cand_id, "proposal_id": proposal_id,
             "todo": todo, "matched": bool(cand_id),
             "high_value": cls["intent"] in HIGH_VALUE_INTENTS}
+
+
+def assign_candidate(conn, message_id: str, candidate_id: int, *,
+                     operator: str = "HR", role: str = "hr") -> dict:
+    """HR 手动把一封邮件归属到指定候选人，并（若为高价值意图）补建待办提案。
+
+    自动分类在姓名重名/无匹配时保持 candidate_id=0 不猜；这里给 HR 一个人工
+    指定入口。重新指定时会把旧的待确认邮件待办作废，再按新候选人重建。
+    """
+    mid = str(message_id or "").strip()
+    try:
+        cid = int(candidate_id or 0)
+    except (TypeError, ValueError):
+        cid = 0
+    if not mid:
+        return {"ok": False, "error": "缺少 message_id"}
+    if cid <= 0:
+        return {"ok": False, "error": "请选择候选人"}
+    row = conn.execute(
+        "SELECT intent, intent_label, summary, todo_json, candidate_id, proposal_id "
+        "FROM mail_agent_analysis WHERE message_id = ?", (mid,)).fetchone()
+    if not row:
+        return {"ok": False, "error": "这封邮件还没有分类结果，请先分类"}
+    cand = conn.execute(
+        "SELECT id, name FROM candidates WHERE id = ? AND COALESCE(archived_at,'') = ''",
+        (cid,)).fetchone()
+    if not cand:
+        return {"ok": False, "error": "候选人不存在或已归档"}
+    try:
+        todo = json.loads(row["todo_json"] or "{}")
+    except Exception:                                      # noqa: BLE001
+        todo = {}
+    stamp = db.now()
+    old_pid = int(row["proposal_id"] or 0)
+    if old_pid:
+        old = db.get_proposal(conn, old_pid)
+        if old and old.get("status") == "待确认":
+            db.decide_proposal(conn, old_pid, "reject", operator, role,
+                               "邮件已重新指定候选人，旧待办作废")
+        old_pid = 0
+    conn.execute(
+        "UPDATE mail_agent_analysis SET candidate_id = ?, candidate_name = ?, "
+        "proposal_id = 0, updated_at = ? WHERE message_id = ?",
+        (cid, str(cand["name"] or ""), stamp, mid))
+    new_pid = 0
+    intent = str(row["intent"] or "")
+    if intent in HIGH_VALUE_INTENTS:
+        cls = {
+            "intent_label": str(row["intent_label"] or MAIL_INTENT_LABELS.get(intent, "")),
+            "action": str(todo.get("action") or ""),
+            "summary": str(row["summary"] or ""),
+            "due_date": str(todo.get("due_date") or ""),
+        }
+        new_pid = _propose_todo(conn, mid, cls, cid, str(cand["name"] or ""),
+                                operator=operator, role=role, force=True)
+        if new_pid:
+            conn.execute(
+                "UPDATE mail_agent_analysis SET proposal_id = ?, updated_at = ? "
+                "WHERE message_id = ?", (new_pid, stamp, mid))
+    conn.commit()
+    return {"ok": True, "message_id": mid, "candidate_id": cid,
+            "candidate_name": str(cand["name"] or ""), "proposal_id": new_pid,
+            "high_value": intent in HIGH_VALUE_INTENTS,
+            "note": ("已归属并生成待办提案 #%d" % new_pid) if new_pid
+                    else "已归属到候选人"}
 
 
 def auto_classify_pending(db_path: str, message_ids: list[str], limit: int = 30) -> dict:

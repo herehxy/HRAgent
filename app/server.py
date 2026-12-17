@@ -10068,6 +10068,11 @@ class MailAgentBatchReq(BaseModel):
     create_todo: bool = False
 
 
+class MailAgentAssignReq(BaseModel):
+    message_id: str = ""
+    candidate_id: int = 0
+
+
 @app.get("/api/mail/agent/inbox")
 def api_mail_agent_inbox(limit: int = 20, important_only: bool = False,
                          x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
@@ -10221,6 +10226,22 @@ def api_mail_agent_classify_batch(req: MailAgentBatchReq,
             if out.get("ok"):
                 items.append(out)
         return {"ok": True, "count": len(items), "items": items}
+    finally:
+        conn.close()
+
+
+@app.post("/api/mail/agent/assign")
+def api_mail_agent_assign(req: MailAgentAssignReq,
+                          x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                          x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
+    """HR 手动把邮件归属到候选人（自动匹配不猜时的兜底入口）。"""
+    s = _session(x_tp_token, x_tp_role)
+    require(s, "propose")
+    conn = db.connect(DB_PATH)
+    try:
+        return mail_agent_mod.assign_candidate(
+            conn, req.message_id, req.candidate_id,
+            operator=s.get("username") or "HR", role=s.get("role") or "hr")
     finally:
         conn.close()
 

@@ -220,5 +220,50 @@ class ToolCacheAndCancelTest(unittest.TestCase):
                 _close_pool_path(dbp)
 
 
+class MailAssignTest(unittest.TestCase):
+    def test_assign_candidate_creates_todo_proposal(self):
+        from app.agent import mail_agent
+        with tempfile.TemporaryDirectory() as d:
+            dbp = os.path.join(d, "workbench.db")
+            conn = db.connect(dbp)
+            try:
+                cid = db.insert_candidate(conn, {"identity_key": "assign-1",
+                                                 "name": "张三"})
+                db.insert_application(conn, {"candidate_id": cid, "channel": "测试",
+                                             "stage": "待面试"})
+                db.record_email(conn, {
+                    "message_id": "m-assign-1", "from_addr": "unknown@example.com",
+                    "subject": "面试改期申请",
+                    "body_text": "老师您好，我想申请改期，调整到下周可以吗？",
+                    "received_at": db.now()})
+                rule = mail_agent._rule_classify(
+                    "面试改期申请", "老师您好，我想申请改期，调整到下周可以吗？",
+                    "unknown@example.com")
+                with mock.patch.object(mail_agent, "classify_fields",
+                                       return_value=rule):
+                    out = mail_agent.classify_one(
+                        conn, "m-assign-1", create_todo=False, force=True,
+                        operator="HR", role="hr")
+                self.assertEqual(out.get("intent"), "reschedule")
+                self.assertEqual(int(out.get("candidate_id") or 0), 0,
+                                 "无姓名/邮箱匹配时不应自动归属")
+                res = mail_agent.assign_candidate(
+                    conn, "m-assign-1", cid, operator="HR", role="hr")
+                self.assertTrue(res.get("ok"), res)
+                pid = int(res.get("proposal_id") or 0)
+                self.assertTrue(pid)
+                row = conn.execute(
+                    "SELECT candidate_id, proposal_id FROM mail_agent_analysis "
+                    "WHERE message_id = 'm-assign-1'").fetchone()
+                self.assertEqual(int(row["candidate_id"]), cid)
+                self.assertEqual(int(row["proposal_id"]), pid)
+                p = db.get_proposal(conn, pid)
+                self.assertEqual(p["tool"], "add_note")
+                self.assertEqual(p["status"], "待确认")
+            finally:
+                conn.close()
+                _close_pool_path(dbp)
+
+
 if __name__ == "__main__":
     unittest.main()
