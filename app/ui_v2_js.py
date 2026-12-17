@@ -3878,6 +3878,13 @@ async function copilotSaveNote(){
     body: JSON.stringify({note: combined})});
   if(r && r.__err){ toast(r.__err, 'danger'); return; }
   if(CUR_DETAIL && Number(CUR_DETAIL.id) === cid) CUR_DETAIL.note = combined;
+  /* 实时把新备注回填到档案备注框，并同步表单快照，避免需要刷新页面或误亮「保存更正」。 */
+  var _noteEl = document.getElementById('edNote');
+  if(_noteEl && Number(CUR) === cid){
+    _noteEl.value = combined;
+    try{ CUR_SNAP.edNote = combined; }catch(e){}
+    try{ refreshSaveState(); }catch(e){}
+  }
   toast('已写入档案备注', 'ok');
 }
 async function copilotToChat(){
