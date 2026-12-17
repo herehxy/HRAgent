@@ -7849,15 +7849,7 @@ function renderMail(){
             '<button type="button" class="mail-ai-go" id="btnMailAiTop" onclick="aiDraftMail()">生成草稿</button>' +
           '</div>' +
         '</div>' +
-        '<div class="mail-ai-chips">' +
-          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'面试邀请\')">约面试</button>' +
-          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'询问期望薪资和最快到岗时间\')">问薪资 / 到岗</button>' +
-          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'沟通面试改期并确认新时间\')">面试改期</button>' +
-          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'请候选人补充应聘材料\')">补充材料</button>' +
-          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'发Offer\')">发 Offer</button>' +
-          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'婉拒候选人\')">婉拒</button>' +
-          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'润色优化当前正文，语气更专业自然\')">润色正文</button>' +
-        '</div>' +
+        '<div class="mail-ai-chips" id="mailAiChips">' + _mailAiChipsHtml() + '</div>' +
         '<div class="mail-ai-note" id="mailAiCard" hidden></div>' +
       '</div>' +
       '<div class="mail-composer">' +
@@ -7894,17 +7886,23 @@ function renderMail(){
           '<button type="button" class="ov-ftab' + (!MAIL_AGENT_SHOW_ALL ? ' on' : '') + '" id="btnMailInboxImp" onclick="setMailInboxMode(false)">需处理来信</button>' +
           '<button type="button" class="ov-ftab' + (MAIL_AGENT_SHOW_ALL ? ' on' : '') + '" id="btnMailInboxAll" onclick="setMailInboxMode(true)">全部来信</button>' +
         '</div>' +
-        '<div class="mail-inbox-search">' +
-          '<input id="mailInboxSearch" type="search" placeholder="搜索主题 / 发件人 / 摘要 / 正文…" autocomplete="off" ' +
+        '<div class="mail-inbox-search-pill">' +
+          '<svg class="mail-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>' +
+          '</svg>' +
+          '<input id="mailInboxSearch" type="search" placeholder="搜索主题、发件人、摘要或正文…" autocomplete="off" ' +
             'value="' + esc(MAIL_AGENT_Q || '') + '" ' +
             'onkeydown="if(event.key===\'Enter\'){mailInboxSearch()}">' +
-          '<button type="button" class="btn sm" onclick="mailInboxSearch()">搜索</button>' +
-          '<button type="button" class="btn sm" id="btnMailInboxSearchClear" onclick="mailInboxClearSearch()"' +
-            (MAIL_AGENT_Q ? '' : ' hidden') + '>清空</button>' +
+          '<button type="button" class="mail-search-clr" id="btnMailInboxSearchClear" title="清空" onclick="mailInboxClearSearch()"' +
+            (MAIL_AGENT_Q ? '' : ' hidden') + '>×</button>' +
+          '<button type="button" class="mail-search-go" onclick="mailInboxSearch()">搜索</button>' +
         '</div>' +
         '<div class="mail-inbox-acts">' +
-          '<button type="button" class="btn sm primary" onclick="mailAgentBatch()">AI 批量分类</button>' +
-          '<button type="button" class="btn sm" onclick="loadMailAgentInbox()">刷新</button>' +
+          '<button type="button" class="mail-ai-go mail-inbox-ai-btn" onclick="mailAgentBatch()">' +
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C12.7 7.2 16.8 11.3 22 12C16.8 12.7 12.7 16.8 12 22C11.3 16.8 7.2 12.7 2 12C7.2 11.3 11.3 7.2 12 2Z"/></svg>' +
+            'AI 批量分类' +
+          '</button>' +
+          '<button type="button" class="btn mail-sec-pill mail-inbox-ref-btn" onclick="loadMailAgentInbox()">刷新</button>' +
         '</div>' +
       '</div>' +
       '<div class="mail-inbox-pager" id="mailInboxPager" hidden></div>' +
@@ -8519,7 +8517,7 @@ async function openJob(jid){
         ((J.department_name || J.dept)
           ? '<span>' + esc(J.department_name || J.dept) + '</span>' : '') +
         '<span class="chipl gray">' + esc(J.owner || '未指定负责人') + '</span>' +
-        '<span class="chipl gray">编制 ' + (J.headcount == null ? '—' : J.headcount) + '</span>' +
+        '<span class="chipl gray">HC ' + (J.headcount == null ? '—' : J.headcount) + '</span>' +
         '<span class="chipl gray">在池 ' + (J.applications_count || 0) + ' 人</span></div>' +
     '</div><div class="dact">' +
       '<button class="btn primary" data-act="save">保存 JD</button>' +
@@ -8528,43 +8526,50 @@ async function openJob(jid){
         ? '<button class="btn" data-act="deactivate">停用</button>'
         : '<button class="btn" data-act="activate">启用</button>') +
     '</div></div>' +
-    '<div class="sec"><h3>岗位要求</h3>' +
-      '<div class="jdgroup"><div class="jdgrid jdgrid-3">' +
-        '<div class="jdfield"><span>最低学历</span>' +
-          '<div class="jdseg" id="jdEduSeg">' + eduSeg + '</div>' +
-          '<input type="hidden" id="jdEdu" value="' + esc(_edu) + '"></div>' +
-        '<label class="jdfield"><span>最低年限</span>' +
-          '<input id="jdYears" type="number" min="0" step="1" value="' +
-            esc(String(must.years_min == null ? 0 : must.years_min)) + '"></label>' +
-        '<label class="jdfield"><span>招聘数量</span>' +
-          '<span class="jdinline"><input id="jdHead" type="number" min="0" step="1" value="' +
-            esc(String(J.headcount == null ? '' : J.headcount)) + '"><i>人</i></span></label>' +
-      '</div></div>' +
-      '<div class="jdgroup"><div class="jdgrid">' +
-        '<label class="jdfield"><span>必需技能</span>' +
-          '<textarea id="jdSkills" rows="2" class="jdlist" ' +
-            'placeholder="顿号分隔，如 数据分析、项目管理">' +
-            esc((must.skills_required || []).join('、')) + '</textarea></label>' +
-        '<label class="jdfield"><span>专业要求</span>' +
-          '<textarea id="jdMajors" rows="2" class="jdlist" ' +
-            'placeholder="顿号分隔，如 计算机、电子信息">' +
-            esc((must.major_required || []).join('、')) + '</textarea></label>' +
-        /* 「加分技能」读的是 `preferred.skills`（后端 `_jd_from_req` 的落点）。 */
-        '<label class="jdfield"><span>加分技能</span>' +
-          '<textarea id="jdPref" rows="2" class="jdlist" ' +
-            'placeholder="加分项，有更好，没有不算减分">' +
-            esc(((J.jd_json && J.jd_json.preferred && J.jd_json.preferred.skills) || []).join('、')) +
-            '</textarea></label>' +
-      '</div></div>' +
-      '<div class="jdgroup"><label class="jdfield"><span>岗位说明</span>' +
-        '<textarea id="jdNote" rows="8" class="jdnote" placeholder="岗位职责、必须说明的事项（自由文本）">' +
-          esc(J.jd_json && J.jd_json.note ? J.jd_json.note : '') + '</textarea></label>' +
+    '<div class="sec jd-sec">' +
+      '<div class="jdgroup jd-card">' +
+        '<div class="jd-card-h"><span class="jd-dot dot-blue"></span>基础门槛与 HC</div>' +
+        '<div class="jdgrid jdgrid-3">' +
+          '<div class="jdfield"><span>最低学历</span>' +
+            '<div class="jdseg" id="jdEduSeg">' + eduSeg + '</div>' +
+            '<input type="hidden" id="jdEdu" value="' + esc(_edu) + '"></div>' +
+          '<label class="jdfield"><span>最低年限</span>' +
+            '<span class="jdinline"><input id="jdYears" type="number" min="0" step="1" value="' +
+              esc(String(must.years_min == null ? 0 : must.years_min)) + '"><i>年</i></span></label>' +
+          '<label class="jdfield"><span>招聘数量</span>' +
+            '<span class="jdinline"><input id="jdHead" type="number" min="0" step="1" value="' +
+              esc(String(J.headcount == null ? '' : J.headcount)) + '"><i>人</i></span></label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="jdgroup jd-card">' +
+        '<div class="jd-card-h"><span class="jd-dot dot-indigo"></span>技能与专业要求</div>' +
+        '<div class="jdgrid jdgrid-2">' +
+          '<label class="jdfield"><span>必需技能</span>' +
+            '<textarea id="jdSkills" rows="3" class="jdlist" ' +
+              'placeholder="顿号分隔，如 数据分析、项目管理">' +
+              esc((must.skills_required || []).join('、')) + '</textarea></label>' +
+          /* 「加分技能」读的是 `preferred.skills`（后端 `_jd_from_req` 的落点）。 */
+          '<label class="jdfield"><span>加分技能</span>' +
+            '<textarea id="jdPref" rows="3" class="jdlist" ' +
+              'placeholder="加分项，有更好，没有不算减分">' +
+              esc(((J.jd_json && J.jd_json.preferred && J.jd_json.preferred.skills) || []).join('、')) +
+              '</textarea></label>' +
+        '</div>' +
+        '<div class="jdgrid jdgrid-2" style="margin-top:14px">' +
+          '<label class="jdfield"><span>专业要求</span>' +
+            '<textarea id="jdMajors" rows="6" class="jdlist" ' +
+              'placeholder="顿号分隔，如 计算机、电子信息">' +
+              esc((must.major_required || []).join('、')) + '</textarea></label>' +
+          '<label class="jdfield"><span>岗位说明与职责</span>' +
+            '<textarea id="jdNote" rows="6" class="jdnote" placeholder="岗位职责、必须说明的事项（自由文本）">' +
+              esc(J.jd_json && J.jd_json.note ? J.jd_json.note : '') + '</textarea></label>' +
+        '</div>' +
       '</div>' +
     '</div>' +
-    (J.opened_at ? '<div class="sec"><h3>时间</h3><dl class="kv">' +
-      '<dt>开放</dt><dd>' + esc(String(J.opened_at).slice(0, 16)) + '</dd>' +
-      '<dt>关闭</dt><dd>' + esc(String(J.closed_at || '').slice(0, 16) || '—') + '</dd>' +
-      '</dl></div>' : '');
+    (J.opened_at ? '<div class="jd-meta-foot">' +
+      '<span>开放时间：<b>' + esc(String(J.opened_at).slice(0, 16)) + '</b></span>' +
+      '<span>关闭时间：<b>' + esc(String(J.closed_at || '').slice(0, 16) || '—') + '</b></span>' +
+    '</div>' : '');
   Array.prototype.forEach.call(box.querySelectorAll('.dact [data-act]'), function(b){
     b.addEventListener('click', function(){ orgAct(b.dataset.act); });
   });
@@ -8744,24 +8749,22 @@ async function initArch(){
     var y0 = new Date().getFullYear();
     for(var v = 2018; v <= 2050; v++) ys.push(v);
     box.innerHTML =
-      '<div class="archbar" id="archBar" style="display:flex;align-items:center;gap:8px;' +
-        'padding:0 16px;flex-wrap:wrap">' +
+      '<div class="archbar" id="archBar">' +
         '<span id="archCount" class="hint"></span>' +
         '<span class="vdiv"></span>' +
-        '<button class="btn" data-arch="un">批量取消归档</button>' +
-        '<button class="btn danger" data-arch="purge">批量彻底删除</button>' +
-        '<button class="btn" data-arch="download">批量下载选中</button>' +
+        '<button class="btn sm" data-arch="un">批量取消归档</button>' +
+        '<button class="btn sm danger" data-arch="purge">批量彻底删除</button>' +
+        '<button class="btn sm" data-arch="download">批量下载选中</button>' +
         '<span class="vdiv"></span>' +
         '<span class="hint">按年归档</span>' +
-        '<select id="archYear" style="height:32px;padding:0 8px;border:1px solid var(--line-2);' +
-          'border-radius:var(--r-s);background:var(--surface)">' +
+        '<select id="archYear" class="arch-year-sel">' +
           ys.map(function(x){ return '<option value="' + x + '"' + (x === y0 ? ' selected' : '') +
             '>' + x + '</option>'; }).join('') +
         '</select><span class="hint">年以前</span>' +
-        '<button class="btn primary" data-arch="year">归档 ' + y0 + ' 年以前的投递</button>' +
+        '<button class="btn sm primary" data-arch="year">归档 ' + y0 + ' 年以前的投递</button>' +
       '</div>' +
       '<div class="list" id="archList"></div>' +
-      '<div class="detail" id="archDetail"><div class="hint">左边选一个人</div></div>';
+      '<div class="detail" id="archDetail"><div class="arch-empty-box"><div class="arch-empty-t">选择一份归档档案</div><div class="hint">点击左侧任意归档记录查看完整信息或恢复至人才库</div></div></div>';
     document.getElementById('archYear').addEventListener('change', function(e){
       var y = e.target.value;
       e.target.dataset.year = y;
@@ -8825,6 +8828,10 @@ async function loadArch(){
       if(ev.target.tagName !== 'INPUT') archPick(Number(r0.dataset.id));
     });
   });
+  if(items.length){
+    var _ad = document.getElementById('archDetail');
+    if(_ad && !_ad.querySelector('.dhead')) archPick(Number(items[0].id));
+  }
   Array.prototype.forEach.call(document.querySelectorAll('#archList .chk input'), function(c){
     c.addEventListener('change', function(){
       ARCH_SEL[c.dataset.id] = c.checked;
@@ -9480,7 +9487,8 @@ function renderRecruitProgress(body){
       ' onchange="recruitFilter(\'onlyGap\',this.checked)"> 只看有缺口</label>' +
     '<label class="allbox" title="展开每个单位的全 0 学历行"><input type="checkbox" ' +
       (f.showZero ? 'checked' : '') +
-      ' onchange="recruitFilter(\'showZero\',this.checked)"> 显示空学历</label>';
+      ' onchange="recruitFilter(\'showZero\',this.checked)"> 显示空学历</label>' +
+    '<span class="rp-bar-acts">';
   if(RECRUIT.meta && RECRUIT.meta.can_edit){
     h += RECRUIT.edit
       ? '<button class="btn primary" onclick="recruitSavePlans()">保存计划</button>' +
@@ -9494,7 +9502,7 @@ function renderRecruitProgress(body){
     '<path d="M12 3l1.7 4.6L18.5 9l-4.8 1.4L12 15l-1.7-4.6L5.5 9l4.8-1.4L12 3Z"/>' +
     '<path d="M19 14l.8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14Z"/>' +
     '</svg>让助手总结</button>' +
-    '</div>';
+    '</span></div>';
 
   if(!rows.length){
     body.innerHTML = h + '<div class="rp-empty">当前筛选下没有计划行。' +
@@ -16524,8 +16532,8 @@ function _mailAgentItemHtml(x){
   var todoLine = parts.length ? '<div class="mag-todo">' + parts.join(' · ') + '</div>' : '';
   var cid = Number(x.candidate_id || 0);
   var who = x.candidate_name
-    ? ('<div class="mag-who">候选人：<b>' + esc(x.candidate_name) + '</b>' + (cid ? '' : '（未在人才库匹配）') + '</div>')
-    : '<div class="mag-who hint">未匹配到人才库候选人（可查看原件核对发件人与正文）</div>';
+    ? ('<div class="mag-who">候选人：<b>' + esc(x.candidate_name) + '</b>' + (cid ? '' : ' <span class="mag-unmatched">未入库</span>') + '</div>')
+    : '<div class="mag-who"><span class="mag-unmatched">未归属候选人</span></div>';
   var cleanGoalMap = {
     reschedule: '回应候选人面试改期请求',
     supplement: '确认收到补充材料并说明下一步',
@@ -16785,6 +16793,87 @@ function _matchBestTemplate(goalText, stage){
     }
   }
   return null;
+}
+var _DEFAULT_MAIL_AI_PRESETS = [
+  {label: '约面试', prompt: '面试邀请'},
+  {label: '问薪资 / 到岗', prompt: '询问期望薪资和最快到岗时间'},
+  {label: '面试改期', prompt: '沟通面试改期并确认新时间'},
+  {label: '补充材料', prompt: '请候选人补充应聘材料'},
+  {label: '发 Offer', prompt: '发Offer'},
+  {label: '婉拒', prompt: '婉拒候选人'},
+  {label: '润色正文', prompt: '润色优化当前正文，语气更专业自然'}
+];
+function _getMailAiPresets(){
+  try{
+    var raw = localStorage.getItem('hragent_mail_ai_presets_v1');
+    if(raw){
+      var arr = JSON.parse(raw);
+      if(Array.isArray(arr) && arr.length) return arr.filter(function(x){ return x && x.label && x.prompt; });
+    }
+  }catch(_){}
+  return _DEFAULT_MAIL_AI_PRESETS.slice();
+}
+function _saveMailAiPresets(list){
+  try{ localStorage.setItem('hragent_mail_ai_presets_v1', JSON.stringify(list)); }catch(_){}
+  var box = document.getElementById('mailAiChips');
+  if(box) box.innerHTML = _mailAiChipsHtml();
+}
+function _mailAiChipsHtml(){
+  var list = _getMailAiPresets();
+  return list.map(function(p, i){
+    return '<button type="button" class="mail-ai-chip" title="' + esc(p.prompt) + '" onclick="quickMailIntentIdx(' + i + ')">' + esc(p.label) + '</button>';
+  }).join('') +
+    '<button type="button" class="mail-ai-chip mail-ai-chip-edit" title="自定义快捷指令" onclick="openMailAiPresetsDlg()">✎ 自定义</button>';
+}
+function quickMailIntentIdx(idx){
+  var list = _getMailAiPresets();
+  var p = list[Number(idx)];
+  if(p && p.prompt) quickMailIntent(p.prompt);
+}
+function openMailAiPresetsDlg(){
+  var list = _getMailAiPresets();
+  setModalTitle('自定义 AI 发信快捷指令');
+  openEditorDlg();
+  var ed = document.getElementById('edDlgBody');
+  function _rowHtml(p){
+    return '<div class="mail-preset-row">' +
+      '<input type="text" class="mp-lbl" placeholder="按钮名（如：约复试）" value="' + esc(p.label || '') + '">' +
+      '<input type="text" class="mp-prm" placeholder="给 AI 的写信意图" value="' + esc(p.prompt || '') + '">' +
+      '<button type="button" class="btn sm ghost" title="删除" onclick="this.parentNode.remove()">×</button>' +
+    '</div>';
+  }
+  ed.innerHTML =
+    '<div class="hint" style="margin-bottom:10px">点击按钮时会自动填入对应意图并触发 AI 生成（保存在当前浏览器）。</div>' +
+    '<div id="mailPresetRows" class="mail-preset-rows">' + list.map(_rowHtml).join('') + '</div>' +
+    '<div style="display:flex;align-items:center;gap:8px;margin-top:12px">' +
+      '<button type="button" class="btn sm" id="btnAddMailPreset">＋ 新增预设</button>' +
+      '<button type="button" class="btn sm ghost" id="btnResetMailPreset">恢复默认</button>' +
+      '<span style="flex:1"></span>' +
+      '<button type="button" class="btn sm" onclick="closeModal()">取消</button>' +
+      '<button type="button" class="btn sm primary" id="btnSaveMailPreset">保存</button>' +
+    '</div>';
+  document.getElementById('btnAddMailPreset').onclick = function(){
+    var wrap = document.getElementById('mailPresetRows');
+    if(wrap) wrap.insertAdjacentHTML('beforeend', _rowHtml({label: '', prompt: ''}));
+  };
+  document.getElementById('btnResetMailPreset').onclick = function(){
+    _saveMailAiPresets(_DEFAULT_MAIL_AI_PRESETS.slice());
+    toast('已恢复默认快捷指令', 'ok');
+    closeModal();
+  };
+  document.getElementById('btnSaveMailPreset').onclick = function(){
+    var rows = document.querySelectorAll('#mailPresetRows .mail-preset-row');
+    var next = [];
+    Array.prototype.forEach.call(rows, function(r){
+      var l = String((r.querySelector('.mp-lbl') || {}).value || '').trim();
+      var pr = String((r.querySelector('.mp-prm') || {}).value || '').trim();
+      if(l && pr) next.push({label: l, prompt: pr});
+    });
+    if(!next.length){ toast('至少保留一条有效的快捷指令', 'warn'); return; }
+    _saveMailAiPresets(next);
+    toast('已保存 ' + next.length + ' 条快捷指令', 'ok');
+    closeModal();
+  };
 }
 function quickMailIntent(text){
   window.MAIL_REPLY_MID = '';
