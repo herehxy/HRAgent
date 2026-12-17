@@ -794,6 +794,7 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
               images: list[dict] | None = None) -> dict:
     started = time.time()
     ctx.session_id = ctx.session_id or uuid.uuid4().hex[:12]
+    ctx.cancel_check = should_stop
     _LOG.info("助手回合开始", extra=log_fields(
         session=ctx.session_id, run=getattr(ctx, "run_id", None),
         message_chars=len(str(user_message or "")),
@@ -810,6 +811,20 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
         answer = _rule_answer(user_message, ctx, trace=trace)
         _live_update(ctx, trace, status="done", mode="offline", rounds=0)
         return _finalize(ctx, user_message, answer, trace, "offline", 0, {}, started,
+                         thinking="")
+
+    # 模型连续不可用：熔断窗口内直接走本地规则，不再每次都等模型超时。
+    _cs = llm.circuit_state(cfg)
+    if _cs.get("open"):
+        trace = []
+        _mins = max(1, int(round(float(_cs.get("remaining") or 0) / 60)))
+        _creason = (f"模型连续不可用（{_cs.get('error') or '调用失败'}），"
+                    f"已暂时切换本地规则模式，约 {_mins} 分钟后自动重试")
+        ctx.metrics["model_error_detail"] = _creason
+        ctx.metrics["stop_reason"] = "rule"
+        answer = _rule_answer(user_message, ctx, reason=_creason, trace=trace)
+        _live_update(ctx, trace, status="done", mode="rule", rounds=0)
+        return _finalize(ctx, user_message, answer, trace, "rule", 0, {}, started,
                          thinking="")
 
     # 先确定模型窗口/预算，再路由工具：32k 窗口不能像 1M 窗口一样给 30 个
@@ -1002,6 +1017,10 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
     _last_call_sig = None
     rounds = 0
     _SPEC_BY_NAME = {s["function"]["name"]: s for s in _allowed_specs}
+    #: 本回合只读/计算工具的结果缓存：同参数重复调用直接复用，避免模型
+    #: 反复查同一批数据烧 token；任何非只读工具执行后立即清空，保证不读旧值。
+    _tool_cache: dict[str, str] = {}
+    _CACHEABLE_TOOLS = tools_write.READ_TOOLS | tools_write.COMPUTE_TOOLS
     # 模型每一轮的 `reasoning_content` 按顺序拼起来。只用于界面展示与回放，
     # **不参与任何判据**——它是模型的自述，不是系统事实。
     thinking_parts: list[str] = []
@@ -1056,7 +1075,7 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
             tools = tools[:_limit]
             _tools = tools
         _govern_for_turn()
-        return llm.chat(messages, tools=tools, cfg=cfg)
+        return llm.chat(messages, tools=tools, cfg=cfg, should_stop=_cancelled)
 
     def _usage_delta(before: dict, after: dict) -> dict:
         out = {}
@@ -1133,15 +1152,25 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
     def _turn(msgs: list[dict], tools: list[dict] | None):
         """一次模型调用。有 emit 时走流式并逐块推送；失败自动退回非流式/纯文本。"""
         nonlocal _stream_answer, model_used, _active_images
+        if _cancelled():
+            raise llm.LLMCancelled("用户已停止生成")
         send_msgs = _with_images(msgs)
         if not emit:
             try:
-                return llm.chat(send_msgs, tools=tools, cfg=cfg)
+                return llm.chat(send_msgs, tools=tools, cfg=cfg,
+                                should_stop=_cancelled)
+            except llm.LLMCancelled:
+                raise
             except Exception as exc:                         # noqa: BLE001
+                if _cancelled():
+                    raise llm.LLMCancelled("用户已停止生成")
                 if _active_images:
                     _active_images = []
                     try:
-                        return llm.chat(msgs, tools=tools, cfg=cfg)
+                        return llm.chat(msgs, tools=tools, cfg=cfg,
+                                        should_stop=_cancelled)
+                    except llm.LLMCancelled:
+                        raise
                     except Exception:
                         pass
                 _retried = _retry_with_smaller_context(exc, tools)
@@ -1152,13 +1181,15 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                     _m = (msgs if msgs is messages else
                           msgs + [{"role": "system",
                                    "content": tool_catalog_text(_allowed_specs)}])
-                    return llm.chat(_with_images(_m), tools=None, cfg=cfg)
+                    return llm.chat(_with_images(_m), tools=None, cfg=cfg,
+                                    should_stop=_cancelled)
                 raise
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         calls_acc: dict = {}
         try:
-            for ev in llm.chat_stream(send_msgs, tools=tools, cfg=cfg):
+            for ev in llm.chat_stream(send_msgs, tools=tools, cfg=cfg,
+                                      should_stop=_cancelled):
                 if ev.get("model"):
                     model_used = ev["model"] or model_used
                 if ev.get("usage"):
@@ -1175,7 +1206,11 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                     _stream_answer = True
                 for tc in (delta.get("tool_calls") or []):
                     _merge_tool_delta(calls_acc, tc)
+        except llm.LLMCancelled:
+            raise
         except Exception as exc:                            # noqa: BLE001
+            if _cancelled():
+                raise llm.LLMCancelled("用户已停止生成")
             # 只要还没给用户看到任何文字，就退回非流式/纯文本重来；
             # 已经显示了一半再换协议会造成重复/截断，宁可把错误抛给上层。
             if reasoning_parts or content_parts:
@@ -1184,6 +1219,8 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 _active_images = []
                 try:
                     return _turn(msgs, tools)
+                except llm.LLMCancelled:
+                    raise
                 except Exception:
                     pass
             _retried = _retry_with_smaller_context(exc, tools)
@@ -1194,16 +1231,19 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 _m = (msgs if msgs is messages else
                       msgs + [{"role": "system",
                                "content": tool_catalog_text(_allowed_specs)}])
-                return llm.chat(_with_images(_m), tools=None, cfg=cfg)
+                return llm.chat(_with_images(_m), tools=None, cfg=cfg,
+                                should_stop=_cancelled)
             # 端点不支持流式（或直接报错）→ 用同一条消息退回非流式，
             # 保证换任何通用 LLM 都不会因为 stream 参数把对话打断。
-            return llm.chat(send_msgs, tools=tools, cfg=cfg)
+            return llm.chat(send_msgs, tools=tools, cfg=cfg,
+                            should_stop=_cancelled)
         msg = {"content": "".join(content_parts),
                "tool_calls": _finalize_tool_calls(calls_acc),
                "_reasoning": "".join(reasoning_parts)}
         # 什么都没收到（有的端点返回 200 但空流）→ 退回非流式
         if not msg["content"] and not msg["tool_calls"] and not msg["_reasoning"]:
-            msg = llm.chat(send_msgs, tools=tools, cfg=cfg)
+            msg = llm.chat(send_msgs, tools=tools, cfg=cfg,
+                           should_stop=_cancelled)
         elif msg["content"] and not msg["tool_calls"]:
             # 正文已经出完，后面只剩服务端的收尾（安全网/落库）。
             # 前端据此把状态改成"正在收尾"，不再显示成"还在生成"。
@@ -1262,6 +1302,30 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                     }, ensure_ascii=False)
             prepared.append({"tc": tc, "fn": fn, "args": args, "result": result})
 
+        # 只读/计算类工具：同参数结果复用（单回合内有效），同批重复只执行一次。
+        # 任何非只读工具执行前清空缓存，避免模型读到刚改之前的旧值。
+        if any(p["fn"] not in _CACHEABLE_TOOLS for p in prepared):
+            _tool_cache.clear()
+        _batch_first: dict[str, dict] = {}
+        for p in prepared:
+            if p["fn"] not in _CACHEABLE_TOOLS:
+                continue
+            try:
+                _key = p["fn"] + "|" + json.dumps(
+                    p["args"], sort_keys=True, ensure_ascii=False, default=str)
+            except Exception:                                # noqa: BLE001
+                continue
+            p["_key"] = _key
+            if p["result"] is not None:
+                continue
+            if _key in _tool_cache:
+                p["result"] = _tool_cache[_key]
+                p["_cached"] = True
+            elif _key in _batch_first:
+                p["_dup_of"] = _batch_first[_key]
+            else:
+                _batch_first[_key] = p
+
         def _start(p: dict) -> None:
             ctx.progress = {}
             _emit({"type": "tool_start", "id": p["tc"].get("id", ""),
@@ -1280,6 +1344,11 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 ctx.metrics["tool_errors"] = int(ctx.metrics.get("tool_errors") or 0) + 1
             ctx.metrics["tool_result_tokens"] = int(
                 ctx.metrics.get("tool_result_tokens") or 0) + cg.estimate_tokens(model_result)
+            _key = p.get("_key")
+            if _key and fn in _CACHEABLE_TOOLS and ok:
+                _tool_cache[_key] = result
+            elif fn not in _CACHEABLE_TOOLS:
+                _tool_cache.clear()
             # v1.13.9：邮件草稿要**完整**带回（正文会被 900 字截断，
             # 截断了前端就渲染不出卡片）；其余工具仍然只留摘要。
             trace.append({"tool": fn, "args": p["args"],
@@ -1290,7 +1359,8 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                           # 在截断前把 ok / download 记下来。
                           "ok": ok,
                           "download": _download_of({"result": result}),
-                          "disabled": fn in DISABLED_TOOLS})
+                          "disabled": fn in DISABLED_TOOLS,
+                          "cached": bool(p.get("_cached") or p.get("_dup_of"))})
             _emit({"type": "tool_result", "id": p["tc"].get("id", ""),
                    "tool": fn, "tool_label": _TOOL_LABEL.get(fn, fn),
                    "ok": ok, "summary": _result_brief(result)})
@@ -1305,7 +1375,8 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
             messages.append({"role": "tool", "tool_call_id": p["tc"].get("id", ""),
                              "name": fn, "content": model_result})
 
-        runnable = [p for p in prepared if p["result"] is None]
+        runnable = [p for p in prepared
+                    if p["result"] is None and not p.get("_dup_of")]
         # 同一批里**只读/纯计算**工具才并行。不能用“不在 WRITE_TOOLS”判定：
         # ingest_resumes/run_proactive_scan/remember_preference 也有副作用，
         # 却不在 WRITE_TOOLS 里，并行会与读工具抢库、重复建提案/导入。
@@ -1313,37 +1384,50 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
         parallel = (len(runnable) > 1 and all(
             p["fn"] in _safe_parallel and p["fn"] not in DISABLED_TOOLS
             for p in runnable))
+        _cancel_json = json.dumps({"error": "用户已停止生成，工具未执行",
+                                   "cancelled": True}, ensure_ascii=False)
         if parallel:
             for p in prepared:
                 _start(p)
-            with ThreadPoolExecutor(max_workers=min(6, len(runnable))) as ex:
-                futs = {ex.submit(
-                    lambda p=p: execute(
-                        p["fn"], p["args"], ctx,
-                        progress=lambda ev, _p=p: _tool_progress(_p, ev))): p
-                    for p in runnable}
-                for f in as_completed(futs):
-                    p = futs[f]
-                    try:
-                        p["result"] = f.result()
-                    except Exception as exc:                 # noqa: BLE001
-                        p["result"] = json.dumps(
-                            {"error": f"{type(exc).__name__}: {exc}"},
-                            ensure_ascii=False)
+            if _cancelled():
+                for p in runnable:
+                    p["result"] = _cancel_json
+            else:
+                with ThreadPoolExecutor(max_workers=min(6, len(runnable))) as ex:
+                    futs = {ex.submit(
+                        lambda p=p: execute(
+                            p["fn"], p["args"], ctx,
+                            progress=lambda ev, _p=p: _tool_progress(_p, ev))): p
+                        for p in runnable}
+                    for f in as_completed(futs):
+                        p = futs[f]
+                        try:
+                            p["result"] = f.result()
+                        except Exception as exc:             # noqa: BLE001
+                            p["result"] = json.dumps(
+                                {"error": f"{type(exc).__name__}: {exc}"},
+                                ensure_ascii=False)
             for p in prepared:
+                if p.get("_dup_of") and p["result"] is None:
+                    p["result"] = p["_dup_of"]["result"]
                 _record(p)
         else:
             for p in prepared:
                 _start(p)
+                if p["result"] is None and p.get("_dup_of"):
+                    p["result"] = p["_dup_of"]["result"]
                 if p["result"] is None:
-                    try:
-                        p["result"] = execute(
-                            p["fn"], p["args"], ctx,
-                            progress=lambda ev, _p=p: _tool_progress(_p, ev))
-                    except Exception as exc:                 # noqa: BLE001
-                        p["result"] = json.dumps(
-                            {"error": f"{type(exc).__name__}: {exc}"},
-                            ensure_ascii=False)
+                    if _cancelled():
+                        p["result"] = _cancel_json
+                    else:
+                        try:
+                            p["result"] = execute(
+                                p["fn"], p["args"], ctx,
+                                progress=lambda ev, _p=p: _tool_progress(_p, ev))
+                        except Exception as exc:             # noqa: BLE001
+                            p["result"] = json.dumps(
+                                {"error": f"{type(exc).__name__}: {exc}"},
+                                ensure_ascii=False)
                 _record(p)
         return len(prepared)
 
@@ -1533,6 +1617,11 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
             _replace_answer(_fa)
         return _finalize(ctx, user_message, _fa,
                          trace, "llm", rounds, usage_total, started, model_used,
+                         thinking=_thinking_text())
+    except llm.LLMCancelled:
+        ctx.metrics["stop_reason"] = "stopped"
+        return _finalize(ctx, user_message, "已停止。", trace, "stopped",
+                         rounds, usage_total, started, model_used,
                          thinking=_thinking_text())
     except Exception as exc:
         # 模型不可用 → 规则路由兜底（不是罢工）
@@ -2050,6 +2139,10 @@ def _rule_answer(question: str, ctx: ToolCtx, reason: str = "",
     def call(name: str, args: dict) -> dict:
         raw = ""
         try:
+            # 离线规则通道只允许只读/纯计算工具：导入、写入、生成提案等
+            # 有副作用的操作必须由模型正常流程或 HR 在界面上明确触发。
+            if name not in tools_write.READ_TOOLS and name not in tools_write.COMPUTE_TOOLS:
+                raise PermissionError(f"离线规则模式不允许执行写操作：{name}")
             raw = execute(name, args, ctx)
             out = json.loads(raw)
         except Exception as exc:
@@ -2145,33 +2238,18 @@ def _rule_answer(question: str, ctx: ToolCtx, reason: str = "",
         if r.get("limits"):
             lines.append("- 边界：" + "；".join(r["limits"]))
 
-    # 0b) 执行类意图：真的执行导入（v6.6.0）
-    # 旧版这里回答“本工作台不接受由对话直接触发抓取”，与真实工具能力矛盾：
-    # ingest_resumes 本来就是直接执行入口。现在离线规则模式也走同一条工具。
+    # 0b) 执行类意图：离线规则模式**不执行导入**（有副作用），只给出界面入口。
+    # 模型正常可用时由模型调用工具并走统一确认/留痕；模型不可用时不让规则
+    # 通道私自抓取邮箱或导入文件，避免"降级回答"意外改动数据。
     _exec_words = ("抓取", "拉取", "导入", "收取", "同步", "采集")
     _exec_objs = ("简历", "邮件", "收件箱", "文件夹", "邮箱")
     if any(k in q for k in _exec_words) and any(k in q for k in _exec_objs) \
             and not any(k in q for k in ("能不能", "可以吗", "支持吗", "怎么", "如何")):
         handled = True
-        r = call("ingest_resumes", {"source": "auto"})
         lines.append("\n简历导入：")
-        if r.get("error") and not r.get("summary"):
-            lines.append(f"- 导入失败：{r.get('error')}")
-        else:
-            lines.append("- " + str(r.get("summary") or "导入完成"))
-            _c = r.get("counts") or {}
-            if _c:
-                lines.append("- 分项：" + "，".join(
-                    f"{k} {v}" for k, v in _c.items() if v))
-            _new = [x for x in (r.get("new_candidates") or []) if x.get("name")]
-            if _new:
-                lines.append("- 新增：" + "、".join(
-                    str(x.get("name")) for x in _new[:10])
-                    + ("…" if len(_new) > 10 else ""))
-            _diag = r.get("diagnosis") or {}
-            if _diag.get("verdict"):
-                lines.append("- 诊断：" + str(_diag.get("verdict")))
-        lines.append("- 新人默认进「待指定」；需要归岗/分析可以直接继续说。")
+        lines.append("- 当前模型暂不可用，离线规则模式不会自动执行导入/收取。")
+        lines.append("- 请在「人才库」点击「收取邮箱简历」或「导入本地文件夹」；"
+                     "模型恢复后也可以直接对话触发。")
 
     # 1) 统计 / 概览（问的是岗位时跳过，避免和岗位分支各答一半）
     if not job_q and not recruit_q and any(

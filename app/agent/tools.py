@@ -187,6 +187,8 @@ class ToolCtx:
     run_id: int | None = None
     #: 当前长任务（导入/收取）的最新进度快照，供右侧轨迹与刷新后页面还原
     progress: dict = field(default_factory=dict)
+    #: 用户停止生成的回调（无参返回 bool）；loop 每次运行前注入，工具入口检查
+    cancel_check: object = None
 
 
 #: SQL 能力只允许这些只读视图；与 db.py 的 CREATE VIEW 保持同源。
@@ -2414,6 +2416,16 @@ def _permission_error(name: str, ctx: ToolCtx) -> str | None:
         hint="只读账号只能检索与查看；导出、导入或改动请使用 HR 账号。")
 
 
+def _ctx_cancelled(ctx: ToolCtx) -> bool:
+    cb = getattr(ctx, "cancel_check", None)
+    if not cb:
+        return False
+    try:
+        return bool(cb())
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
 def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
     """执行工具，返回 JSON 字符串。任何异常都转成可读错误，绝不让循环崩掉。
 
@@ -2421,6 +2433,8 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
     回调抛异常不能影响工具本身。
     """
     args = args or {}
+    if _ctx_cancelled(ctx):
+        return _err("用户已停止生成，工具未执行")
     if name in DISABLED_TOOLS:
         return _err(
             f"工具 {name} 在本系统中不提供。原因：系统不做对外发送、不做删除、不做淘汰决定。"

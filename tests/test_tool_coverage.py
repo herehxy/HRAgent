@@ -60,6 +60,47 @@ class ToolCoverageTest(unittest.TestCase):
                     target in spec_names or target in tools.DISABLED_TOOLS,
                     f"{name}.{action} 指向不存在的工具 {target}")
 
+    def test_every_write_tool_has_apply_proposal_branch(self):
+        """每个写工具（除域级 manage_* 包装）都必须有可执行的提案分支。
+
+        之前 save_model_config 能生成提案但 actions 里没有分支，HR 确认后
+        永远回到“待确认”。这里静态对账，防止再漏。
+        """
+        src = pathlib.Path(BASE, "app", "actions.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == "apply_proposal")
+        handled: set[str] = set()
+        for node in ast.walk(fn):
+            if not (isinstance(node, ast.Compare)
+                    and isinstance(node.left, ast.Name)
+                    and node.left.id == "tool"):
+                continue
+            for op, comp in zip(node.ops, node.comparators):
+                if isinstance(op, ast.Eq) and isinstance(comp, ast.Constant) \
+                        and isinstance(comp.value, str):
+                    handled.add(comp.value)
+        expected = set(tools.WRITE_TOOLS) - set(tools.MANAGE_ACTIONS)
+        missing = sorted(expected - handled)
+        self.assertEqual(missing, [],
+                         "这些写工具没有 apply_proposal 执行分支：" + "、".join(missing))
+
+    def test_every_write_branch_checks_permission(self):
+        """提案执行分支必须带权限校验（auth.can 或 _denied），避免越权执行。"""
+        lines = pathlib.Path(BASE, "app", "actions.py").read_text(
+            encoding="utf-8").splitlines()
+        missing = []
+        for name in sorted(set(tools.WRITE_TOOLS) - set(tools.MANAGE_ACTIONS)):
+            idx = next((i for i, line in enumerate(lines)
+                        if f'tool == "{name}"' in line), None)
+            if idx is None:
+                missing.append(name)
+                continue
+            window = "\n".join(lines[idx:idx + 16])
+            if "auth.can" not in window and "_denied" not in window:
+                missing.append(name)
+        self.assertEqual(missing, [], "这些写工具分支缺少权限校验：" + "、".join(missing))
+
 
 if __name__ == "__main__":
     unittest.main()

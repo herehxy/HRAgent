@@ -15,8 +15,10 @@ import io
 import ipaddress
 import json
 import os
+import queue
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -31,6 +33,97 @@ from ..paths import cfg as _cfg_path
 CONFIG_PATH = _cfg_path("model.json")
 SECRETS_PATH = _cfg_path("secrets.json")
 _LOG = get_logger("agent.llm")
+
+
+class LLMCancelled(Exception):
+    """用户主动停止生成；调用方据此直接收尾，不再走规则兜底重试。"""
+
+
+class ModelCircuitOpen(RuntimeError):
+    """模型连续不可用后进入熔断窗口，期间直接走本地规则兜底。"""
+
+
+#: 熔断配置：连续不可用次数达到阈值后打开，窗口内不再发请求；
+#: 窗口结束后自动放行一次探测，成功即恢复。
+_CIRCUIT_LOCK = threading.Lock()
+_CIRCUIT_STATE: dict[tuple[str, str], dict] = {}
+_CIRCUIT_THRESHOLD = 3
+_CIRCUIT_OPEN_SECONDS = 300
+
+
+def _circuit_key(cfg: dict) -> tuple[str, str]:
+    return (str(cfg.get("base_url") or "").rstrip("/"),
+            str(cfg.get("model") or ""))
+
+
+def _is_unavailable_error(exc: Exception) -> bool:
+    """哪些错误值得计入熔断：鉴权失败/限流/服务端错误/网络超时。
+
+    400/422 参数错误、上下文过长、不支持 tools 等属于请求本身问题，不计入熔断，
+    否则一次参数错误会把模型长时间短路掉。
+    """
+    if isinstance(exc, (LLMCancelled, ModelCircuitOpen)):
+        return False
+    if isinstance(exc, urllib.error.HTTPError):
+        code = int(getattr(exc, "code", 0) or 0)
+        return code in (401, 402, 403, 404, 408, 409, 425, 429) or code >= 500
+    return isinstance(exc, (urllib.error.URLError, TimeoutError,
+                            ConnectionError, OSError))
+
+
+def reset_circuit() -> None:
+    """清空熔断状态（测试/切换模型配置时用）。"""
+    with _CIRCUIT_LOCK:
+        _CIRCUIT_STATE.clear()
+
+
+def circuit_state(cfg: dict | None = None) -> dict:
+    cfg = cfg or load_cfg()
+    key = _circuit_key(cfg)
+    now = time.time()
+    with _CIRCUIT_LOCK:
+        st = _CIRCUIT_STATE.get(key)
+        if not st:
+            return {"open": False, "fails": 0, "remaining": 0, "error": ""}
+        until = float(st.get("open_until") or 0)
+        if until and until <= now:
+            # 窗口结束：放行一次探测，但保留失败计数直到真正成功
+            st["open_until"] = 0
+            until = 0
+        return {"open": until > now, "fails": int(st.get("fails") or 0),
+                "remaining": max(0, int(until - now)) if until > now else 0,
+                "error": str(st.get("error") or "")}
+
+
+def _circuit_guard(cfg: dict) -> None:
+    st = circuit_state(cfg)
+    if st.get("open"):
+        mins = max(1, int(round(float(st.get("remaining") or 0) / 60)))
+        raise ModelCircuitOpen(
+            f"模型连续不可用（{st.get('error') or '调用失败'}），"
+            f"已暂时切换本地规则模式，约 {mins} 分钟后自动重试")
+
+
+def _circuit_record(exc: Exception, cfg: dict) -> None:
+    if not _is_unavailable_error(exc):
+        return
+    key = _circuit_key(cfg)
+    with _CIRCUIT_LOCK:
+        st = _CIRCUIT_STATE.setdefault(key, {"fails": 0, "open_until": 0, "error": ""})
+        st["fails"] = int(st.get("fails") or 0) + 1
+        st["error"] = friendly_error(exc)
+        if st["fails"] >= _CIRCUIT_THRESHOLD:
+            st["open_until"] = time.time() + _CIRCUIT_OPEN_SECONDS
+            _LOG.warning("模型连续不可用，已熔断", extra=log_fields(
+                model=str(cfg.get("model") or ""),
+                fails=st["fails"], open_seconds=_CIRCUIT_OPEN_SECONDS,
+                error=st["error"]))
+
+
+def _circuit_success(cfg: dict) -> None:
+    key = _circuit_key(cfg)
+    with _CIRCUIT_LOCK:
+        _CIRCUIT_STATE.pop(key, None)
 
 
 def mask_key(key) -> str:
@@ -294,8 +387,37 @@ def _output_limit(cfg: dict) -> int:
     return max(256, min(n, 32768))
 
 
+def _post_cancellable(path: str, payload: dict, cfg: dict, should_stop=None) -> dict:
+    """非流式请求的可取消版本：后台线程发请求，前台每 0.1 秒检查一次停止标记。
+
+    用户点停止后调用方立即返回（后台线程随请求超时自然结束），不再等满
+    `timeout`；不引入新依赖，也兼容所有 urllib 的端点。
+    """
+    if not should_stop:
+        return _post(path, payload, cfg)
+    if should_stop():
+        raise LLMCancelled("用户已停止生成")
+    box: dict = {}
+
+    def _work() -> None:
+        try:
+            box["body"] = _post(path, payload, cfg)
+        except BaseException as exc:                     # noqa: BLE001
+            box["exc"] = exc
+
+    t = threading.Thread(target=_work, name="llm-post", daemon=True)
+    t.start()
+    while t.is_alive():
+        if should_stop():
+            raise LLMCancelled("用户已停止生成")
+        t.join(0.1)
+    if "exc" in box:
+        raise box["exc"]
+    return box["body"]
+
+
 def chat(messages: list[dict], tools: list[dict] | None = None, cfg: dict | None = None,
-         tool_choice: str | None = None) -> dict:
+         tool_choice: str | None = None, should_stop=None) -> dict:
     """返回 assistant message（dict）。可能含 tool_calls。
 
     额外挂 `_usage`（token 用量）与 `_model`，供 `agent_runs` 记录成本与复盘。
@@ -312,6 +434,9 @@ def chat(messages: list[dict], tools: list[dict] | None = None, cfg: dict | None
     会逼模型对着无关问题乱调工具。
     """
     cfg = cfg or load_cfg()
+    if should_stop and should_stop():
+        raise LLMCancelled("用户已停止生成")
+    _circuit_guard(cfg)
     payload: dict = {
         "model": cfg.get("model", "qwen2.5:14b"),
         "messages": _merge_system_messages(messages),
@@ -321,7 +446,16 @@ def chat(messages: list[dict], tools: list[dict] | None = None, cfg: dict | None
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice or "auto"
-    body = _post("/chat/completions", _apply_provider_quirks(payload, cfg), cfg)
+    try:
+        body = _post_cancellable("/chat/completions",
+                                 _apply_provider_quirks(payload, cfg), cfg,
+                                 should_stop=should_stop)
+    except LLMCancelled:
+        raise
+    except Exception as exc:                             # noqa: BLE001
+        _circuit_record(exc, cfg)
+        raise
+    _circuit_success(cfg)
     msg = body["choices"][0]["message"]
     msg["_usage"] = body.get("usage") or {}
     msg["_model"] = body.get("model") or cfg.get("model")
@@ -335,8 +469,57 @@ def chat(messages: list[dict], tools: list[dict] | None = None, cfg: dict | None
     return msg
 
 
+def _iter_resp_lines(resp, should_stop=None):
+    """后台线程读取响应行，主线程每 0.2 秒检查一次停止标记，保证可及时中断。"""
+    q: queue.Queue = queue.Queue()
+    _EOF = object()
+
+    def _reader() -> None:
+        try:
+            for raw in resp:
+                q.put(raw)
+        except BaseException as exc:                     # noqa: BLE001
+            q.put(exc)
+        finally:
+            q.put(_EOF)
+
+    threading.Thread(target=_reader, name="llm-sse-reader", daemon=True).start()
+    while True:
+        if should_stop and should_stop():
+            raise LLMCancelled("用户已停止生成")
+        try:
+            item = q.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        if item is _EOF:
+            return
+        if isinstance(item, BaseException):
+            raise item
+        yield item
+
+
 def chat_stream(messages: list[dict], tools: list[dict] | None = None,
-                cfg: dict | None = None, tool_choice: str | None = None):
+                cfg: dict | None = None, tool_choice: str | None = None,
+                should_stop=None):
+    cfg = cfg or load_cfg()
+    if should_stop and should_stop():
+        raise LLMCancelled("用户已停止生成")
+    _circuit_guard(cfg)
+    try:
+        yield from _chat_stream_inner(messages, tools, cfg, tool_choice,
+                                      should_stop=should_stop)
+    except LLMCancelled:
+        raise
+    except Exception as exc:                             # noqa: BLE001
+        _circuit_record(exc, cfg)
+        raise
+    else:
+        _circuit_success(cfg)
+
+
+def _chat_stream_inner(messages: list[dict], tools: list[dict] | None = None,
+                       cfg: dict | None = None, tool_choice: str | None = None,
+                       should_stop=None):
     """流式调用 `/chat/completions`，逐块 yield：`{delta, finish_reason, usage, model}`。
 
     只依赖 OpenAI 兼容的 SSE 协议，不绑定具体厂商：
@@ -397,6 +580,8 @@ def chat_stream(messages: list[dict], tools: list[dict] | None = None,
             model=_model, content_type=ctype,
             elapsed_ms=int((time.time() - _t0) * 1000)))
         if "application/json" in ctype:
+            if should_stop and should_stop():
+                raise LLMCancelled("用户已停止生成")
             body = json.loads(resp.read().decode("utf-8"))
             msg = (body.get("choices") or [{}])[0].get("message") or {}
             yield {"delta": {
@@ -410,7 +595,9 @@ def chat_stream(messages: list[dict], tools: list[dict] | None = None,
 
         saw_finish = False
         try:
-            for raw in resp:
+            for raw in _iter_resp_lines(resp, should_stop):
+                if should_stop and should_stop():
+                    raise LLMCancelled("用户已停止生成")
                 line = raw.decode("utf-8", "ignore").strip()
                 if not line or line.startswith(":"):
                     continue
@@ -473,7 +660,9 @@ def chat_json(system: str, user: str, cfg: dict | None = None) -> dict | None:
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     }
     try:
+        _circuit_guard(cfg)
         body = _post("/chat/completions", _apply_provider_quirks(payload, cfg), cfg)
+        _circuit_success(cfg)
         content = body["choices"][0]["message"].get("content") or ""
         content = str(content).strip()
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content).strip()
@@ -489,7 +678,10 @@ def chat_json(system: str, user: str, cfg: dict | None = None) -> dict | None:
                 except ValueError:
                     return None
             return None
-    except Exception:                                        # noqa: BLE001
+    except ModelCircuitOpen:
+        return None
+    except Exception as exc:                                 # noqa: BLE001
+        _circuit_record(exc, cfg)
         return None
 
 
@@ -900,6 +1092,10 @@ def friendly_error(exc: Exception) -> str:
     原始报错仍然通过 `error_detail()` 暴露给系统设置页，排查不受影响；
     聊天正文只保留「哪一类问题、下一步怎么办」。
     """
+    if isinstance(exc, LLMCancelled):
+        return "已停止生成"
+    if isinstance(exc, ModelCircuitOpen):
+        return str(exc)
     if isinstance(exc, urllib.error.HTTPError):
         code = int(getattr(exc, "code", 0) or 0)
         if code in (401, 403):
