@@ -510,6 +510,39 @@ class MailAiAndTodoTest(unittest.TestCase):
         self.assertTrue(agent_loop._looks_like_fake_proposal(
             "已为您将候选人阶段推进到待入职，并已导出名单。", trace))
 
+    def test_guopin_zip_upload_and_recursive_dir_ingest(self):
+        """支持直接上传国聘 .zip 批量包：自动安全解压嵌套目录、跳过 __MACOSX、防路径穿越、自动标渠道「国聘」。"""
+        import io
+        import zipfile
+        from urllib.parse import quote
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("国聘简历/工艺研究所/周明轩_简历.txt",
+                        "姓名：周明轩\n学历：硕士\n毕业院校：哈尔滨工业大学\n专业：材料加工工程\n电话：13800138999\n邮箱：zhoumx@example.com\n")
+            zf.writestr("__MACOSX/._周明轩_简历.txt", "junk")
+            zf.writestr("../../outside_escape.txt",
+                        "姓名：越权测试\n学历：本科\n电话：13900139000\n")
+        st, txt = _asgi(
+            server.app, "POST",
+            f"/api/upload?name={quote('国聘_2027届简历导出.zip')}",
+            {"Content-Type": "application/octet-stream"},
+            buf.getvalue(),
+        )
+        self.assertEqual(st, 200, txt)
+        res = json.loads(txt)
+        self.assertTrue(res.get("ok"), res)
+        conn = db.connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT c.name, a.channel FROM candidates c "
+                "JOIN applications a ON a.candidate_id = c.id "
+                "WHERE c.name = '周明轩' LIMIT 1"
+            ).fetchone()
+            self.assertIsNotNone(row, "ZIP 嵌套目录里的周明轩应已成功入库")
+            self.assertEqual(row["channel"], "国聘")
+        finally:
+            conn.close()
+
     def test_brief_v5_separates_important_and_minor_todos(self):
         conn = db.connect(self.db_path)
         try:

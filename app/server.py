@@ -1702,23 +1702,25 @@ async def api_upload(request: Request, name: str = Query(...),
     """
     s = _session(x_tp_token, x_tp_role)
     require(s, "ingest")
+    is_zip = str(name or "").strip().lower().endswith(".zip")
+    max_bytes = max(MAX_UPLOAD_BYTES, 100 * 1024 * 1024) if is_zip else MAX_UPLOAD_BYTES
     declared = (request.headers.get("content-length") or "").strip()
-    if declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+    if declared.isdigit() and int(declared) > max_bytes:
         raise HTTPException(status_code=413,
-                            detail=f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)} MB 上限：{name}")
+                            detail=f"文件超过 {max_bytes // (1024 * 1024)} MB 上限：{name}")
     body = await request.body()
     if not body:
         raise HTTPException(status_code=400, detail="文件是空的")
-    if len(body) > MAX_UPLOAD_BYTES:
+    if len(body) > max_bytes:
         raise HTTPException(status_code=413,
-                            detail=f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)} MB 上限：{name}")
+                            detail=f"文件超过 {max_bytes // (1024 * 1024)} MB 上限：{name}")
     # 文件名只留 basename，去掉路径分隔符（防目录穿越）
     safe = os.path.basename(name or "resume").strip() or "resume"
     for ch in ("\\", "/", ":", "*", "?", "\"", "<", ">", "|"):
         safe = safe.replace(ch, "_")
-    if not safe.lower().endswith(tuple(parse_mod.SUPPORTED)):
+    if not (safe.lower().endswith(tuple(parse_mod.SUPPORTED)) or safe.lower().endswith(".zip")):
         raise HTTPException(status_code=415,
-                            detail=f"不支持的文件类型：{safe}（只收 {'/'.join(parse_mod.SUPPORTED)}）")
+                            detail=f"不支持的文件类型：{safe}（只收 {'/'.join(parse_mod.SUPPORTED)}/.zip）")
     jd, tiers = _jd_tiers()
     # v1.23.2：**必须和「导入本地文件夹」同一口径**。
     # 这里原来写死 use_llm=False，等于上传的照片永远不做模型分析——

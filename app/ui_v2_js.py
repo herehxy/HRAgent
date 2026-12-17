@@ -12215,7 +12215,7 @@ async function initChat(){
             '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"></path>' +
               '<path d="m6 13 6 6 6-6"></path></svg></button>' +
           '<input type="file" id="chatFile" style="display:none" multiple ' +
-            'accept=".pdf,.doc,.docx,.txt,.md,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff">' +
+            'accept=".pdf,.doc,.docx,.txt,.md,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.zip">' +
           '<div class="ciwrap">' +
             /* 待发送附件：放在 composer 内部上方，发送后移进用户消息气泡。 */
             '<div class="chatpending" id="chatPending" hidden></div>' +

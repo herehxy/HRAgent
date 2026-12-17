@@ -2350,6 +2350,89 @@ def _ingest_dir_file(path: str, *, db_path: str, cfg: dict, jd: dict,
                 pass
 
 
+def _infer_channel_from_hint(path_hint: str, default_channel: str = "文件夹") -> str:
+    """根据目录名、ZIP 包名或文件名自动识别常见招聘渠道（如国聘）。"""
+    h = str(path_hint or "").lower()
+    if any(k in h for k in ("国聘", "iguopin", "guopin")):
+        return "国聘"
+    if any(k in h for k in ("智联", "zhaopin")):
+        return "智联招聘"
+    if any(k in h for k in ("前程无忧", "51job")):
+        return "前程无忧"
+    if any(k in h for k in ("boss直聘", "zhipin")):
+        return "BOSS直聘"
+    if any(k in h for k in ("猎聘", "liepin")):
+        return "猎聘"
+    return default_channel
+
+
+def _safe_extract_zip(zip_path: str, dest_dir: str, *,
+                      max_total_bytes: int = 200 * 1024 * 1024,
+                      max_files: int = 500) -> list[tuple[str, str]]:
+    """安全解压 ZIP 中的简历文件，返回 [(本地路径, 原始路径提示), ...]。
+
+    防护：
+      - 防 Zip Slip 路径穿越（扁平落盘 + realpath 边界校验）
+      - 防压缩炸弹（总解压字节上限 + 文件数上限）
+      - 自动兼容 Windows GBK 编码中文文件名（常见于国聘后台批量导出）
+      - 自动跳过 __MACOSX / 隐藏文件与非简历格式
+    """
+    import zipfile as _zf
+
+    out: list[tuple[str, str]] = []
+    dest_real = os.path.realpath(dest_dir)
+    zip_base = os.path.basename(zip_path)
+    total_written = 0
+    try:
+        with _zf.ZipFile(zip_path, "r") as zf:
+            for idx, info in enumerate(zf.infolist(), 1):
+                if info.is_dir():
+                    continue
+                raw_name = info.filename
+                if not (info.flag_bits & 0x800):
+                    try:
+                        raw_name = raw_name.encode("cp437").decode("gbk")
+                    except Exception:  # noqa: BLE001
+                        raw_name = info.filename
+                norm = raw_name.replace("\\", "/")
+                parts = [p for p in norm.split("/") if p and p not in (".", "..")]
+                if not parts or any(p.startswith("__MACOSX") or p.startswith(".") for p in parts):
+                    continue
+                leaf = parts[-1]
+                if not leaf.lower().endswith(parse_mod.SUPPORTED):
+                    continue
+                if len(out) >= max_files:
+                    break
+                if info.file_size > 0 and total_written + info.file_size > max_total_bytes:
+                    continue
+                safe_leaf = re.sub(r'[\\/:*?"<>|]+', "_", leaf).strip() or f"resume_{idx}"
+                target = os.path.join(dest_dir, f"z{idx:04d}_{safe_leaf}")
+                if not os.path.realpath(target).startswith(dest_real + os.sep):
+                    continue
+                written = 0
+                with zf.open(info, "r") as src, open(target, "wb") as dst:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if total_written + written > max_total_bytes:
+                            dst.close()
+                            try:
+                                os.remove(target)
+                            except OSError:
+                                pass
+                            written = -1
+                            break
+                        dst.write(chunk)
+                if written >= 0:
+                    total_written += written
+                    out.append((target, f"{zip_base}/{norm}"))
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
 def ingest_dir(folder: str, jd: dict, tiers: dict, db_path: str,
                cfg: dict | None = None, channel: str = "文件夹",
                job_id: int | None = None, use_llm: bool = False,
@@ -2357,19 +2440,46 @@ def ingest_dir(folder: str, jd: dict, tiers: dict, db_path: str,
                on_progress=None) -> dict:
     """手工导入文件夹中的简历（离线可用，不依赖邮箱）。
 
-    体积上限与邮件附件**同一口径**（`max_attachment_mb`）。此前这条校验只在
-    邮件路径上有，文件夹导入是"照单全收"——一份 17MB 的技术书 PDF 就是这么进来的：
-    解析必然失败、落成一个"待人工判读"的空档案，还凭空多出一个候选人。
-    超限的文件**不导入、也不删**，只在明细里说明原因（HR 自己决定怎么处理）。
+    支持递归扫描子目录与自动安全解压 `.zip` 批量简历包（如国聘后台导出），
+    并按目录/压缩包名自动识别渠道。体积上限与邮件附件**同一口径**（`max_attachment_mb`）。
     """
+    import shutil as _shutil
+    import tempfile as _tmp
+
     cfg = cfg or mb.load_config()
     started = time.time()
     limit = int(cfg.get("max_attachment_mb", 20) or 20) * 1024 * 1024
-    files = sorted(f for f in glob.glob(os.path.join(folder, "*"))
-                   if f.lower().endswith(parse_mod.SUPPORTED))
+
+    # 递归扫描：收集常规简历 + 自动安全解压 .zip 压缩包
+    entries: list[tuple[str, str]] = []  # (filepath, channel_hint)
+    zip_files: list[str] = []
+    for root, dirs, fnames in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__MACOSX")
+        for fn in sorted(fnames):
+            if fn.startswith("."):
+                continue
+            fp = os.path.join(root, fn)
+            low = fn.lower()
+            if low.endswith(".zip"):
+                zip_files.append(fp)
+            elif low.endswith(parse_mod.SUPPORTED):
+                entries.append((fp, fp))
+
+    zip_tmp_dir = ""
+    if zip_files:
+        zip_tmp_dir = _tmp.mkdtemp(prefix="hragent-zip-")
+        for zi, zfp in enumerate(zip_files):
+            sub_dir = os.path.join(zip_tmp_dir, f"pkg_{zi}")
+            os.makedirs(sub_dir, exist_ok=True)
+            for ex_path, hint in _safe_extract_zip(zfp, sub_dir):
+                entries.append((ex_path, f"{zfp}/{hint}"))
+
+    files = [e[0] for e in entries]
+    hint_map = {e[0]: e[1] for e in entries}
     report = {"scanned": len(files), "added": 0, "merged_versions": 0,
               "skipped_dup": 0, "skipped_oversize": 0, "failed": 0,
-              "parse_failed": 0, "max_attachment_mb": limit // (1024 * 1024), "details": []}
+              "parse_failed": 0, "max_attachment_mb": limit // (1024 * 1024),
+              "zips_unpacked": len(zip_files), "details": []}
     # 并发度：1 = 老行为（逐份）；2–4 由系统配置开启。
     # 每个文件独立连接，偶发 locked/readonly 由 `_db_retry` 吸收；
     # 并发只影响解析/模型等待，不会让两个线程共用一条连接。
@@ -2388,9 +2498,10 @@ def ingest_dir(folder: str, jd: dict, tiers: dict, db_path: str,
                  else "导入目录里没有可导入的简历"))
 
     def _one(path: str) -> dict:
+        _ch = _infer_channel_from_hint(hint_map.get(path, path), channel)
         return _ingest_dir_file(
             path, db_path=db_path, cfg=cfg, jd=jd, tiers=tiers,
-            channel=channel, job_id=job_id, use_llm=use_llm,
+            channel=_ch, job_id=job_id, use_llm=use_llm,
             llm_conf=llm_conf, limit=limit)
 
     def _apply(res: dict) -> None:
@@ -2494,6 +2605,8 @@ def ingest_dir(folder: str, jd: dict, tiers: dict, db_path: str,
         message=(f"导入结束：扫描 {report['scanned']} 份，新增 {report['added']} 人，"
                  f"同人新版本 {report['merged_versions']} 份，"
                  f"重复 {report['skipped_dup']} 份，失败 {report['failed']} 份"))
+    if zip_tmp_dir:
+        _shutil.rmtree(zip_tmp_dir, ignore_errors=True)
     return report
 
 
