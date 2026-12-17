@@ -7829,26 +7829,29 @@ function renderMail(){
     '</div>' +
 
     '<div class="medit">' +
-      '<div class="medit-head">' +
-        '<h3>邮件正文与发送</h3>' +
-        '<span class="hint">支持直接编辑、插入表格与点击下方变量标签</span>' +
-      '</div>' +
       '<div class="mail-ai-bar" id="mailAiBar">' +
         '<div class="mail-ai-bar-top">' +
-          '<span class="mail-ai-badge">' +
-            '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
-              '<path d="M12 2l2.1 6.2L20 10l-5.9 1.8L12 18l-2.1-6.2L4 10l5.9-1.8L12 2zm7 12l1.1 3.1L23 18l-2.9.9L19 22l-1.1-3.1L15 18l2.9-.9L19 14z"/>' +
-            '</svg>AI 邮件助手' +
-          '</span>' +
-          '<input id="mAiGoal" type="text" placeholder="告诉 AI 想写什么（如：问期望薪资与到岗时间、通知改期、润色当前正文）…" ' +
-            'oninput="window.MAIL_REPLY_MID=\'\'" ' +
-            'onkeydown="if(event.key===\'Enter\'&&!event.isComposing){aiDraftMail()}">' +
-          '<button type="button" class="btn sm mail-ai-go" id="btnMailAiTop" onclick="aiDraftMail()">✦ AI 生成</button>' +
+          '<div class="mail-ai-pill">' +
+            '<span class="mail-ai-brand">' +
+              '<span class="mail-ai-spark" aria-hidden="true">' +
+                '<svg width="16" height="16" viewBox="0 0 24 24" fill="none">' +
+                  '<defs><linearGradient id="gMailSpark" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">' +
+                    '<stop offset="0%" stop-color="#1a73e8"/><stop offset="55%" stop-color="#6e7bf2"/><stop offset="100%" stop-color="#b06ce0"/>' +
+                  '</linearGradient></defs>' +
+                  '<path d="M12 2C12.7 7.2 16.8 11.3 22 12C16.8 12.7 12.7 16.8 12 22C11.3 16.8 7.2 12.7 2 12C7.2 11.3 11.3 7.2 12 2Z" fill="url(#gMailSpark)"/>' +
+                '</svg>' +
+              '</span>' +
+              '<span>AI 邮件助手</span>' +
+            '</span>' +
+            '<input id="mAiGoal" type="text" placeholder="输入写信意图（如“问期望薪资与到岗时间”“通知面试改期”“润色正文”）…" ' +
+              'oninput="window.MAIL_REPLY_MID=\'\'" ' +
+              'onkeydown="if(event.key===\'Enter\'&&!event.isComposing){aiDraftMail()}">' +
+            '<button type="button" class="mail-ai-go" id="btnMailAiTop" onclick="aiDraftMail()">生成草稿</button>' +
+          '</div>' +
         '</div>' +
         '<div class="mail-ai-chips">' +
-          '<span class="mail-ai-chips-lbl">快捷指令</span>' +
           '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'面试邀请\')">约面试</button>' +
-          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'询问期望薪资和最快到岗时间\')">问薪资/到岗</button>' +
+          '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'询问期望薪资和最快到岗时间\')">问薪资 / 到岗</button>' +
           '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'沟通面试改期并确认新时间\')">面试改期</button>' +
           '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'请候选人补充应聘材料\')">补充材料</button>' +
           '<button type="button" class="mail-ai-chip" onclick="quickMailIntent(\'发Offer\')">发 Offer</button>' +
@@ -7857,29 +7860,33 @@ function renderMail(){
         '</div>' +
         '<div class="mail-ai-note" id="mailAiCard" hidden></div>' +
       '</div>' +
-      '<div class="mrow"><label>主题</label>' +
-        '<input id="mSubject" placeholder="输入邮件主题，或选择左侧模板点击「生成草稿」…" ' +
-          'onfocus="__mailLastTarget=\'mSubject\'"></div>' +
-      '<div id="mMiss" style="margin:4px 0"></div>' +
-      '<div class="mvar-bar"><span class="mvar-bar-lbl">点击插入变量：</span>' +
-        '<div class="mvar-bar-list">' + chips + '</div></div>' +
-      EDITOR_TOOLBAR('mBody') +
-      '<div id="mBody" class="richeditor" contenteditable="true" ' +
-        'onfocus="__mailLastTarget=\'mBody\'" ' +
-        'oninput="onEditorInput(\'mBody\')" onpaste="return onEditorPaste(event)"></div>' +
-      '<div class="medit-actions">' +
-        '<div class="medit-actions-l">' +
-          '<button type="button" class="btn" onclick="saveAsTemplate()">存为模板</button>' +
-          '<button type="button" class="btn ghost" onclick="clearMailBody()">清空正文</button>' +
+      '<div class="mail-composer">' +
+        '<div class="mrow mail-subj-row"><label>主题</label>' +
+          '<input id="mSubject" placeholder="请输入邮件主题，或用上方 AI 助手 / 左侧模板自动生成…" ' +
+            'onfocus="__mailLastTarget=\'mSubject\'"></div>' +
+        '<div id="mMiss" style="margin:0 12px"></div>' +
+        '<div class="mail-tb-wrap">' +
+          EDITOR_TOOLBAR('mBody') +
+          '<button type="button" class="btn sm ghost mail-var-toggle" id="btnMailVarToggle" ' +
+            'onclick="var w=document.getElementById(\'mVarWrap\');if(w){w.hidden=!w.hidden;this.classList.toggle(\'on\',!w.hidden)}">{x} 插入变量 ▾</button>' +
         '</div>' +
-        '<div class="medit-actions-r">' +
-          '<span class="hint">后台异步发送，不阻塞操作</span>' +
-          '<button type="button" class="btn primary" id="btnMailSend" onclick="sendMail()"' +
-            (M_SENDING ? ' disabled' : '') + '>' +
-            (M_SENDING ? '发送中…' : '确认发送') + '</button>' +
+        '<div class="mvar-bar mail-var-fold" id="mVarWrap" hidden>' +
+          '<div class="mvar-bar-list">' + chips + '</div></div>' +
+        '<div id="mBody" class="richeditor mail-body-ed" contenteditable="true" ' +
+          'data-placeholder="在这里输入邮件正文，或点击上方「✦ AI 生成」自动起草…" ' +
+          'onfocus="__mailLastTarget=\'mBody\'" ' +
+          'oninput="onEditorInput(\'mBody\')" onpaste="return onEditorPaste(event)"></div>' +
+        '<div class="medit-actions mail-composer-foot">' +
+          '<div class="medit-actions-l">' +
+            '<button type="button" class="btn mail-send-pill" id="btnMailSend" onclick="sendMail()"' +
+              (M_SENDING ? ' disabled' : '') + '>' +
+              (M_SENDING ? '发送中…' : '确认发送') + '</button>' +
+            '<button type="button" class="btn mail-sec-pill" onclick="saveAsTemplate()">存为模板</button>' +
+            '<button type="button" class="btn mail-sec-pill" onclick="clearMailBody()">清空正文</button>' +
+          '</div>' +
         '</div>' +
       '</div>' +
-      '<div id="mailSentBox" style="margin-top:10px"></div>' +
+      '<div id="mailSentBox" style="margin-top:8px"></div>' +
     '</div></div>' +
     '<div class="mail-inbox-pane" id="mailPaneInbox"' + (window.MAIL_TAB === 'inbox' ? '' : ' hidden') + '>' +
       '<div class="mail-inbox-bar">' +
@@ -16833,7 +16840,10 @@ async function aiDraftMail(){
     return aiSeq !== AI_DRAFT_SEQ || String(cid0) !== String(M_CID)
       || !M_CID || String(reply0 || '') !== String(window.MAIL_REPLY_MID || '');
   }
-  if(btnTop){ btnTop.disabled = true; btnTop.textContent = 'AI 思考中…'; }
+  var barEl = document.getElementById('mailAiBar');
+  if(btnTop){ btnTop.disabled = true; btnTop.textContent = '生成中…'; }
+  if(barEl) barEl.classList.add('is-loading');
+  _renderMailAiNote('正在结合候选人档案、简历与往来邮件生成草稿…', [], 'AI 处理中');
   try{
     /* 1) 非回复具体来信时：无意图优先套用当前/阶段匹配模板；简短纯模板意图（如“发Offer”“婉拒”）自动切换对应模板并填参 */
     var isPolish = /润色|优化|改写|精简|委婉|正式|通顺|语气/.test(goal);
@@ -16895,7 +16905,8 @@ async function aiDraftMail(){
     _renderMailAiNote(tag, r.warnings || [], mLabel);
     toast('已自动填入建议草稿，请核对后手动发送', 'ok');
   }finally{
-    if(aiSeq === AI_DRAFT_SEQ && btnTop){ btnTop.disabled = false; btnTop.textContent = '✦ AI 生成'; }
+    if(barEl) barEl.classList.remove('is-loading');
+    if(aiSeq === AI_DRAFT_SEQ && btnTop){ btnTop.disabled = false; btnTop.textContent = '生成草稿'; }
   }
 }
 
