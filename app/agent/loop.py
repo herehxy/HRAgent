@@ -1866,7 +1866,9 @@ def _proposal_brief(p: dict, conn=None) -> dict:
             # v1.25：给卡片一个**中文名**。原来显示的是 `set_stage` 这种函数名，
             # HR 不需要看懂代码标识符。取不到就回落到原名，不至于空白。
             "tool_label": _TOOL_LABEL.get(p["tool"], p["tool"]),
-            "summary": p["summary"],
+            "summary": (db.proposal_live_summary(conn, p,
+                                                 a if isinstance(a, dict) else {})
+                        if conn is not None else p["summary"]),
             "risk": p["risk"],
             # 状态必须带出来：历史回放里已执行/已拒绝的提案不能还显示可点的按钮。
             "status": p.get("status") or "待确认",

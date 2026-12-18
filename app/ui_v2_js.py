@@ -1700,7 +1700,7 @@ async function decidePropIds(ids, decision, label){
   toast('已处理 ' + done + ' 条' + (fail ? ('，失败 ' + fail + ' 条') : ''), fail ? 'warn' : 'ok');
   updatePropCount();
   renderOverviewTodoCenter();
-  load({push: false});
+  refreshAfterProposal();
 }
 
 function cleanLowValueProps(){
@@ -3804,6 +3804,14 @@ async function copilotRun(cid, action, question){
           streamText = '';
           COPILOT_STATE.partial = '';
           ans.innerHTML = '';
+        }else if(ev.type === 'tool_result'){
+          /* 工具真的改写了数据（如偏好/导入/直接写）时立即刷新页面与当前档案；
+             待确认提案本身不会直接改库，但列表/提案面板同步一下无副作用。 */
+          if(ev.ok !== false && (ev.tool === 'ingest_resumes' ||
+             ev.tool === 'remember_preference' || ev.tool === 'run_proactive_scan' ||
+             /^(set_|add_|assign_|unassign_|archive_|merge_|create_|update_|manage_|save_|remove_|restore_|clear_|truncate_|rebuild_|reanalyze_|bulk_|route_|mark_|suggest_|split_|import_)/.test(ev.tool || ''))){
+            refreshAfterIngest();
+          }
         }else if(ev.type === 'done'){
           final = ev;
         }else if(ev.type === 'error'){
@@ -15171,6 +15179,7 @@ async function decideAllCardProps(el, decision, scope){
   toast((approve ? '已执行 ' : '已拒绝 ') + success + ' 条' +
         (failed ? ('，' + failed + ' 条失败') : ''), failed ? 'warn' : 'ok');
   if(CHAT_CONV_ID) openConversation(CHAT_CONV_ID);
+  refreshAfterProposal();
 }
 
 /* ---------- 面试单位：多选（照搬原版 multiRender/multiAdd）----------
@@ -15356,8 +15365,7 @@ async function decideAllProps(decision){
   }
   toast('已处理 ' + done + ' 条' + (fail ? ('，失败 ' + fail + ' 条') : ''));
   /* 批量是一次性操作，重建一次列表可以接受；单条决定见 decideProp 的局部更新 */
-  loadProps();
-  load({push:false});
+  refreshAfterProposal();
 }
 /* 同一提案可能同时出现在「对话卡片」和右侧「待确认提案」面板里，
    两处必须一起变灰、一起显示用户点了哪个；只停被点的那个按钮等于没停。 */
@@ -15405,6 +15413,23 @@ function settlePropCard(pid, decision){
   var row = document.getElementById('prop-' + pid);
   if(row) row.classList.add('done');
 }
+/* 提案执行后立即同步界面：列表、待办、当前打开档案（含右侧 AI 副驾上下文）。
+   以前只 load() 列表，当前档案头部/副驾仍显示旧阶段，要等后台轮询或手动刷新。 */
+function refreshAfterProposal(){
+  try{ load({push:false}); }catch(e){}
+  try{ if(typeof loadProps === 'function') loadProps(); }catch(e){}
+  try{ if(typeof refreshDailyBrief === 'function') refreshDailyBrief(); }catch(e){}
+  setTimeout(function(){
+    try{
+      if(typeof CUR === 'undefined' || !CUR) return;
+      if(typeof refreshDetailKeepCockpit !== 'function') return;
+      if(typeof _detailFormDirty === 'function' && _detailFormDirty()) return;
+      refreshDetailKeepCockpit({force: true});
+    }catch(e){}
+    /* 对话/副驾里可能还展示着该提案的旧摘要：让下一次进入保持最新
+       （卡片由 settlePropCard 即时标成已处理；档案信息由上面刷新）。 */
+  }, 120);
+}
 async function decideProp(pid, decision, btn){
   /* 单条提案一点即执行，不再弹出割裂的二次确认框（仍写审计并锁按钮防连点）。 */
   markPropPending(pid, decision);
@@ -15424,7 +15449,7 @@ async function decideProp(pid, decision, btn){
   PROPS = PROPS.filter(function(x){ return Number(x.id) !== Number(pid); });
   updatePropCount();
   toast(r.message || (decision === 'approve' ? '已执行' : '已拒绝'));
-  load({push:false});
+  refreshAfterProposal();
 }
 /* ---------- Agent 批量任务：初筛并生成待确认提案 ---------- */
 async function agentScreenChecked(){

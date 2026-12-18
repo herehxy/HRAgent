@@ -5397,6 +5397,17 @@ def create_proposal(conn: sqlite3.Connection, session_id: str, tool: str, args: 
             "AND session_id = ? ORDER BY id DESC LIMIT 1",
             (dedup_key, session_id)).fetchone()
         if _dup:
+            # 复用待确认提案时，用**本次最新读取到的参数/快照/摘要**刷新旧提案：
+            # 如果期间档案阶段/字段变了，旧行里的 expected_stage / _pre_image
+            # 已经过期。若不刷新，HR 重新发同一句指令会一直拿回那条“注定失败”
+            # 的旧提案（卡片摘要也停在旧阶段），看起来像助手不更新档案。
+            _new_args = _seal_sensitive_args(args)
+            conn.execute(
+                "UPDATE proposals SET args = ?, summary = ?, risk = ?, source = ? "
+                "WHERE id = ? AND status = '待确认'",
+                (json.dumps(_new_args, ensure_ascii=False), summary, risk,
+                 source, int(_dup["id"])),
+            )
             # 读事务也占着写锁。commit（而不是 rollback）释放锁的同时
             # 不会撤销调用方在同一连接上已有的写入。
             conn.commit()
@@ -6732,6 +6743,51 @@ def proposal_changes(conn: sqlite3.Connection, proposal: dict) -> list[dict]:
     return out
 
 
+def proposal_live_summary(conn: sqlite3.Connection, proposal: dict,
+                          args: dict | None = None) -> str:
+    """待确认的 set_stage 提案摘要随当前阶段实时刷新。
+
+    旧提案是在「新投递」时生成的，后来 HR 把阶段手工改成「初筛通过」，
+    存储的 summary 仍写着“从「新投递」推进到「待面试」”，而卡片 changes
+    已经显示当前「初筛通过 → 待面试」——两行自相矛盾。摘要不是业务数据，
+    展示前把阶段词同步为当前阶段即可。
+    """
+    s = str(proposal.get("summary") or "")
+    if proposal.get("tool") != "set_stage" or not s:
+        return s
+    if (proposal.get("status") or "待确认") != "待确认":
+        return s
+    a = args if args is not None else proposal.get("args")
+    if isinstance(a, str):
+        try:
+            a = json.loads(a)
+        except Exception:
+            a = None
+    if not isinstance(a, dict):
+        return s
+    aid = a.get("application_id")
+    try:
+        aid = int(aid) if aid is not None else None
+    except (TypeError, ValueError):
+        aid = None
+    if not aid:
+        return s
+    try:
+        row = conn.execute("SELECT stage FROM applications WHERE id = ?",
+                           (aid,)).fetchone()
+    except Exception:                                        # noqa: BLE001
+        return s
+    if not row:
+        return s
+    cur = str(row["stage"] or "").strip()
+    if not cur:
+        return s
+    out = re.sub(r"从「[^」]*」推进到", f"从「{cur}」推进到", s, count=1)
+    if out == s:
+        out = re.sub(r"从「[^」]*」改为", f"从「{cur}」改为", s, count=1)
+    return out
+
+
 def card_for_proposal(conn: sqlite3.Connection, pid: int) -> dict | None:
     """按提案 id 组装卡片。历史回放用 —— 让"我做过的操作"能重现在对话里。"""
     p = get_proposal(conn, pid)
@@ -6768,7 +6824,8 @@ def card_for_proposal(conn: sqlite3.Connection, pid: int) -> dict | None:
             cname = None
     return {"proposal_id": p["id"], "tool": p["tool"],
             "tool_label": TOOL_LABEL.get(p["tool"], p["tool"]),
-            "summary": p["summary"], "risk": p["risk"],
+            "summary": proposal_live_summary(conn, p, a if isinstance(a, dict) else {}),
+            "risk": p["risk"],
             "status": p["status"],            # 待确认 / 已执行 / 已拒绝
             "candidate_id": cid,
             "candidate_name": cname,

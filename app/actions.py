@@ -62,12 +62,21 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
             _before = db.get_application(conn, aid) or {}
             _cur_stage = str(_before.get("stage") or "").strip()
             _expected = str(args.get("expected_stage") or "").strip()
-            if _expected and _cur_stage != _expected:
-                return {"ok": False,
-                        "error": f"提案创建时档案在「{_expected}」，现在已是「{_cur_stage}」。"
-                                 "为避免把阶段改回去，本次没有执行；请刷新提案后重新发起。"}
-            # 老提案没有 expected_stage：至少拦住“目标阶段比当前更早”的倒退。
             _order = stages_mod.all_stages()
+            if _expected and _cur_stage != _expected:
+                # 阶段在提案创建后又被推进过（如 HR 先手工把「新投递」改成
+                # 「初筛通过」，再点之前的「推进到待面试」提案）。
+                # 只要目标阶段仍在当前阶段之后，就是安全的继续推进，不能因为
+                # 快照过期就把提案卡死；只有目标等于/早于当前阶段才按过期拦截。
+                _forward = (_cur_stage in _order and stage in _order
+                            and _order.index(stage) > _order.index(_cur_stage))
+                if not _forward:
+                    return {"ok": False,
+                            "error": f"提案创建时档案在「{_expected}」，现在已是「{_cur_stage}」。"
+                                     "为避免把阶段改回去，本次没有执行；请刷新提案后重新发起。"}
+                result["stale_stage_updated"] = {
+                    "expected": _expected, "current": _cur_stage, "target": stage}
+            # 老提案没有 expected_stage：至少拦住“目标阶段比当前更早”的倒退。
             if (not _expected and _cur_stage in _order and stage in _order
                     and _order.index(stage) < _order.index(_cur_stage)):
                 return {"ok": False,
@@ -1100,7 +1109,13 @@ def apply_proposal(db_path: str, proposal_id: int, decision: str,
         db.decide_proposal(conn, proposal_id, "approve", operator, role,
                            str(result.get("after")))
         result["status"] = "已执行"
+        _stale = result.get("stale_stage_updated") or {}
         result["message"] = "提案已由 HR 确认并生效"
+        if _stale:
+            result["message"] += (
+                f"（档案阶段已由「{_stale.get('expected')}」推进到"
+                f"「{_stale.get('current')}」，已按当前阶段继续推进到"
+                f"「{_stale.get('target')}」）")
         return result
     finally:
         # 任何提前返回/异常：若提案仍停在「执行中」，放回「待确认」，
