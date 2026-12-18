@@ -8738,6 +8738,11 @@ body.readonly .dhead-act .btn.primary{display:none!important}
 .cp-a h1,.cp-a h2,.cp-a h3,.cp-a h4{font-size:calc(13.5px * var(--ui-fs, 1));margin:8px 0 4px;color:var(--ink)}
 .cp-a pre{max-width:100%;overflow:auto}
 .cp-a table{max-width:100%}
+/* 副驾里的待确认提案/草稿卡：窄栏下按钮自动换行，别挤出面板 */
+.cp-msg.cp-assistant .dcard{margin-top:8px;border-radius:8px;padding:10px 12px}
+.cp-msg.cp-assistant .dcard-t{font-size:calc(13px * var(--ui-fs, 1))}
+.cp-msg.cp-assistant .dcard .dcard-a,
+.cp-msg.cp-assistant .proprow-a{flex-wrap:wrap}
 
 
 

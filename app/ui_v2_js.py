@@ -3620,6 +3620,8 @@ function _copilotRestoreState(snap){
   var thread = document.getElementById('copilotThread');
   if(thread && snap.threadHtml){
     thread.innerHTML = snap.threadHtml;
+    bindDraftCards(thread);
+    bindProposalCards(thread);
     thread.scrollTop = thread.scrollHeight;
   }else{
     var ans0 = document.getElementById('copilotAnswer');
@@ -3822,6 +3824,14 @@ async function copilotRun(cid, action, question){
     COPILOT_STATE.history.push({role: 'assistant', content: COPILOT_STATE.answer.slice(0, 800)});
     if(COPILOT_STATE.history.length > 8) COPILOT_STATE.history = COPILOT_STATE.history.slice(-8);
     ans.innerHTML = mdLite(COPILOT_STATE.answer || '没有返回可用结果');
+    /* 副驾同样会调用写工具生成待确认提案/邮件草稿；必须把确认/拒绝按钮
+       和草稿卡真正渲染出来（之前只渲染了文字+建议动作，模型说“点下方确认
+       按钮”却一个按钮都没有，根因就在这里）。 */
+    var _cpCards = aWrap;
+    if((final.drafts || []).length) renderDraftCards(_cpCards, final.drafts);
+    if((final.pending_proposals || []).length){
+      renderProposalCards(_cpCards, final.pending_proposals, {hideCand: true});
+    }
     var _th2 = document.getElementById('copilotThread');
     if(_th2) _th2.scrollTop = _th2.scrollHeight;
     _copilotRenderActions(final.suggested_actions || []);
@@ -14965,33 +14975,55 @@ async function askAgent(override){
     await askAgentNonStream(sendQ, live, gen, resumeFlag, extraCtx, turnAttTokens);
   }
 }
+var _DRAFT_SEQ = 0;
+function _draftMap(){
+  window.__DRAFTS = window.__DRAFTS || {};
+  return window.__DRAFTS;
+}
+/* 草稿按钮事件绑定与渲染分离：AI 副驾切走/档案刷新会用 innerHTML 还原
+   整段 thread（里面含草稿卡/提案卡），旧闭包监听器会丢，必须在还原后再绑一次。 */
+function bindDraftCards(root){
+  var scope = root || document;
+  Array.prototype.forEach.call(scope.querySelectorAll('button[data-copydraft]'), function(cb){
+    if(cb._draftBound) return;
+    cb._draftBound = true;
+    cb.addEventListener('click', function(){
+      var raw = _draftMap();
+      var dd = raw[cb.getAttribute('data-copydraft') || ''] || {};
+      var body = String(dd.body || dd.html || dd.text || '').replace(/<[^>]*>/g, '');
+      copyText((dd.subject ? ('主题：' + dd.subject + '\n\n') : '') + body);
+    });
+  });
+  Array.prototype.forEach.call(scope.querySelectorAll('button[data-draft]'), function(b){
+    if(b._draftBound) return;
+    b._draftBound = true;
+    b.addEventListener('click', function(){
+      var raw = _draftMap();
+      var dd = raw[b.getAttribute('data-draft') || ''] || null;
+      if(dd) openDraftInMailer(dd);
+      else toast('草稿内容已失效，请重新生成', 'warn');
+    });
+  });
+}
 function renderDraftCards(holder, drafts){
-  drafts.forEach(function(d){
+  var map = _draftMap();
+  (drafts || []).forEach(function(d){
+    var did = String(d.id || ('draft-' + (++_DRAFT_SEQ)));
+    map[did] = d;
     var el = document.createElement('div');
     el.className = 'dcard';
     el.innerHTML = '<div class="dcard-t">' + esc(d.subject || '（邮件草稿）') + '</div>' +
       '<div class="dcard-b">' + esc(String(d.body || d.text || '').replace(/<[^>]*>/g, '').slice(0, 160)) + '</div>' +
       '<div class="dcard-a">' +
-        '<button class="btn" data-draft="' + esc(d.id || '') + '">在写邮件中打开</button>' +
+        '<button class="btn" data-draft="' + esc(did) + '">在写邮件中打开</button>' +
         /* 复制（业务方 2026-10-21：原版有、v2 缺）。
            HR 常常只是想把这段文字粘到微信/企业微信里，不一定真要走发信流程，
            逼他"先打开写邮件页再复制"多绕两步。 */
-        '<button class="btn" data-copydraft="' + esc(d.id || '') + '">复制主题与正文</button>' +
+        '<button class="btn" data-copydraft="' + esc(did) + '">复制主题与正文</button>' +
       '</div>';
     holder.appendChild(el);
-    var cb = el.querySelector('button[data-copydraft]');
-    if(cb) cb.addEventListener('click', function(){
-      var raw = window.__DRAFTS || {};
-      var dd = raw[d.id] || d;
-      var body = String(dd.body || dd.html || dd.text || '').replace(/<[^>]*>/g, '');
-      copyText((dd.subject ? ('主题：' + dd.subject + '\n\n') : '') + body);
-    });
-    var b = el.querySelector('button[data-draft]');
-    if(b) b.addEventListener('click', function(){
-      var raw = window.__DRAFTS || {};
-      openDraftInMailer(raw[d.id] || d);
-    });
   });
+  bindDraftCards(holder);
 }
 /* 提案一多，同一类操作会刷满一屏（例如批量归岗 20 条）。
    按工具类型分组：1–3 条直接展开；超过 3 条默认折叠，标题写明类型与条数，
@@ -15014,7 +15046,8 @@ function groupProposalRows(props, rowFn){
       rows + '</details>';
   }).join('');
 }
-function renderProposalCards(holder, props){
+function renderProposalCards(holder, props, opts){
+  opts = opts || {};
   var el = document.createElement('div');
   el.className = 'dcard prop';
   /* 每条提案**直接在卡片上确认/拒绝**（业务方 2026-10-21：原版有、v2 缺）。
@@ -15043,23 +15076,22 @@ function renderProposalCards(holder, props){
           return '<div class="proprow-c">' + esc(c.label) + '：' +
             esc(c.before || '（空）') + ' <b>→</b> ' + esc(c.after || '（空）') + '</div>';
         }).join('');
+      var candBtn = (!opts.hideCand && p.candidate_id)
+        ? ('<button class="btn sm" data-chat-cand="' + Number(p.candidate_id) +
+           '" data-chat-cand-name="' + esc(p.candidate_name || p.name || '') +
+           '">看档案</button>')
+        : '';
       return '<div class="proprow" data-pid="' + esc(pid) + '"' +
         (p.current_turn ? ' data-current="1"' : '') + '>' +
         '<div class="proprow-t">' + esc(p.title || p.summary || p.description || '') +
           (p.risk ? '<span class="prisk r' + esc(p.risk) + '">' + esc(p.risk) + '风险</span>' : '') +
         '</div>' + ch +
         (pending
-          ? '<div class="proprow-a">' +
-              (p.candidate_id ? '<button class="btn sm" data-chat-cand="' + Number(p.candidate_id) +
-                '" data-chat-cand-name="' + esc(p.candidate_name || p.name || '') +
-                '">看档案</button>' : '') +
+          ? '<div class="proprow-a">' + candBtn +
               '<button class="btn primary sm" data-prop="' + esc(pid) + '" data-d="approve">同意执行</button>' +
               '<button class="btn sm" data-prop="' + esc(pid) + '" data-d="reject">拒绝</button>' +
             '</div>'
-          : '<div class="proprow-a">' +
-              (p.candidate_id ? '<button class="btn sm" data-chat-cand="' + Number(p.candidate_id) +
-                '" data-chat-cand-name="' + esc(p.candidate_name || p.name || '') +
-                '">看档案</button>' : '') +
+          : '<div class="proprow-a">' + candBtn +
               '<span class="proprow-st">' + esc(st) + '</span></div>') +
         '</div>';
     }) +
@@ -15075,18 +15107,34 @@ function renderProposalCards(holder, props){
     '<div class="dcard-a"><span class="hint">同意后立即执行并写审计；拒绝也留痕。' +
       '写操作不会自动生效。</span></div>';
   holder.appendChild(el);
-  Array.prototype.forEach.call(el.querySelectorAll('[data-prop]'), function(b){
+  bindProposalCards(el);
+}
+function bindProposalCards(root){
+  var scope = root || document;
+  Array.prototype.forEach.call(scope.querySelectorAll('[data-prop]'), function(b){
+    if(b._propBound) return;
+    b._propBound = true;
     b.addEventListener('click', function(){
-      var pid = Number(b.dataset.prop);
+      var pid = Number(b.getAttribute('data-prop'));
       if(!pid || isNaN(pid)){ toast('这条提案缺少编号，请刷新后重试'); return; }
       /* decideProp 会先把同一提案的按钮一起标灰并显示“已选择”，
          用户在确认框点取消时再恢复。 */
-      decideProp(pid, b.dataset.d, b);
+      decideProp(pid, b.getAttribute('data-d') || 'approve', b);
     });
   });
-  Array.prototype.forEach.call(el.querySelectorAll('[data-prop-all]'), function(b){
+  Array.prototype.forEach.call(scope.querySelectorAll('[data-prop-all]'), function(b){
+    if(b._propAllBound) return;
+    b._propAllBound = true;
     b.addEventListener('click', function(){
-      decideAllCardProps(el, b.dataset.propAll, b.dataset.scope || 'current');
+      var card = b.closest ? b.closest('.dcard.prop') : null;
+      if(!card){
+        card = b.parentNode;
+        while(card && !(card.classList && card.classList.contains('dcard'))) card = card.parentNode;
+      }
+      if(card){
+        decideAllCardProps(card, b.getAttribute('data-prop-all') || 'approve',
+                           b.getAttribute('data-scope') || 'current');
+      }
     });
   });
 }

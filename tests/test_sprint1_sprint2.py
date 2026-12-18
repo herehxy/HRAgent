@@ -148,6 +148,46 @@ class Sprint1Sprint2Test(unittest.TestCase):
         self.assertIn("outline", act_types)
         self.assertIn("mail", act_types)
 
+    def test_copilot_passes_proposals_and_ui_renders_confirm_cards(self):
+        """候选人助手（AI 副驾）生成提案/草稿时：接口带回，前端必须渲染确认按钮。"""
+        from app import ui_v2_js
+        fake_out = {
+            "answer": "已提交 2 条待确认提案，请点下方确认按钮：",
+            "mode": "model",
+            "tools": [],
+            "pending_proposals": [
+                {"proposal_id": 446, "tool": "set_interview_info",
+                 "tool_label": "面试信息登记", "summary": "登记面试信息",
+                 "risk": "中", "status": "待确认", "candidate_id": self.cid,
+                 "candidate_name": "林知远", "changes": [], "current_turn": True},
+                {"proposal_id": 447, "tool": "set_stage",
+                 "tool_label": "推进阶段", "summary": "初筛通过 → 待面试",
+                 "risk": "中", "status": "待确认", "candidate_id": self.cid,
+                 "candidate_name": "林知远", "changes": [], "current_turn": True},
+            ],
+            "drafts": [{"candidate_id": self.cid, "subject": "面试邀请",
+                        "body": "面试通知正文"}],
+        }
+
+        def _fake_run(prompt, ctx, history, extra_context=None):
+            return dict(fake_out)
+
+        with mock.patch.object(server, "run_agent", side_effect=_fake_run):
+            st, data = self._call("POST", f"/api/agent/candidate/{self.cid}/copilot", {
+                "action": "custom", "question": "安排面试并推进阶段",
+                "session_id": "copilot-proposal-1",
+            })
+        self.assertEqual(st, 200)
+        self.assertEqual(len(data.get("pending_proposals") or []), 2)
+        self.assertEqual(len(data.get("drafts") or []), 1)
+
+        js = ui_v2_js._JS
+        self.assertIn("renderProposalCards(_cpCards, final.pending_proposals", js)
+        self.assertIn("renderDraftCards(_cpCards, final.drafts)", js)
+        self.assertIn("bindProposalCards(thread)", js)
+        self.assertIn("bindDraftCards(thread)", js)
+        self.assertIn("hideCand: true", js)
+
 
 if __name__ == "__main__":
     unittest.main()
