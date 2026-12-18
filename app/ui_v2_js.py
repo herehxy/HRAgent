@@ -437,17 +437,19 @@ fillSel('fOverseas', '海外院校', [['海外','海外'],['非海外','非海�
   msFill('msCet', '四六级', [['六级','六级'],['四级','四级'],['专业八级','专业八级'],
                              ['专业四级','专业四级'],['考研英语','考研英语'],['未提供','未提供']]);
 
-  /* 频道（原版是顶部 tab）：ALL 走 tier 参数的特殊值，与旧版同一口径 */
+  /* 频道（原版是顶部 tab）：ALL 走 tier 参数的特殊值，与旧版同一口径；短标签防止窄栏文字粘连 */
+  var shortTier = {A: 'A 荐面', B: 'B 储备', C: 'C 淘汰', D: 'D 不合'};
   var tiers = (TIER_CFG.order || []).map(function(k){
-    return [k, k + ' ' + ((TIER_CFG.labels || {})[k] || '')];
+    var full = k + ' ' + ((TIER_CFG.labels || {})[k] || '');
+    return [k, shortTier[k] || full, full];
   });
-  var tabs = [['ALL','全部']].concat(tiers).concat([
-    ['REVIEW','信息缺失'],['UNCONFIRMED','未复核']
+  var tabs = [['ALL','全部','全部候选人']].concat(tiers).concat([
+    ['REVIEW','缺资料','信息缺失'],['UNCONFIRMED','未复核','未复核档案']
   ]);
   var box = document.getElementById('tabs');
   box.innerHTML = tabs.map(function(t){
-    return '<button data-tab="' + t[0] + '" class="' + (t[0] === TAB ? 'on' : '') + '">' +
-      t[1] + '</button>';
+    return '<button data-tab="' + t[0] + '" title="' + esc(t[2] || t[1]) + '" class="' +
+      (t[0] === TAB ? 'on' : '') + '">' + esc(t[1]) + '</button>';
   }).join('');
   Array.prototype.forEach.call(box.querySelectorAll('button'), function(b){
     b.addEventListener('click', function(){
@@ -1589,7 +1591,8 @@ function _ovTodoCardHtml(item, idx){
       btns = '<button type="button" class="btn sm primary" onclick="_ovGoPool(\'ALL\', false)">去人才库处理</button>';
     }
   }
-  return '<div class="ov-tcard ' + (item.important ? 'is-high' : 'is-minor') + ' cat-' + esc(item.cat) + '">' +
+  var toneCls = 'tone-' + String(item.cls || 'tag-blue').replace(/^tag-/, '');
+  return '<div class="ov-tcard ' + (item.important ? 'is-high' : 'is-minor') + ' ' + toneCls + ' cat-' + esc(item.cat) + '">' +
     '<div class="ov-tcard-top">' +
       '<span class="ov-tag ' + item.cls + '">' + esc(item.label) + '</span>' +
       (item.count ? '<span class="ov-cnt-pill">' + item.count + ' 人</span>' : '') +
@@ -1749,7 +1752,7 @@ function renderOverviewTodoCenter(){
   '</div>';
 
   var todoHtml = showTodos.length
-    ? '<div class="ov-sec-block"><div class="ov-tcards">' +
+    ? '<div class="ov-sec-block"><div class="ov-tcards' + (showTodos.length % 2 === 1 ? ' is-odd' : '') + '">' +
         showTodos.map(function(x){ return _ovTodoCardHtml(x, x._idx); }).join('') +
       '</div></div>' : '';
 
@@ -1864,26 +1867,36 @@ async function showOverview(){
 
     '<div class="ov-kpis">' +
       '<div class="ov-kpi is-click" onclick="_ovGoPool(\'ALL\', false)">' +
-        '<div class="ov-kpi-k">在库候选人</div>' +
+        '<div class="ov-kpi-top"><span class="ov-kpi-k">在库候选人</span><span class="ov-kpi-go">查看 ›</span></div>' +
         '<div class="ov-kpi-v num">' + _totalAll + '</div>' +
         '<div class="ov-kpi-s">新投递 ' + Number(stages['新投递'] || 0) + ' 人</div></div>' +
       '<div class="ov-kpi is-click" onclick="_ovGoPool(\'A\', false)">' +
-        '<div class="ov-kpi-k">A 档推荐面试</div>' +
+        '<div class="ov-kpi-top"><span class="ov-kpi-k">A 档推荐面试</span><span class="ov-kpi-go">查看 ›</span></div>' +
         '<div class="ov-kpi-v num c-ok">' + _tierA + '</div>' +
         '<div class="ov-kpi-s">B 档储备 ' + _tierB + ' 人</div></div>' +
       '<div class="ov-kpi is-click" onclick="_ovGoPool(null, true)">' +
-        '<div class="ov-kpi-k">流程推进中</div>' +
+        '<div class="ov-kpi-top"><span class="ov-kpi-k">流程推进中</span><span class="ov-kpi-go">管道 ›</span></div>' +
         '<div class="ov-kpi-v num c-blue">' + _inFlow + '</div>' +
         '<div class="ov-kpi-s">Offer / 待入职 ' + _offerCnt + ' 人</div></div>' +
       '<div class="ov-kpi is-click" onclick="setOvFilter(\'important\')">' +
-        '<div class="ov-kpi-k">重要待处理</div>' +
+        '<div class="ov-kpi-top"><span class="ov-kpi-k">重要待处理</span><span class="ov-kpi-go">待办 ›</span></div>' +
         '<div class="ov-kpi-v num' + (_impTotal ? ' c-warn' : ' c-ok') + '">' + _impTotal + '</div>' +
         '<div class="ov-kpi-s">全部待确认提案 ' + _props.length + ' 条</div></div>' +
     '</div>' +
 
     '<div class="sec ovrow">' +
       '<div class="ovcol ov-progress"><h3>投递进度</h3>' +
-        '<div class="anaring">' + stageRing(stages, {size: 184}) + '</div>' +
+        '<div class="anaring">' + stageRing(stages, {size: 168}) + '</div>' +
+        '<div class="ov-active-flow">' +
+          '<div class="ov-af-head"><span>活跃推进</span><b class="num">' + (_inFlow + _offerCnt) + ' 人</b></div>' +
+          '<div class="ov-af-pills">' +
+            [['初筛通过', '#3b82f6'], ['待面试', '#0ea5e9'], ['已面试', '#10b981'], ['已发放offer', '#f59e0b'], ['待入职', '#22c55e']].map(function(sp){
+              var cnt = Number(stages[sp[0]] || 0);
+              return '<button type="button" class="ov-af-pill" onclick="anaPickStage(\'' + sp[0] + '\')" title="点击筛选「' + sp[0] + '」">' +
+                '<i style="background:' + sp[1] + '"></i><span>' + sp[0] + '</span><b class="num">' + cnt + '</b></button>';
+            }).join('') +
+          '</div>' +
+        '</div>' +
         '<div class="ov-jobs"><h3>岗位投递人数</h3>' +
           '<div class="ov-jobs-note">按未归档投递数统计</div>' +
           jobBars(jobsResp) + '</div></div>' +
@@ -8180,13 +8193,19 @@ function jobBars(resp){
     return (b.applications_count || 0) - (a.applications_count || 0);
   });
   if(!list.length) return '<div class="hint">还没有岗位投递</div>';
-  var max = 1;
-  list.forEach(function(j){ max = Math.max(max, j.applications_count || 0); });
+  var max = 1, sumJobs = 0;
+  list.forEach(function(j){
+    var c = Number(j.applications_count || 0);
+    max = Math.max(max, c);
+    sumJobs += c;
+  });
   return '<div class="ovjob-list">' + list.map(function(j){
-    var n = j.applications_count || 0;
+    var n = Number(j.applications_count || 0);
     var pct = Math.round(n / max * 100);
+    var share = sumJobs ? Math.round(n / sumJobs * 100) : 0;
     return '<div class="ovjob"><div class="ovjob-head"><span>' +
-      esc(j.title || '未命名岗位') + '</span><b class="num">' + n + '</b></div>' +
+      esc(j.title || '未命名岗位') + '</span><b class="num">' + n +
+      '<em class="ovjob-pct"> · ' + share + '%</em></b></div>' +
       '<div class="ovjob-track"><i style="width:' + pct + '%"></i></div></div>';
   }).join('') + '</div>';
 }

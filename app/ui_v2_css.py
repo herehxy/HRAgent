@@ -6198,6 +6198,12 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
   display:flex;flex-direction:column;gap:4px;
   transition:background-color .14s var(--ease);
 }
+.ov-kpi-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ov-kpi-go{
+  font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-4);font-weight:500;
+  transition:color .14s var(--ease),transform .14s var(--ease);
+}
+.ov-kpi.is-click:hover .ov-kpi-go{color:var(--accent);transform:translateX(2px)}
 .ov-kpi.is-click{cursor:pointer}
 .ov-kpi.is-click:hover{background:var(--ground)}
 .ov-kpi:first-child{border-left:0}
@@ -6210,6 +6216,25 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
 .ov-kpi-v.c-ok{color:var(--ok)}
 .ov-kpi-v.c-warn{color:var(--warn)}
 .ov-kpi-s{font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3)}
+.ov-active-flow{
+  margin-top:14px;padding-top:12px;border-top:1px solid var(--line-soft);
+}
+.ov-af-head{
+  display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;
+  font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3);font-weight:500;
+}
+.ov-af-head b{color:var(--ink);font-weight:600}
+.ov-af-pills{display:flex;flex-wrap:wrap;gap:6px}
+.ov-af-pill{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:4px 9px;border-radius:8px;cursor:pointer;
+  border:1px solid var(--line);background:var(--ground);color:var(--ink-2);
+  font-size:calc(11.5px * var(--ui-fs, 1));transition:all .12s var(--ease);
+}
+.ov-af-pill:hover{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-ink)}
+.ov-af-pill i{width:7px;height:7px;border-radius:50%;flex:none}
+.ov-af-pill b{color:var(--ink);font-weight:600}
+.ovjob-pct{font-style:normal;font-weight:400;color:var(--ink-3);font-size:calc(11.5px * var(--ui-fs, 1))}
 .ov-dashboard .ovrow{
   margin-top:0;
   display:grid;grid-template-columns:minmax(290px,0.72fr) minmax(520px,1.55fr);
@@ -6259,22 +6284,31 @@ input.dict-add:focus,.dictrow .dict-add:focus{border-color:var(--accent);box-sha
   display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:6px;
   font-size:calc(11px * var(--ui-fs, 1));font-weight:600;letter-spacing:.01em;
 }
-.ov-tag.tag-amber{background:#fef3c7;color:#b45309}
+.ov-tag.tag-amber{background:var(--warn-soft);color:var(--warn-ink)}
 .ov-tag.tag-blue{background:var(--accent-soft);color:var(--accent-ink)}
-.ov-tag.tag-indigo{background:#eef2ff;color:#4338ca}
-.ov-tag.tag-green{background:#e7f8ee;color:#078a44}
-.ov-tag.tag-muted{background:#f1f5f9;color:#475569}
+.ov-tag.tag-indigo{background:var(--plum-soft);color:var(--plum)}
+.ov-tag.tag-green{background:var(--ok-soft);color:var(--ok-ink)}
+.ov-tag.tag-muted{background:var(--surface-2);color:var(--ink-3)}
 .ov-tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px;align-items:stretch}
+.ov-tcards.is-odd > .ov-tcard:first-child{grid-column:1 / -1}
 .ov-tcard{
-  background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--accent);
-  border-radius:11px;padding:12px 14px;display:flex;flex-direction:column;height:100%;
+  position:relative;overflow:hidden;
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:11px;padding:12px 14px 12px 17px;display:flex;flex-direction:column;height:100%;
+  --ov-bar:var(--accent);
   transition:border-color .14s var(--ease),box-shadow .14s var(--ease);
 }
+.ov-tcard::before{
+  content:'';position:absolute;left:0;top:0;bottom:0;width:3.5px;
+  background:var(--ov-bar);
+}
 .ov-tcard:hover{border-color:var(--accent-line);box-shadow:var(--shadow-card)}
-.ov-tcard.cat-interview_flow{border-left-color:#d97706}
-.ov-tcard.cat-pending_job{border-left-color:#6366f1}
-.ov-tcard.cat-tier_a{border-left-color:var(--accent)}
-.ov-tcard.is-minor{border-left-color:#cbd5e1;background:#fafbfc}
+.ov-tcard.tone-amber{--ov-bar:#d97706}
+.ov-tcard.tone-blue{--ov-bar:var(--accent)}
+.ov-tcard.tone-indigo{--ov-bar:#6366f1}
+.ov-tcard.tone-green{--ov-bar:#16a34a}
+.ov-tcard.tone-muted{--ov-bar:var(--line-2)}
+.ov-tcard.is-minor{--ov-bar:var(--line-2);background:var(--ground)}
 .ov-tcard-top{display:flex;align-items:center;gap:8px;margin-bottom:6px}
 .ov-prio-dot{
   font-size:calc(11px * var(--ui-fs, 1));font-weight:600;color:#b45309;
@@ -7369,19 +7403,20 @@ button[onclick*="closeCompareAll"]:hover{
 /* 49. 布局优化：Tab 收进左栏、动作并入档案头部、三栏分层、紧凑分页 */
 /* 49.1 左栏顶部 Tab */
 .listwrap > .tabbar{
-  flex:none;min-height:38px!important;padding:0 4px!important;
+  flex:none;min-height:40px!important;padding:0 10px!important;
   background:var(--surface)!important;border-bottom:1px solid var(--line)!important;
-  overflow:visible!important;
+  overflow-x:auto!important;overflow-y:hidden!important;scrollbar-width:none;
 }
+.listwrap > .tabbar::-webkit-scrollbar{display:none}
 .listwrap > .tabbar .tabs{
-  height:38px;width:100%;min-width:0;flex-wrap:nowrap;gap:0!important;align-items:stretch;
+  height:40px;width:100%;min-width:0;flex-wrap:nowrap;gap:4px!important;align-items:stretch;
   justify-content:space-between;
 }
 .listwrap > .tabbar .tabs button{
-  flex:0 0 auto;height:38px!important;padding:0 4px!important;border:0!important;
+  flex:0 0 auto;height:40px!important;padding:0 6px!important;border:0!important;
   border-bottom:2px solid transparent!important;border-radius:0!important;
   background:transparent!important;color:var(--ink-3)!important;
-  font-size:calc(11.5px * var(--ui-fs, 1))!important;font-weight:500!important;
+  font-size:calc(12px * var(--ui-fs, 1))!important;font-weight:500!important;
   white-space:nowrap;
 }
 .listwrap > .tabbar .tabs button:hover{color:var(--ink)!important;background:transparent!important}
