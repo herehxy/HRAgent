@@ -13406,27 +13406,63 @@ function toggleChatSide(){
 var CHAT_CAND_ID = 0, CHAT_CAND_SEQ = 0;
 var CHAT_DETAIL_ACTIVE = false, CHAT_DETAIL_HOME = null;
 function _chatRefsOf(r){
-  var out = [], seen = {};
-  function add(list){
+  var out = [], seen = {}, byId = {};
+  function add(list, detailed){
     (list || []).forEach(function(x){
       var id = Number(x && x.id || 0);
       var nm = String(x && x.name || '').trim();
-      if(id > 0 && nm && !seen[id]){ seen[id] = 1; out.push({id: id, name: nm}); }
+      if(!(id > 0 && nm)) return;
+      if(seen[id]){
+        if(detailed && byId[id]) byId[id]._detail = true;
+        return;
+      }
+      seen[id] = 1;
+      var item = {id: id, name: nm, _seq: out.length, _detail: !!detailed};
+      byId[id] = item;
+      out.push(item);
     });
   }
-  ((r && r.trace) || []).forEach(function(t){ add(t && t.refs); });
-  ((r && r.tools) || []).forEach(function(t){ add(t && t.refs); });
-  ((r && r.pending_proposals) || []).forEach(function(p){
-    var id = Number(p && p.candidate_id || 0);
-    var nm = String(p && (p.candidate_name || p.name) || '').trim();
-    if(id > 0 && nm && !seen[id]){ seen[id] = 1; out.push({id: id, name: nm}); }
+  var DETAIL_TOOLS = {
+    get_candidate: 1, get_candidates: 1, get_document_text: 1,
+    get_candidate_projects: 1, get_source_mail: 1, explain_grade: 1,
+    analyze_fit: 1, compare_candidates: 1
+  };
+  function addTools(list){
+    (list || []).forEach(function(t){
+      var fn = String((t && (t.tool || t.name || '')) || '');
+      add(t && t.refs, !!DETAIL_TOOLS[fn]);
+    });
+  }
+  addTools(r && r.trace);
+  addTools(r && r.tools);
+  function addProposals(list){
+    (list || []).forEach(function(p){
+      var id = Number(p && p.candidate_id || 0);
+      var nm = String(p && (p.candidate_name || p.name) || '').trim();
+      add([{id: id, name: nm}], true);
+    });
+  }
+  addProposals(r && r.pending_proposals);
+  addProposals(r && r.proposals);
+  var ans = String((r && (r.answer || r.content)) || '');
+  function rank(x){
+    if(ans && x.name){
+      var at = ans.indexOf(x.name);
+      if(at >= 0) return [0, at];
+    }
+    if(x._detail) return [1, 0];
+    return [2, 0];
+  }
+  var ordered = out.slice().sort(function(a, b){
+    var ra = rank(a), rb = rank(b);
+    if(ra[0] !== rb[0]) return ra[0] - rb[0];
+    if(ra[1] !== rb[1]) return ra[1] - rb[1];
+    return a._seq - b._seq;
   });
-  ((r && r.proposals) || []).forEach(function(p){
-    var id = Number(p && p.candidate_id || 0);
-    var nm = String(p && (p.candidate_name || p.name) || '').trim();
-    if(id > 0 && nm && !seen[id]){ seen[id] = 1; out.push({id: id, name: nm}); }
-  });
-  return out.slice(0, 12);
+  var mentioned = 0;
+  ordered.forEach(function(x){ if(rank(x)[0] === 0) mentioned++; });
+  var limit = Math.max(12, Math.min(mentioned, 24));
+  return ordered.slice(0, limit).map(function(x){ return {id: x.id, name: x.name}; });
 }
 function renderMsgCandidateRefs(holder, r){
   if(!holder) return;

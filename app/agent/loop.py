@@ -806,7 +806,8 @@ def _candidate_refs_of_result(result: str) -> list[dict]:
     """从工具结果里提取本轮涉及的候选人（id + 姓名），供对话里直接打开右侧档案。
 
     只认带 `candidate_id`（或 candidate_name）的对象，避免把岗位 id/普通列表项误当人；
-    上限 12 个，保持顺序去重。
+    上限 60 个，保持顺序去重（前端再按「答案中提到的优先」展示，原来 12 个会把
+    答案里排在第 4 的吴辰辰截掉，下方「涉及候选人」看不到他）。
     """
     try:
         data = json.loads(result)
@@ -816,7 +817,7 @@ def _candidate_refs_of_result(result: str) -> list[dict]:
     seen: set[int] = set()
 
     def _walk(x, depth: int = 0) -> None:
-        if depth > 6 or len(refs) >= 12:
+        if depth > 6 or len(refs) >= 60:
             return
         if isinstance(x, dict):
             cid = x.get("candidate_id")
@@ -835,7 +836,7 @@ def _candidate_refs_of_result(result: str) -> list[dict]:
             for v in x.values():
                 _walk(v, depth + 1)
         elif isinstance(x, list):
-            for v in x[:120]:
+            for v in x[:200]:
                 _walk(v, depth + 1)
 
     _walk(data)

@@ -818,6 +818,14 @@ class AgentLoopGuardTest(unittest.TestCase):
             {"id": 827, "name": "刘思园"},
         ])
         self.assertEqual(loop._candidate_refs_of_result("not json"), [])
+        # 超过 12 人的检索结果不能提前截断：答案里排第 4 或第 15 的候选人
+        # 也要进入 refs，前端才能把「涉及候选人」标签展示出来。
+        many_raw = json.dumps({"candidates": [
+            {"candidate_id": i, "name": f"候选人{i}"} for i in range(1, 21)
+        ]}, ensure_ascii=False)
+        many = loop._candidate_refs_of_result(many_raw)
+        self.assertEqual(len(many), 20)
+        self.assertEqual(many[-1], {"id": 20, "name": "候选人20"})
 
 
 
