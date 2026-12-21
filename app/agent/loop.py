@@ -138,7 +138,12 @@ SYSTEM_PROMPT = (
     "你是人才库智能体的 HR 招聘助手，负责人事招聘工作。\n"
     "铁律：\n"
     "1) 涉及候选人数量、条件筛选、技能、简历细节的问题，必须先调用工具取真实数据，"
-    "严禁凭印象编造姓名、数字或经历；工具返回为空就如实说没有。\n"
+    "严禁凭印象编造姓名、数字、院校、专业、年份或经历；工具返回为空就如实说没有。"
+    "**追问某个候选人（如「吴辰辰呢」「他的本科专业呢」「你仔细看看他的简历」）时，"
+    "本轮也必须重新调用 get_candidate / get_candidates / get_document_text 核实，"
+    "绝不能沿用上一轮未调用工具的说法或凭记忆补全；**本科/硕士可能不同专业，"
+    "必须查看完整 edu_history（搜索摘要也返回 edu_history），不能只看最高学历的 major。"
+    "历史回答里未注明来自工具的内容一律不得当作事实引用。**\n"
     # v1.24.17：检索是**字面匹配**，而 HR 说的是简称、库里存的是全称。
     "1b) 检索工具是**字面匹配**。HR 说的往往是简称（『西电』『北邮』『人大』），"
     "库里存的是全称（『西安电子科技大学』）。**院校优先用 search_candidates 的 school 参数**"
@@ -216,9 +221,10 @@ SYSTEM_PROMPT = (
     # 提示词只"劝说"（铁律 1 早有"严禁编造姓名"但它不听）。真正的拦截在
     # 出口有 `_looks_like_fake_proposal` 虚假完成态检查；这里把红线说白，让模型少犯。
     "7c) **回复里出现的每一个候选人姓名，都必须来自本轮工具返回或用户自己提供。**"
-    "严禁编造姓名；也不要把示例、常识或之前对话里提到的名字当库内数据。"
+    "严禁编造姓名、candidate_id、院校、专业、学历时间或技能；也不要把示例、常识或之前对话里提到的名字当库内数据。"
     "**零工具调用时不要声称『已调用工具/已获取数据』**；要名单就先调 search_candidates，"
-    "要统计就先调 pool_stats；工具查不到的人，就如实回答『查不到』。\n"
+    "要统计就先调 pool_stats；工具查不到的人，就如实回答『查不到』。"
+    "系统会对无工具调用却给出候选人事实的回答做事实核验拦截并强制你重新查询。\n"
     # v1.29.8（业务方截图：技能像的人被列进了别的岗位名单，还编"缓存问题"解释）：
     # 「某岗位的候选人」= 归岗关系，必须走 search_candidates 的 job 参数。
     "7d) 问『**某岗位有哪些候选人 / 谁归在这个岗位**』时，search_candidates **必须带 job 参数**"
@@ -306,7 +312,8 @@ SYSTEM_PROMPT = (
     "告诉用户点附件上的「入库」按钮批准，不要调用 ingest_resumes 处理聊天临时文件。\n"
     "18) 检索候选人时，院校/专业优先用 `search_candidates` 的 `school` / `major` "
     "显式参数（支持简称），不要用 keyword 代替——keyword 会把备注、邮件正文里"
-    "提到该校名的人也带出来。"
+    "提到该校名的人也带出来。school / major 筛选会同时匹配本科与研究生全部教育经历"
+    "（edu_history），不要因为最高学历专业不同就断定某人不符合。"
 )
 
 #: 27B 级别小参数模型的执行纪律。只在参数量 ≤32B 时注入。
@@ -833,6 +840,216 @@ def _candidate_refs_of_result(result: str) -> list[dict]:
 
     _walk(data)
     return refs
+
+
+# --------------------------------------------------------------- 事实核验（反幻觉）
+# 实测事故：模型在 0 次工具调用的轮次里编造了库内候选人「吴辰辰」的院校、专业、
+# 起止年份和技能，随后追问「本科专业呢」继续编造。提示词铁律挡不住，必须在
+# 答复出口做代码级核验：没有调用过数据工具却要给出候选人事实 → 强制重新查工具；
+# 仍不查 → 拦截并用数据库真实档案兜底，绝不把编造内容发给 HR。
+_GROUND_Q_RE = re.compile(
+    r"(候选人|简历|档案|谁|哪些|多少|几位|几个人|有没有|学过|做过|会什么|"
+    r"技能|专业|学历|本科|硕士|博士|院校|学校|岗位|阶段|归岗|统计|人数|"
+    r"分布|筛选|查一下|查查|看看|他的|她的|这个人|那个人)")
+_GROUND_CLAIM_RE = re.compile(
+    r"(?:\d+\s*(?:人|位|名|份|条|篇|年|月|届)"
+    r"|(?:共|合计|总计)\s*\d+"
+    r"|库里没有|数据库没有|系统里没有|没有找到|未找到"
+    r"|candidate_id\s*[:=]\s*\d+"
+    r"|(?:^|[^A-Za-z])id\s*[:：=]?\s*\d{1,6})")
+# 只看「能证明候选人/招聘事实」的数据工具：助手能力、模板/配置、字典、
+# 审计/日志列表、对外搜索等工具不能作为候选人事实的依据，不能算已核实。
+_NON_FACT_TOOLS = {
+    "assistant_capabilities", "list_jobs", "job_detail", "list_mail_templates",
+    "get_mail_template", "get_mail_config", "test_mail_config",
+    "get_embedding_config", "test_model", "school_info", "web_search",
+    "get_school_subjects", "list_users", "list_departments",
+    "list_recruit_plans", "list_domain_packs", "get_interview_dict",
+    "mailbox_status", "list_inbox_mails", "list_audit", "list_agent_runs",
+    "list_proposals", "list_source_files", "list_removed_files",
+    "list_conversations", "list_import_history", "list_dead_letters",
+    "import_diagnostics", "get_feedback_report", "export_feedback",
+}
+_DATA_GROUNDING_TOOLS = (
+    (set(tools_write.READ_TOOLS) | set(tools_write.COMPUTE_TOOLS)
+     | {"sql_query", "sql_schema"}) - _NON_FACT_TOOLS)
+_GROUNDING_BLOCK_TEXT = (
+    "这次回答没有经过系统数据核实，已被拦截，不能把未查证的内容发给你。\n\n"
+    "请重新发送一次问题；我会先调用工具查询真实档案后再回答。")
+
+
+def _trace_has_grounding_data(trace: list[dict]) -> bool:
+    """本轮是否成功调用过至少一个读取/计算类数据工具。"""
+    for t in trace or []:
+        if t.get("tool") in _DATA_GROUNDING_TOOLS and t.get("ok", True):
+            return True
+    return False
+
+
+def _trace_grounded_ids(trace: list[dict]) -> set[int]:
+    """本轮工具结果里真实出现过的候选人 id。"""
+    ids: set[int] = set()
+    for t in trace or []:
+        if t.get("tool") not in _DATA_GROUNDING_TOOLS:
+            continue
+        for ref in (t.get("refs") or []):
+            try:
+                _id = int(ref.get("id"))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if _id > 0:
+                ids.add(_id)
+        raw = str(t.get("result") or "")
+        for m in re.finditer(r'"candidate_id"\s*:\s*(\d+)', raw):
+            _id = int(m.group(1))
+            if _id > 0:
+                ids.add(_id)
+    return ids
+
+
+def _candidate_mentions_in(conn, text: str) -> list[dict]:
+    """文本里提到的、库里真实存在的候选人（姓名完全包含匹配）。"""
+    t = str(text or "")
+    if not t or conn is None:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT id, TRIM(name) AS nm FROM candidates "
+            "WHERE COALESCE(merged_into,0)=0 AND LENGTH(TRIM(name))>=2 "
+            "AND INSTR(?, TRIM(name)) > 0 "
+            "ORDER BY LENGTH(TRIM(name)) DESC, id DESC LIMIT 8",
+            (t,)).fetchall()
+    except Exception:                                        # noqa: BLE001
+        return []
+    out: list[dict] = []
+    for r in rows:
+        try:
+            out.append({"id": int(r[0]), "name": str(r[1] or "").strip()})
+        except (TypeError, ValueError):
+            continue
+    names = [x["name"] for x in out if x["name"]]
+    res: list[dict] = []
+    for x in out:
+        # 去掉被更长姓名包含的短名（避免「王伟」误命中「王伟东」）
+        if any(x["name"] != n and x["name"] in n for n in names):
+            continue
+        if x not in res:
+            res.append(x)
+    return res[:4]
+
+
+def _grounding_issue(ctx, user_message: str, history, answer: str,
+                     trace: list[dict], *, has_images: bool = False,
+                     memory_text: str = ""):
+    """返回 (是否需要核验, 涉及的库内候选人列表)。
+
+    需要核验的三种情况：
+      ① 用户（本轮或最近几轮/会话记忆里问过）提到了库内候选人姓名，但本轮
+         工具结果没有真正查过这个人；
+      ② 本轮没有调用过任何事实类数据工具，回答里却出现了库内候选人姓名；
+      ③ 用户问的是候选人/招聘数据问题，本轮一个数据工具都没调，却给出了
+         具体人数、院校、专业或「库里没有」这类事实性结论。
+    """
+    if has_images:
+        return False, []            # 依据用户上传图片作答是合法来源
+    mentions: list[dict] = []
+    answer_mentions: list[dict] = []
+    user_texts = [str(user_message or "")]
+    for h in (history or []):
+        if h.get("role") == "user" and h.get("content"):
+            user_texts.append(str(h.get("content")))
+    for m in re.findall(r"用户问「([^」]+)」", str(memory_text or ""))[-2:]:
+        user_texts.append(m)
+    try:
+        conn = db.connect(ctx.db_path)
+        try:
+            mentions = _candidate_mentions_in(conn, "\n".join(user_texts[-4:]))
+            answer_mentions = (_candidate_mentions_in(conn, answer)
+                               if answer else [])
+        finally:
+            conn.close()
+    except Exception:                                        # noqa: BLE001
+        mentions = []
+        answer_mentions = []
+    grounded = _trace_grounded_ids(trace)
+    if mentions:
+        missing = [m for m in mentions if m["id"] not in grounded]
+        if not missing:
+            return False, []
+        return True, missing
+    if _trace_has_grounding_data(trace):
+        return False, []
+    if answer_mentions:
+        # 回答里凭空冒出库内候选人姓名（用户并未提及），必须重新查工具。
+        return True, answer_mentions
+    if _GROUND_Q_RE.search(str(user_message or "")) and _GROUND_CLAIM_RE.search(
+            str(answer or "")):
+        return True, []
+    return False, []
+
+
+def _grounded_candidate_fallback(ctx, mentions: list[dict]) -> str:
+    """模型被拦截后的确定性兜底：直接输出数据库里的真实档案摘要。"""
+    out: list[str] = ["我先从系统档案里核对了真实信息（以下内容直接来自数据库）："]
+    conn = None
+    try:
+        conn = db.connect(ctx.db_path)
+    except Exception:                                        # noqa: BLE001
+        conn = None
+    try:
+        for m in mentions:
+            d = db.candidate_detail(conn, m["id"]) if conn is not None else None
+            name = (d or {}).get("name") or m.get("name") or ""
+            out.append("")
+            out.append(f"**{name}**（candidate_id={m['id']}）")
+            if not d:
+                out.append("- 读取档案失败，请打开右侧档案查看。")
+                continue
+            bits = []
+            if d.get("gender"):
+                bits.append(str(d["gender"]))
+            if d.get("edu_level"):
+                bits.append("最高学历 " + str(d["edu_level"]))
+            if d.get("school"):
+                bits.append(str(d["school"]))
+            if d.get("major"):
+                bits.append(str(d["major"]))
+            if bits:
+                out.append("- 基本信息：" + "，".join(bits))
+            edu = d.get("edu_history") or []
+            if edu:
+                out.append("- 教育经历：")
+                for h in edu:
+                    if not isinstance(h, dict):
+                        continue
+                    _deg = str(h.get("degree") or "").strip()
+                    _sch = str(h.get("school") or "").strip()
+                    _maj = str(h.get("major") or "").strip()
+                    _st = str(h.get("start") or "").strip()
+                    _ed = str(h.get("end") or "").strip()
+                    _span = (_st + "–" + _ed) if (_st or _ed) else ""
+                    out.append("  - " + "；".join(
+                        x for x in (_deg, _sch, _maj, _span) if x))
+            else:
+                _fd = str(d.get("first_degree_school") or "").strip()
+                if _fd:
+                    out.append("- 第一学历院校：" + _fd)
+            apps = d.get("applications") or []
+            if apps:
+                a0 = apps[0] if isinstance(apps[0], dict) else {}
+                _jt = a0.get("job_title") or a0.get("job") or ""
+                _stg = a0.get("stage") or ""
+                if _jt or _stg:
+                    out.append("- 投递：" + " · ".join(
+                        x for x in (str(_jt), str(_stg)) if x))
+            out.append("- 需要完整简历原文可在右侧打开档案查看。")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:                                # noqa: BLE001
+                pass
+    return "\n".join(out).strip()
 
 
 def _canonical_tool_args(fn: str, args):
@@ -1549,6 +1766,7 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
         _confirm_nudged = False
         _write_retry_nudged = False
         _deadline_nudged = False
+        _grounding_nudged = False
         while True:
             if _cancelled():
                 ctx.metrics["stop_reason"] = "stopped"
@@ -1629,6 +1847,41 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                     if emit and _stream_answer:
                         _replace_answer("")
                     continue
+
+                # 反幻觉事实核验：没有调数据工具却输出候选人/库内事实（或提到的
+                # 库内候选人本轮没被工具查过）→ 强制重新查工具；仍不查则拦截。
+                _ground_need, _ground_mentions = _grounding_issue(
+                    ctx, user_message, history, answer, trace,
+                    has_images=bool(_active_images), memory_text=_memory)
+                if _ground_need:
+                    _g_hint = "；".join(
+                        f"{m['name']}（candidate_id={m['id']}）"
+                        for m in _ground_mentions)
+                    if not _grounding_nudged:
+                        _grounding_nudged = True
+                        ctx.metrics["grounding_nudged"] = True
+                        messages.append({"role": "assistant", "content": answer})
+                        messages.append({"role": "user", "content":
+                            "【系统事实核验】你上一条回答没有调用任何数据工具核实，"
+                            "已被系统作废并拦截，不得重复或引用其中任何姓名、id、"
+                            "院校、专业、年份、人数或结论。现在必须调用本轮提供的"
+                            "查询工具（get_candidate / get_candidates / "
+                            "search_candidates / get_document_text / pool_stats），"
+                            "严格按工具返回的真实数据作答；本科/硕士要查看完整"
+                            "edu_history；工具确认查不到就如实说查不到。"
+                            + (f" 本轮涉及库内真实候选人：{_g_hint}，请直接查询。" if _g_hint else "")})
+                        if emit and _stream_answer:
+                            _replace_answer("")
+                        continue
+                    ctx.metrics["grounding_blocked"] = True
+                    answer = (_grounded_candidate_fallback(ctx, _ground_mentions)
+                              if _ground_mentions else _GROUNDING_BLOCK_TEXT)
+                    if emit:
+                        _replace_answer(answer)
+                    ctx.metrics["stop_reason"] = "done"
+                    return _finalize(ctx, user_message, answer, trace, "llm", rounds,
+                                     usage_total, started, model_used,
+                                     thinking=_thinking_text())
 
                 # 若本轮有写工具报错、且模型却声称“已提交/请确认”：先给模型一次自纠机会，
                 # 把真实报错喂回去让它修正参数重试（或如实向 HR 说明缺什么信息）。
@@ -1772,6 +2025,14 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
         _note_reasoning(final)
         _fa = _strip_tool_call_text(final.get("content") or "").strip()
         _streamed_answer = _fa
+        # 收尾轮同样过事实核验：超时/打转后的总结也不能凭空编候选人信息。
+        _gf, _gm = _grounding_issue(
+            ctx, user_message, history, _fa, trace,
+            has_images=bool(_active_images), memory_text=_memory)
+        if _gf:
+            ctx.metrics["grounding_blocked"] = True
+            _fa = (_grounded_candidate_fallback(ctx, _gm)
+                   if _gm else _GROUNDING_BLOCK_TEXT)
         # 收尾轮最容易出现“轮次用完了，模型直接报告已完成”。
         # 仍然只处理这一种假完成态：先补做，补不成改写成如实说明。
         _fa = _recover_fake_write(_fa)
@@ -2059,6 +2320,8 @@ def _finalize(ctx: ToolCtx, question: str, answer: str, trace: list[dict], mode:
         "rounds_detail": list(_metrics.get("rounds_detail") or []),
         # 模型降级时的原始报错：只进运行指标，不进聊天正文。
         "model_error_detail": str(_metrics.get("model_error_detail") or ""),
+        "grounding_nudged": bool(_metrics.get("grounding_nudged")),
+        "grounding_blocked": bool(_metrics.get("grounding_blocked")),
     }
 
     # 有真实 usage 时，用 prompt_tokens 校准上下文总量；分项按比例缩放。

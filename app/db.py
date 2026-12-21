@@ -2857,12 +2857,17 @@ def list_candidates(conn: sqlite3.Connection, tier: str | None = None, keyword: 
         _school_kw = re.fullmatch(
             r"[一-龥A-Za-z·（）()\-]{2,40}(?:大学|学院|学校|研究院|研究所)", _kw)
         if _school_kw:
-            where.append("LOWER(COALESCE(c.school,'')) LIKE ?")
-            args.append(like)
+            where.append(
+                "(LOWER(COALESCE(c.school,'')) LIKE ?"
+                " OR LOWER(COALESCE(c.first_degree_school,'')) LIKE ?"
+                " OR LOWER(COALESCE(c.edu_history,'')) LIKE ?)")
+            args.extend([like] * 3)
         else:
             where.append(
                 "(LOWER(COALESCE(c.name,'')) LIKE ? OR LOWER(COALESCE(c.edu_level,'')) LIKE ?"
                 " OR LOWER(COALESCE(c.school,'')) LIKE ? OR LOWER(COALESCE(c.major,'')) LIKE ?"
+                " OR LOWER(COALESCE(c.first_degree_school,'')) LIKE ?"
+                " OR LOWER(COALESCE(c.edu_history,'')) LIKE ?"
                 " OR LOWER(COALESCE(j.title,'')) LIKE ?"
                 " OR LOWER(COALESCE(sj2.title,'')) LIKE ?"
                 " OR LOWER(COALESCE(c.note,'')) LIKE ?"   # v1.25.7：备注可搜（"内推""谈薪"能找到人）
@@ -2877,11 +2882,17 @@ def list_candidates(conn: sqlite3.Connection, tier: str | None = None, keyword: 
                 " OR EXISTS (SELECT 1 FROM candidate_skills cs3 JOIN skills s3 ON s3.id = cs3.skill_id"
                 "            WHERE cs3.candidate_id = c.id"
                 "              AND LOWER(COALESCE(s3.canonical_name,'')) LIKE ?))")
-            args.extend([like] * 13)
+            args.extend([like] * 15)
     # 显式院校 / 专业筛选：逗号、顿号、分号分隔 = 并集。
     # 用 LIKE 而不是等值：库里校名常带校区/括号后缀（“西安电子科技大学(南校区)”），
     # HR 说“西安电子科技大学”时应当能命中；显式字段也不会误伤备注里提到校名的人。
-    for _col, _val in (("c.school", school), ("c.major", major)):
+    # ⚠️ 教育经历包含本科/硕士/博士多段（edu_history）：只查最高学历字段会漏掉
+    # 「本科材料+硕士计算机」这类交叉背景（实测吴辰辰被 材料 专业筛选漏掉）。
+    _filter_cols = {
+        "school": ("c.school", "c.first_degree_school", "c.edu_history"),
+        "major": ("c.major", "c.edu_history"),
+    }
+    for _key, _val in (("school", school), ("major", major)):
         if not _val:
             continue
         _terms = [x.strip() for x in re.split(r"[,，、;；]+", str(_val)) if x.strip()]
@@ -2889,8 +2900,11 @@ def list_candidates(conn: sqlite3.Connection, tier: str | None = None, keyword: 
             continue
         _cl = []
         for _t in _terms:
-            _cl.append(f"LOWER(COALESCE({_col},'')) LIKE ?")
-            args.append("%" + _t.lower() + "%")
+            _pat = "%" + _t.lower() + "%"
+            _cols = _filter_cols[_key]
+            _cl.append("(" + " OR ".join(
+                f"LOWER(COALESCE({_c},'')) LIKE ?" for _c in _cols) + ")")
+            args.extend([_pat] * len(_cols))
         where.append("(" + " OR ".join(_cl) + ")")
     # 只取指定 id（技能检索命中的那批）：避免 `search_candidates_by_skills`
     # 把全库装配一遍再在 Python 里过滤。空列表直接返回空集。
@@ -6326,7 +6340,12 @@ def _append_conversation_memory(conn: sqlite3.Connection, cid: str, operator: st
     if not q:
         return
     a = re.sub(r"\s+", " ", str(answer or "")).strip()[:360]
-    items.append({"q": q, "a": a, "tools": tools[:8], "ts": ts or now()})
+    # 反幻觉：没有调用任何工具的回答可能是模型凭印象编的（实测编造过候选人
+    # 院校/专业）。这类结论不存入会话记忆，避免后续轮次把它当成事实回灌。
+    if not tools:
+        a = ""
+    items.append({"q": q, "a": a, "tools": tools[:8],
+                  "grounded": bool(tools), "ts": ts or now()})
     items = items[-MEMORY_KEEP:]
     try:
         conn.execute(
@@ -6355,10 +6374,13 @@ def conversation_memory(conn: sqlite3.Connection, cid: str, operator: str,
         if not q:
             continue
         line = f"- 用户问「{q}」"
-        if a:
+        # 只有调用过工具的回答才作为「结论」注入；旧数据里无工具的编造结论直接丢弃。
+        if a and tools:
             line += f" → 结论「{a}」"
         if tools:
             line += f"（工具：{'、'.join(tools)}）"
+        else:
+            line += "（本轮未调用工具，无已核实结论）"
         lines.append(line)
     return "\n".join(lines)
 

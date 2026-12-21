@@ -1286,11 +1286,50 @@ TOOL_SPECS = [
 # 辅助
 # ============================================================
 
+def _brief_edu(c: dict) -> list[dict]:
+    """候选人搜索摘要里的教育经历（本科/硕士/博士逐段）——只留关键字段。
+
+    实测事故：吴辰辰（本科 中国石油大学（华东）材料成型及控制工程，硕士
+    中国科学技术大学 软件工程）在搜索结果里只显示最高学历 major=软件工程，
+    模型据此认为他没有材料背景。搜索摘要必须把每一段学历都给模型看。
+    """
+    raw = c.get("edu_history")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for h in raw:
+        if not isinstance(h, dict):
+            continue
+        deg = str(h.get("degree") or "").strip()
+        sch = str(h.get("school") or "").strip()
+        maj = str(h.get("major") or "").strip()
+        if not (deg or sch or maj):
+            continue
+        key = (deg, sch, maj)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"degree": deg, "school": sch, "major": maj,
+                    "start": str(h.get("start") or "").strip(),
+                    "end": str(h.get("end") or "").strip()})
+        if len(out) >= 6:
+            break
+    return out
+
+
 def _brief(c: dict) -> dict:
     return {
         "candidate_id": c["id"], "name": c.get("name"),
         "education": c.get("edu_level"), "years": c.get("years_exp"),
         "school": c.get("school"), "major": c.get("major"),
+        "first_degree_school": c.get("first_degree_school") or "",
+        "edu_history": _brief_edu(c),
         # 院校层次要如实带给助手，否则它没法回答"这些人是 985 吗"
         "univ_tier": c.get("uni_tier"),
         "tier_suggested": c.get("tier_suggested"), "tier_final": c.get("tier_final"),
@@ -3095,7 +3134,13 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
             text, engine, ok = _doc_text_of(chosen)
             full, limit = _full_flag, _limit
             out_text = text if full else text[:limit]
-            return _ok({"document_id": chosen.get("id"),
+            _doc_cid = chosen.get("candidate_id")
+            _doc_name = ""
+            if _doc_cid:
+                _doc_cand = db.get_candidate(conn, int(_doc_cid)) or {}
+                _doc_name = _doc_cand.get("name") or ""
+            return _ok({"candidate_id": _doc_cid, "name": _doc_name,
+                        "document_id": chosen.get("id"),
                         "file": chosen.get("file_name"),
                         "kind": chosen.get("kind") or "resume",
                         "parse_engine": engine, "parse_ok": ok,
