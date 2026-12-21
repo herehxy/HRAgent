@@ -415,11 +415,17 @@ TOOL_SPECS = [
           "读取简历/附件原文。document_id 或 candidate_id 二选一；"
           "不给 document_id 时列出该候选人的全部附件，并返回简历原文。"
           "非简历附件（证书/作品集/成绩单）如果没有缓存文本，会现场解析原件。"
-          "max_chars 默认 12000，full=true 取完整原文。",
+          "max_chars 默认 12000；full=true 返回完整原文并忽略 max_chars。"
+          "同一份原文请只读一次（不要改 max_chars 反复重读同一人）；"
+          "比较多人时先用摘要/技能筛到最相关的人（用户明确指定人数时按用户要求，"
+          "未指定时默认 3-5 人），再用 candidate_ids 批量读取（每次最多 5 人，"
+          "超过 5 人分多次批量读取），不要逐人调用。",
           {"document_id": {"type": "integer", "description": "附件 id"},
-           "candidate_id": {"type": "string", "description": "候选人 id 或姓名"},
-           "max_chars": {"type": "integer", "description": "截断长度，默认 12000"},
-           "full": {"type": "boolean", "description": "true=不截断"}}),
+           "candidate_id": {"type": "string", "description": "候选人 id 或姓名（单人）"},
+           "candidate_ids": {"type": "array", "items": {"type": "string"},
+                             "description": "批量读取多人简历原文（每次最多 5 人；人数更多请分多次批量读取）"},
+           "max_chars": {"type": "integer", "description": "截断长度，默认 12000（full=true 时忽略）"},
+           "full": {"type": "boolean", "description": "true=返回完整原文（每份只读一次，不要重复调用）"}}),
     _spec("pool_stats",
           "人才库总览：人数、投递数、各档位分布、各阶段分布、待确认/信息缺失数量。"
           "要看某一维度的完整分布（做图表/汇报）时传 group_by，"
@@ -2998,6 +3004,69 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
         if name == "get_document_text":
             import os as _os
             did = args.get("document_id")
+
+            def _doc_text_of(_chosen):
+                _text = str(_chosen.get("raw_text") or "")
+                _engine = _chosen.get("parse_engine") or "cached"
+                _doc_ok = _chosen.get("parse_ok")
+                if not _text:
+                    _raw_path = _chosen.get("archived_path") or _chosen.get("file_path") or ""
+                    if _raw_path:
+                        from ..paths import resolve_data_path
+                        _full_path = (_raw_path if _os.path.isabs(_raw_path)
+                                      else resolve_data_path(_raw_path))
+                        if _os.path.isfile(_full_path):
+                            from ..pipeline import parse as _parse
+                            _text, _engine, _doc_ok = _parse.parse_file_ex(_full_path)
+                return str(_text or ""), _engine, _doc_ok
+
+            _full_flag = bool(args.get("full"))
+            _limit = int(args.get("max_chars") or 12000)
+            if _limit <= 0:
+                _limit = 12000
+            _batch_refs = args.get("candidate_ids")
+            if (did is None and args.get("candidate_id") in (None, "")
+                    and _batch_refs):
+                if isinstance(_batch_refs, (str, int)):
+                    _refs = [x.strip() for x in re.split(
+                        r"[,，、\s]+", str(_batch_refs)) if x.strip()]
+                elif isinstance(_batch_refs, (list, tuple)):
+                    _refs = list(_batch_refs)
+                else:
+                    return _err("candidate_ids 必须是候选人 id 或姓名数组")
+                if len(_refs) > 5:
+                    return _err("一次最多批量读取 5 人；请按用户要求的人数分多次批量读取，"
+                                "不要漏掉任何人",
+                                hint="例如要读 10 人：先 candidate_ids 前 5 人，再读后 5 人")
+                _items, _errors = [], []
+                for _ref in _refs:
+                    _cid, _cerr = _resolve_cid(conn, _ref)
+                    if _cerr:
+                        _errors.append({"candidate": str(_ref),
+                                        "error": _cerr["error"]})
+                        continue
+                    _docs = db.list_documents(conn, candidate_id=_cid)
+                    if not _docs:
+                        _errors.append({"candidate": str(_ref), "error": "没有附件"})
+                        continue
+                    _resume_docs = [d for d in _docs
+                                    if (d.get("kind") or "resume") != "other"]
+                    _chosen = (_resume_docs or _docs)[0]
+                    _text, _engine, _doc_ok = _doc_text_of(_chosen)
+                    _out_text = _text if _full_flag else _text[:_limit]
+                    _cand = db.get_candidate(conn, _cid) or {}
+                    _items.append({
+                        "candidate_id": _cid, "name": _cand.get("name") or "",
+                        "document_id": _chosen.get("id"),
+                        "file": _chosen.get("file_name"),
+                        "kind": _chosen.get("kind") or "resume",
+                        "parse_engine": _engine, "parse_ok": _doc_ok,
+                        "text": _out_text, "chars": len(_text),
+                        "truncated": (not _full_flag and len(_text) > _limit),
+                    })
+                return _ok({"count": len(_items), "items": _items,
+                            "errors": _errors,
+                            "note": "已批量读取简历原文；不要重复读取同一人。"})
             docs: list[dict] = []
             if did is not None:
                 doc = db.get_document(conn, int(did))
@@ -3023,21 +3092,8 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                           "download_url": f"/api/documents/{d.get('id')}/file",
                           "preview_url": f"/api/documents/{d.get('id')}/file?inline=1"}
                          for d in docs]
-            text = str(chosen.get("raw_text") or "")
-            engine = chosen.get("parse_engine") or "cached"
-            ok = chosen.get("parse_ok")
-            if not text:
-                raw_path = chosen.get("archived_path") or chosen.get("file_path") or ""
-                if raw_path:
-                    from ..paths import resolve_data_path
-                    full_path = raw_path if _os.path.isabs(raw_path) else resolve_data_path(raw_path)
-                    if _os.path.isfile(full_path):
-                        from ..pipeline import parse as _parse
-                        text, engine, ok = _parse.parse_file_ex(full_path)
-            full = bool(args.get("full"))
-            limit = int(args.get("max_chars") or 12000)
-            if limit <= 0:
-                limit = 12000
+            text, engine, ok = _doc_text_of(chosen)
+            full, limit = _full_flag, _limit
             out_text = text if full else text[:limit]
             return _ok({"document_id": chosen.get("id"),
                         "file": chosen.get("file_name"),

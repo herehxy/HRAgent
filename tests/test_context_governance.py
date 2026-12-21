@@ -19,6 +19,14 @@ class ContextGovernanceTest(unittest.TestCase):
         self.assertLess(small["budget"], large["budget"])
         self.assertGreaterEqual(small["budget"], 2_048)
 
+    def test_budget_triggers_at_85_percent_of_window(self):
+        b = cg.resolve_budget(131_072, max_output_tokens=4_096)
+        self.assertEqual(b["budget"], int(131_072 * 0.85))
+        self.assertEqual(b["budget_ratio"], 0.85)
+        # 大窗口仍受 120k 成本保险丝约束
+        self.assertEqual(cg.resolve_budget(1_000_000, max_output_tokens=4_096)["budget"],
+                         120_000)
+
     def test_missing_window_uses_conservative_default_not_one_million(self):
         b = cg.resolve_budget(None, max_output_tokens=4_096)
         self.assertEqual(b["window"], cg.DEFAULT_CONTEXT_WINDOW)
@@ -243,6 +251,25 @@ class ContextGovernanceTest(unittest.TestCase):
         self.assertEqual(messages[-1]["content"], "当前问题")
         self.assertGreater(stats["trimmed_tokens"], 0)
         self.assertTrue(stats["estimated_after"] <= stats["estimated_before"])
+
+    def test_govern_messages_only_shrinks_old_tools_when_over_budget(self):
+        """总上下文远未到预算时，不应把较早的简历原文从 8000 无缘无故压到 2000。"""
+        body = "简" * 3000
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "问题"},
+            {"role": "tool", "tool_call_id": "c1", "name": "get_document_text",
+             "content": json.dumps({"text": body}, ensure_ascii=False)},
+            {"role": "tool", "tool_call_id": "c2", "name": "get_document_text",
+             "content": json.dumps({"text": body}, ensure_ascii=False)},
+            {"role": "tool", "tool_call_id": "c3", "name": "get_document_text",
+             "content": json.dumps({"text": body}, ensure_ascii=False)},
+        ]
+        stats = cg.govern_messages(msgs, budget=120_000, tool_limit=8_000,
+                                   keep_recent_tools=2)
+        self.assertEqual(stats.get("compacted_tools"), 0)
+        self.assertGreater(cg.estimate_tokens(msgs[2]["content"]), 2900,
+                           "预算充足时最旧的工具结果也应保留完整内容")
 
     def test_govern_messages_never_drops_tool_pair(self):
         tool = {"role": "tool", "tool_call_id": "c1", "name": "get_candidate",

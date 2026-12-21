@@ -205,6 +205,107 @@ class ToolCacheAndCancelTest(unittest.TestCase):
                     _close_pool_path(dbp)
         self.assertEqual(out.get("mode"), "stopped")
 
+    def test_calls_signature_normalizes_full_document_max_chars(self):
+        def _call(cid, max_chars, full=True):
+            return {"id": "c1", "type": "function",
+                    "function": {"name": "get_document_text",
+                                 "arguments": json.dumps(
+                                     {"candidate_id": cid, "full": full,
+                                      "max_chars": max_chars})}}
+        a = loop._calls_signature([_call("1120", 4000)])
+        b = loop._calls_signature([_call("1120", 6000)])
+        c = loop._calls_signature([_call("1120", 4000, full=False)])
+        self.assertEqual(a, b, "full=true 时 max_chars 语义相同，签名必须一致")
+        self.assertNotEqual(a, c)
+
+    def test_repeated_document_read_cycle_stops_without_extra_rounds(self):
+        """A→B→A 循环/重复读同一份原文时立即收敛，不再跑满 40 轮。"""
+        llm.reset_circuit()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dbp = os.path.join(tmp.name, "workbench.db")
+        self.addCleanup(_close_pool_path, dbp)
+        conn = db.connect(dbp)
+        conn.close()
+        ctx = ToolCtx(db_path=dbp, session_id="cycle-test", operator="HR",
+                      role="hr", cfg={"local": True})
+        spec = next(s for s in tools.TOOL_SPECS
+                    if s["function"]["name"] == "get_document_text")
+        executed = []
+
+        def _fake_exec(name, args, ctx2, progress=None):
+            executed.append((name, dict(args)))
+            return json.dumps({"file": "简历.pdf", "text": "原文内容"},
+                              ensure_ascii=False)
+
+        def _tc(cid, cid_arg, max_chars):
+            return {"id": cid, "type": "function",
+                    "function": {"name": "get_document_text",
+                                 "arguments": json.dumps(
+                                     {"candidate_id": cid_arg, "full": True,
+                                      "max_chars": max_chars})}}
+        replies = [
+            {"content": "", "tool_calls": [_tc("c1", "1120", 4000)],
+             "_reasoning": ""},
+            {"content": "", "tool_calls": [_tc("c2", "984", 4000)],
+             "_reasoning": ""},
+            # 同一份原文换 max_chars 再来一次 → 必须识别为重复并收敛
+            {"content": "", "tool_calls": [_tc("c3", "1120", 6000)],
+             "_reasoning": ""},
+            {"content": "基于已读简历给出的结论", "tool_calls": [],
+             "_reasoning": ""},
+        ]
+        seq = list(replies)
+
+        def _fake_chat(messages, tools=None, cfg=None, **kw):
+            return seq.pop(0)
+
+        cfg = {"enabled": True, "base_url": "http://127.0.0.1:9/v1",
+               "model": "m", "api_key": "k", "temperature": 0}
+        with mock.patch.object(loop.llm, "load_cfg", return_value=cfg), \
+                mock.patch.object(loop.llm, "circuit_state",
+                                  return_value={"open": False}), \
+                mock.patch.object(loop.llm, "model_context_window",
+                                  return_value=(128000, "test")), \
+                mock.patch.object(loop.llm, "model_parameter_count",
+                                  return_value=""), \
+                mock.patch.object(loop, "route_tools",
+                                  return_value=([spec], ["test"])), \
+                mock.patch.object(loop, "match_skill", return_value=None), \
+                mock.patch.object(loop, "execute", side_effect=_fake_exec), \
+                mock.patch.object(loop.llm, "chat", side_effect=_fake_chat):
+            out = loop.run_agent("筛选材料+AI 候选人", ctx)
+        self.assertEqual(len(executed), 2, "重复读同一份原文不应真正执行第 3 次")
+        self.assertEqual(out.get("answer"), "基于已读简历给出的结论")
+        self.assertEqual(out.get("stop_reason"), "no_progress")
+        self.assertEqual(len(out.get("trace") or []), 2)
+
+    def test_get_document_text_batch_candidate_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            dbp = os.path.join(d, "workbench.db")
+            conn = db.connect(dbp)
+            try:
+                c1 = db.insert_candidate(conn, {"identity_key": "doc-b1", "name": "甲"})
+                c2 = db.insert_candidate(conn, {"identity_key": "doc-b2", "name": "乙"})
+                for i, (cid, txt) in enumerate(((c1, "甲简历正文"), (c2, "乙简历正文")), 1):
+                    db.insert_document(conn, {
+                        "file_hash": f"doc-batch-{i}", "candidate_id": cid,
+                        "file_name": f"简历{i}.pdf", "raw_text": txt,
+                        "parse_engine": "pymupdf", "parse_ok": True,
+                        "kind": "resume"})
+                ctx = ToolCtx(db_path=dbp, session_id="doc-batch", operator="HR",
+                              role="hr", cfg={"local": True})
+                raw = tools.execute("get_document_text",
+                                    {"candidate_ids": [str(c1), "乙"], "full": True}, ctx)
+                out = json.loads(raw)
+                self.assertEqual(out.get("count"), 2, out)
+                got = {x["candidate_id"]: x["text"] for x in out.get("items") or []}
+                self.assertEqual(got.get(c1), "甲简历正文")
+                self.assertEqual(got.get(c2), "乙简历正文")
+            finally:
+                conn.close()
+                _close_pool_path(dbp)
+
     def test_tool_execute_honours_cancel_check(self):
         with tempfile.TemporaryDirectory() as d:
             dbp = os.path.join(d, "workbench.db")

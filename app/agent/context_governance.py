@@ -14,8 +14,9 @@
    所以只替换 `tool` 消息的 content，不单独删除其中一条。
 3. **优先级固定**：系统提示词、当前用户问题、最近工具结果优先；更早的历史
    消息先截断，再按整轮丢弃。
-4. **预算按窗口自适应**：32k 窗口自动少给工具、少留历史；1M 窗口也不会
-   无限塞，默认单轮最多 120k tokens，避免“窗口够大就烧钱”。
+4. **预算按窗口自适应**：32k 窗口自动少给工具、少留历史；默认按窗口的
+   85% 作为压缩/预算触发线（同时受 120k 绝对值上限约束），避免“窗口够大
+   就无限塞”，也避免等到 90%+ 才被动溢出。
 """
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ from typing import Any
 
 #: 1M 窗口也不把整轮 prompt 堆到 1M；这是成本保险丝。
 DEFAULT_BUDGET_CAP = 120_000
+#: 默认占用窗口多少时开始压缩/触发预算（主流 Agent 常用 70%~85%，这里取 85%）。
+DEFAULT_BUDGET_RATIO = 0.85
 DEFAULT_MAX_OUTPUT = 4_096
 #: 配置、端点元数据和模型名推断都拿不到窗口时的保守默认。
 #: 2026-11-19 从 32k 提到 128k：现在主流模型（含 7B/9B/30B 级别）多数
@@ -95,7 +98,10 @@ def resolve_budget(window: int | None = None, *, max_output_tokens: Any = None,
     available = max(1_024, win - out - 512)
     cap_n = _positive_int(cap, DEFAULT_BUDGET_CAP)
     configured = _positive_int(configured_budget, 0)
-    budget = min(available, configured or cap_n)
+    ratio_budget = max(1_024, int(win * DEFAULT_BUDGET_RATIO))
+    # 未显式配置时：取「窗口 85%」与 120k 绝对上限中的较小值；
+    # 显式配置 context_budget_cap 时尊重配置（但仍不能超过实际可用窗口）。
+    budget = min(available, configured or min(cap_n, ratio_budget))
     budget = max(2_048, budget)
 
     if win <= 16_384:
@@ -117,6 +123,7 @@ def resolve_budget(window: int | None = None, *, max_output_tokens: Any = None,
         "window": win,
         "max_output_tokens": out,
         "budget": budget,
+        "budget_ratio": DEFAULT_BUDGET_RATIO,
         "cap": cap_n,
         "configured": bool(configured),
         "max_tools": max_tools,
@@ -256,7 +263,8 @@ def compact_tool_result(tool: str, result: Any, max_tokens: int = DEFAULT_TOOL_R
             compact["_context_trimmed"] = True
             compact.setdefault(
                 "_context_hint",
-                "工具结果过长，已按上下文预算压缩；需要完整内容请用对应工具按 id 重新读取。")
+                "工具结果过长，已按上下文预算压缩；请优先基于已返回的信息作答，"
+                "不要重复调用同一工具或重读同一份原文；确缺关键字段再按 id 查一次。")
         text = json.dumps(compact, ensure_ascii=False)
         if estimate_tokens(text) <= max_tokens:
             return text
@@ -270,7 +278,8 @@ def compact_tool_result(tool: str, result: Any, max_tokens: int = DEFAULT_TOOL_R
     else:
         head = {"count": len(obj), "items": obj[:3]}
     head["_context_trimmed"] = True
-    head["_context_hint"] = "工具结果过长，已仅保留关键字段；需要完整内容请按 id 重新查询。"
+    head["_context_hint"] = ("工具结果过长，已仅保留关键字段；请优先基于已返回的信息作答，"
+                             "不要重复读取同一份内容；确缺关键字段再按 id 查一次。")
     head["_preview"] = clip_text(raw, max(200, max_tokens // 2), marker="…")
     text = json.dumps(head, ensure_ascii=False)
     if estimate_tokens(text) <= max_tokens:
@@ -305,7 +314,8 @@ def govern_messages(messages: list[dict], *, budget: int,
       · 不删除 assistant(tool_calls) 或对应的 tool 消息（只压缩 content）；
       · 不删除当前用户消息（预算极小时才截断它，且尽量保留头尾）。
     """
-    budget = max(2_048, _positive_int(budget, 120_000))
+    budget = max(2_048, _positive_int(
+        budget, int(DEFAULT_CONTEXT_WINDOW * DEFAULT_BUDGET_RATIO)))
     tool_limit = max(240, _positive_int(tool_limit, DEFAULT_TOOL_RESULT_TOKENS))
     history_message_tokens = max(300, _positive_int(
         history_message_tokens, DEFAULT_HISTORY_MESSAGE_TOKENS))
@@ -343,21 +353,36 @@ def govern_messages(messages: list[dict], *, budget: int,
             m["content"] = new
             stats["trimmed_messages"] += 1
 
-    # 2) 工具结果：最近几条保留较高上限，更早的压成很短的摘要。
-    tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
-    for pos, i in enumerate(tool_indices):
-        m = messages[i]
-        old = str(m.get("content") or "")
-        is_recent = pos >= len(tool_indices) - max(1, int(keep_recent_tools))
-        cap = tool_limit if is_recent else max(400, tool_limit // 4)
-        new = compact_tool_result(str(m.get("name") or ""), old, cap)
-        if new != old:
-            m["content"] = new
-            stats["compacted_tools"] += 1
-
     def _total(exclude: set[int] | None = None) -> int:
         exclude = exclude or set()
         return sum(message_tokens(m) for i, m in enumerate(messages) if i not in exclude)
+
+    # 2) 工具结果：先把每条限制在单条上限内；**只有总预算真的超了**才继续
+    #    压缩较早的工具结果。旧实现无条件把“最近 2 条之外”全部压到
+    #    tool_limit//4（8000→2000）——总上下文明明只用了 30k/120k，模型
+    #    却看不到完整简历原文，只能反复重读（实测拖出 40 次 get_document_text）。
+    tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    for i in tool_indices:
+        m = messages[i]
+        old = str(m.get("content") or "")
+        new = compact_tool_result(str(m.get("name") or ""), old, tool_limit)
+        if new != old:
+            m["content"] = new
+            stats["compacted_tools"] += 1
+    if _total() > budget:
+        _keep_recent = max(1, int(keep_recent_tools))
+        for pos, i in enumerate(tool_indices):
+            if _total() <= budget:
+                break
+            if pos >= len(tool_indices) - _keep_recent:
+                continue
+            m = messages[i]
+            old = str(m.get("content") or "")
+            new = compact_tool_result(str(m.get("name") or ""), old,
+                                      max(400, tool_limit // 4))
+            if new != old:
+                m["content"] = new
+                stats["compacted_tools"] += 1
 
     # 3) 仍然超预算：按整轮丢弃最旧的历史（user+assistant 成对）。
     history_idx = [i for i, m in enumerate(messages)

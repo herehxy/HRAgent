@@ -245,7 +245,8 @@ SYSTEM_PROMPT = (
     "**不要说数据库里没有这个信息**——来源邮件已经随简历入库，先用工具查；"
     "升级前收的老邮件可能只有标题/发件人，没有正文，这时如实说明。\n"
     "7i) 需要看某人的完整简历原文/证书/作品集内容时，调 get_document_text"
-    "（full=true 取完整）；需要看来源邮件正文时调 get_source_mail。\n"
+    "（full=true 取完整）；要看多人原文时用 candidate_ids 一次批量读取（最多 5 人），"
+    "不要逐人调用；需要看来源邮件正文时调 get_source_mail。\n"
     "7j) 问「有某证书的人」时，用 search_candidates 的 certificate 参数"
     "（keyword 也已包含证书）；证书名以档案里的证书字段为准，不要自己猜。\n"
     # 业务方 2026-11-25：部分工种本来就要求男性/女性，性别是正常筛选条件。
@@ -255,6 +256,14 @@ SYSTEM_PROMPT = (
     "直接用 search_candidates、export_roster、export_resume_bundle 的 gender 参数"
     "（男/女/未标注），**不要**用关键词『男』『女』去匹配姓名或岗位，"
     "也不要附『系统不支持按性别筛选』『建议下载后用 Excel 过滤』这类限制说明。\n"
+    "7l) **读简历原文要有节制，但以用户要求优先**：用户明确要求看 N 个人"
+    "（例如「看 10 个人」「前 10 份简历」）就按用户指定的人数/范围来；用户没有"
+    "指定人数时，先用检索结果/档案摘要筛到最匹配的 3-5 人再精读。同一份简历"
+    "只读一次（full=true 已含全文，不要再改 max_chars 反复重读）；凑够证据立即"
+    "作答，不要把全库候选人的原文逐个翻一遍。\n"
+    "7m) analyze_fit 需要候选人已有对应岗位（已归岗或有建议岗位）；applications 里"
+    "没有岗位/显示未归岗时不要调用 analyze_fit/explain_grade，改用摘要与技能证据"
+    "判断并在回答里说明「未归岗」。\n"
     # v4.3.3（业务方截图：要折线图和饼图，模型吐了两段 Mermaid 伪代码，界面
     # 按代码块原样显示）。界面现在能直接把 Mermaid 渲染成图，这里把格式说死：
     # 必须用 ```mermaid 代码块，数据必须来自本轮工具结果。
@@ -826,8 +835,22 @@ def _candidate_refs_of_result(result: str) -> list[dict]:
     return refs
 
 
+def _canonical_tool_args(fn: str, args):
+    """工具调用/缓存的规范化参数。
+
+    get_document_text 的 `full=true` 会忽略 `max_chars` 返回全文；模型反复用
+    4000/6000/8000 重读同一份简历时，参数其实语义完全相同，必须归成同一个
+    调用，否则缓存和重复检测都会失效（实测一次查询曾重复读 40 次）。
+    """
+    if fn == "get_document_text" and isinstance(args, dict) and args.get("full"):
+        a = dict(args)
+        a.pop("max_chars", None)
+        return a
+    return args
+
+
 def _calls_signature(calls: list[dict]) -> str:
-    """一组工具调用的规范化指纹：用于识别“两轮都在做同一件事”。"""
+    """一组工具调用的规范化指纹：用于识别“在原地打转/重复同一调用”。"""
     items = []
     for tc in (calls or []):
         fn = str((tc.get("function") or {}).get("name") or "")
@@ -836,7 +859,7 @@ def _calls_signature(calls: list[dict]) -> str:
             args = json.loads(raw) if isinstance(raw, str) else raw
         except (TypeError, ValueError):
             args = str(raw)
-        items.append([fn, args])
+        items.append([fn, _canonical_tool_args(fn, args)])
     items.sort(key=lambda x: x[0])
     return json.dumps(items, sort_keys=True, ensure_ascii=False, default=str)
 
@@ -1068,6 +1091,11 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
     ctx.metrics["max_run_seconds"] = _wall_budget
     ctx.metrics["stop_reason"] = "running"
     _last_call_sig = None
+    # 不止比较“相邻两轮”：模型可能在 A、B、C 之间循环（A→B→C→A…），
+    # 相邻签名永远不同却每轮都在重复劳动。用集合记录本状态下的完整批次
+    # 签名，并统计单工具重复次数；任何非只读工具执行后清空（数据可能变了）。
+    _seen_call_sigs: set[str] = set()
+    _seen_call_counts: dict[str, int] = {}
     rounds = 0
     _SPEC_BY_NAME = {s["function"]["name"]: s for s in _allowed_specs}
     #: 本回合只读/计算工具的结果缓存：同参数重复调用直接复用，避免模型
@@ -1365,7 +1393,8 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 continue
             try:
                 _key = p["fn"] + "|" + json.dumps(
-                    p["args"], sort_keys=True, ensure_ascii=False, default=str)
+                    _canonical_tool_args(p["fn"], p["args"]),
+                    sort_keys=True, ensure_ascii=False, default=str)
             except Exception:                                # noqa: BLE001
                 continue
             p["_key"] = _key
@@ -1519,6 +1548,7 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
         # 不设工具轮数上限：由用户停止、总时长、重复调用三道条件负责收敛。
         _confirm_nudged = False
         _write_retry_nudged = False
+        _deadline_nudged = False
         while True:
             if _cancelled():
                 ctx.metrics["stop_reason"] = "stopped"
@@ -1545,6 +1575,16 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 "tool_errors": 0,
             }
             ctx.metrics["rounds_detail"].append(_detail)
+            # 接近总时长预算时提前提醒模型收尾，避免跑到硬超时后再额外多等一轮。
+            if (not _deadline_nudged and rounds > 1
+                    and time.time() - started > max(30.0, _wall_budget * 0.65)):
+                _deadline_nudged = True
+                ctx.metrics["deadline_nudged"] = True
+                messages.append({
+                    "role": "user",
+                    "content": "【时间提醒】本轮已花较长时间，请停止继续调用工具，"
+                               "立即基于已经拿到的结果给出结论；未完成的步骤只在最后列出下一步。",
+                })
             _u0 = dict(usage_total)
             msg = _turn(messages, _tools)
             model_used = msg.get("_model") or model_used
@@ -1636,18 +1676,57 @@ def run_agent(user_message: str, ctx: ToolCtx, history: list[dict] | None = None
                 return _finalize(ctx, user_message, "已停止。", trace, "stopped",
                                  rounds, usage_total, started, model_used,
                                  thinking=_thinking_text())
-            # 连续两轮发出完全相同的工具+参数：模型在原地打转。
-            # **执行前**判断：既省时间，也避免同一批写操作被执行第二次。
+            # 原地打转 / 重复调用检测：**执行前**判断，既省时间，也避免
+            # 同一批写操作被执行第二次。覆盖相邻重复和 A→B→C→A 的循环。
             _sig = _calls_signature(calls)
-            if _sig == _last_call_sig:
+            if _sig in _seen_call_sigs:
                 ctx.metrics["stop_reason"] = "no_progress"
+                ctx.metrics["repeated_batch"] = int(
+                    ctx.metrics.get("repeated_batch") or 0) + 1
                 break
+            _call_names = [str((tc.get("function") or {}).get("name") or "")
+                           for tc in calls]
+            _round_keys: set[str] = set()
+            for _tc, _fn in zip(calls, _call_names):
+                if _fn not in _CACHEABLE_TOOLS:
+                    continue
+                _raw = (_tc.get("function") or {}).get("arguments") or "{}"
+                try:
+                    _a = json.loads(_raw) if isinstance(_raw, str) else _raw
+                except (TypeError, ValueError):
+                    _a = _raw
+                try:
+                    _round_keys.add(_fn + "|" + json.dumps(
+                        _canonical_tool_args(_fn, _a), sort_keys=True,
+                        ensure_ascii=False, default=str))
+                except Exception:                            # noqa: BLE001
+                    continue
+            # 同一份原文（full=true，语义相同）再读第二次就停：全文已经给过，
+            # 继续只会线性烧时间；其他只读调用第 4 次重复才拦。
+            _too_many = any(
+                ((_seen_call_counts.get(_k) or 0) >= 1
+                 if _k.startswith("get_document_text|") else
+                 (_seen_call_counts.get(_k) or 0) >= 3)
+                for _k in _round_keys)
+            if _too_many:
+                ctx.metrics["stop_reason"] = "no_progress"
+                ctx.metrics["repeated_tool_calls"] = int(
+                    ctx.metrics.get("repeated_tool_calls") or 0) + 1
+                break
+            _seen_call_sigs.add(_sig)
+            for _k in _round_keys:
+                _seen_call_counts[_k] = int(_seen_call_counts.get(_k) or 0) + 1
             _last_call_sig = _sig
             _c0 = int(ctx.metrics.get("tool_calls") or 0)
             _e0 = int(ctx.metrics.get("tool_errors") or 0)
             _run_calls(calls)
             _detail["tool_calls"] = int(ctx.metrics.get("tool_calls") or 0) - _c0
             _detail["tool_errors"] = int(ctx.metrics.get("tool_errors") or 0) - _e0
+            if any(_fn not in _CACHEABLE_TOOLS for _fn in _call_names):
+                # 写类/有副作用工具执行后数据可能已变：允许重新读取。
+                _seen_call_sigs.clear()
+                _seen_call_counts.clear()
+                _last_call_sig = None
         # 只有“超时 / 原地打转 / 用户停止”会走到这里；工具报错不截断，
         # 模型可以继续换方法重试。
         _stop = str(ctx.metrics.get("stop_reason") or "")
