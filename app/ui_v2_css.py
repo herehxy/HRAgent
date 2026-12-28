@@ -9828,4 +9828,7 @@ body.copilot-expand #btnListToggle{
 
 .metaselect .metabtn:disabled{opacity:.55;cursor:not-allowed}
 
+/* 84.21 相似候选人已加入对比时箭头显示勾选高亮 */
+.sim-item.sim-card-v2.on .sim-go{color:var(--accent-ink);font-weight:700}
+
 """
