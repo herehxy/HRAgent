@@ -438,7 +438,7 @@ fillSel('fOverseas', '海外院校', [['海外','海外'],['非海外','非海�
                              ['专业四级','专业四级'],['考研英语','考研英语'],['未提供','未提供']]);
 
   /* 频道（原版是顶部 tab）：ALL 走 tier 参数的特殊值，与旧版同一口径；短标签防止窄栏文字粘连 */
-  var shortTier = {A: 'A 荐面', B: 'B 储备', C: 'C 淘汰', D: 'D 不合'};
+  var shortTier = {A: 'A 推荐', B: 'B 储备', C: 'C 淘汰', D: 'D 不合'};
   var tiers = (TIER_CFG.order || []).map(function(k){
     var full = k + ' ' + ((TIER_CFG.labels || {})[k] || '');
     return [k, shortTier[k] || full, full];
@@ -1357,6 +1357,122 @@ function tierSeg(d){
       esc(k) + ' ' + esc((TIER_CFG.labels || {})[k] || '') + '</button>';
   }).join('') + '</div>';
 }
+function _metaSelect(id, opts, cur, title, disabled){
+  var curVal = String(cur == null ? '' : cur);
+  var curLabel = '';
+  opts.forEach(function(o){ if(String(o[0]) === curVal) curLabel = o[1]; });
+  if(!curLabel && opts.length) curLabel = opts[0][1];
+  return '<span class="metaselect" data-for="' + id + '">' +
+    '<select id="' + id + '" class="metasel-native"' + (disabled ? ' disabled' : '') + '>' +
+      opts.map(function(o){
+        return '<option value="' + esc(o[0]) + '"' +
+          (String(o[0]) === curVal ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+      }).join('') +
+    '</select>' +
+    '<button type="button" class="metabtn" title="' + esc(title || '') + '" ' +
+      'aria-haspopup="listbox" aria-expanded="false"' + (disabled ? ' disabled' : '') + ' ' +
+      'onclick="toggleMetaSelect(this)">' +
+      '<span class="metabtn-label">' + esc(curLabel) + '</span>' +
+      '<span class="metabtn-caret" aria-hidden="true"></span>' +
+    '</button>' +
+    '<div class="metamenu" role="listbox" hidden>' +
+      opts.map(function(o){
+        var on = String(o[0]) === curVal;
+        return '<button type="button" class="metaopt' + (on ? ' on' : '') + '" ' +
+          'role="option" aria-selected="' + (on ? 'true' : 'false') + '" ' +
+          'data-val="' + esc(o[0]) + '" onclick="chooseMetaSelect(this)">' +
+          '<span>' + esc(o[1]) + '</span></button>';
+      }).join('') +
+    '</div>' +
+  '</span>';
+}
+function tierSelectHtml(d){
+  var t = d.tier_final || d.tier_suggested || '';
+  var opts = (TIER_CFG.order || []).map(function(k){
+    return [k, k + ' ' + ((TIER_CFG.labels || {})[k] || '')];
+  });
+  if(!t) opts.unshift(['', '未定档']);
+  return _metaSelect('tierSel', opts, t, '调整档位（写审计）', !d.application_id);
+}
+function genderSelectHtml(d){
+  return _metaSelect('edGender', [['', '未填'], ['男', '男'], ['女', '女']],
+    String(d.gender || '').trim(), '修改性别', false);
+}
+function jobSelectHtml(d, app0){
+  var curId = Number((app0 && app0.job_id) || d.job_id || 0);
+  var jobs = (typeof JOB_OPTIONS !== 'undefined' && JOB_OPTIONS ? JOB_OPTIONS : []).filter(function(j){
+    return j && j.active;
+  });
+  if(curId && !jobs.some(function(j){ return Number(j.id) === curId; })){
+    jobs = [{id: curId, title: (app0 && app0.job_title) || d.job_title || ('岗位 #' + curId), active: 0}].concat(jobs);
+  }
+  var opts = jobs.map(function(j){
+    return [String(j.id), (j.title || '未命名') + (j.active ? '' : '（停用）')];
+  });
+  if(!curId) opts.unshift(['', '未归岗']);
+  return _metaSelect('jobSel', opts, curId ? String(curId) : '', '调整岗位',
+    !(d.application_id && jobs.length));
+}
+function closeMetaSelects(except){
+  Array.prototype.forEach.call(document.querySelectorAll('.metaselect.open'), function(w){
+    if(w === except) return;
+    w.classList.remove('open');
+    var m = w.querySelector('.metamenu'); if(m) m.hidden = true;
+    var b = w.querySelector('.metabtn'); if(b) b.setAttribute('aria-expanded', 'false');
+  });
+}
+function toggleMetaSelect(btn){
+  var wrap = btn && btn.closest ? btn.closest('.metaselect') : null;
+  if(!wrap || btn.disabled) return;
+  var menu = wrap.querySelector('.metamenu');
+  if(!menu) return;
+  var open = !menu.hidden;
+  closeMetaSelects(wrap);
+  if(open){
+    menu.hidden = true; wrap.classList.remove('open'); btn.setAttribute('aria-expanded', 'false');
+  }else{
+    menu.hidden = false; wrap.classList.add('open'); btn.setAttribute('aria-expanded', 'true');
+  }
+}
+function syncMetaSelect(id){
+  var sel = document.getElementById(id);
+  if(!sel || !sel.closest) return;
+  var wrap = sel.closest('.metaselect');
+  if(!wrap) return;
+  var opt = sel.options[sel.selectedIndex];
+  var lab = wrap.querySelector('.metabtn-label');
+  if(lab && opt) lab.textContent = opt.text;
+  Array.prototype.forEach.call(wrap.querySelectorAll('.metaopt'), function(o){
+    var on = String(o.dataset.val) === String(sel.value);
+    o.classList.toggle('on', on);
+    o.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+}
+function chooseMetaSelect(opt){
+  var wrap = opt && opt.closest ? opt.closest('.metaselect') : null;
+  if(!wrap) return;
+  var sel = wrap.querySelector('select');
+  if(!sel) return;
+  sel.value = opt.dataset.val || '';
+  /* 先同步按钮显示与选中态，再触发 change，复用现有保存/归岗/改档逻辑 */
+  var wrapLab = wrap.querySelector('.metabtn-label');
+  var txt = opt.querySelector('span');
+  if(wrapLab && txt) wrapLab.textContent = txt.textContent;
+  Array.prototype.forEach.call(wrap.querySelectorAll('.metaopt'), function(o){
+    var on = o === opt;
+    o.classList.toggle('on', on);
+    o.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  closeMetaSelects();
+  try{ sel.dispatchEvent(new Event('change', { bubbles: true })); }catch(e){}
+}
+document.addEventListener('click', function(ev){
+  if(!ev.target || !ev.target.closest || !ev.target.closest('.metaselect')) closeMetaSelects();
+});
+document.addEventListener('keydown', function(ev){
+  if(ev.key === 'Escape') closeMetaSelects();
+});
+
 /* ============================================================
    右栏两种视图：概览（统计 + 今日待办）／完整档案（可编辑）
    ============================================================ */
@@ -1871,7 +1987,7 @@ async function showOverview(){
         '<div class="ov-kpi-v num">' + _totalAll + '</div>' +
         '<div class="ov-kpi-s">新投递 ' + Number(stages['新投递'] || 0) + ' 人</div></div>' +
       '<div class="ov-kpi is-click" onclick="_ovGoPool(\'A\', false)">' +
-        '<div class="ov-kpi-top"><span class="ov-kpi-k">A 档推荐面试</span><span class="ov-kpi-go">查看 ›</span></div>' +
+        '<div class="ov-kpi-top"><span class="ov-kpi-k">A 档推荐</span><span class="ov-kpi-go">查看 ›</span></div>' +
         '<div class="ov-kpi-v num c-ok">' + _tierA + '</div>' +
         '<div class="ov-kpi-s">B 档储备 ' + _tierB + ' 人</div></div>' +
       '<div class="ov-kpi is-click" onclick="_ovGoPool(null, true)">' +
@@ -1887,12 +2003,15 @@ async function showOverview(){
     '<div class="sec ovrow">' +
       '<div class="ovcol ov-progress"><h3>投递进度</h3>' +
         '<div class="anaring">' + stageRing(stages, {size: 168}) + '</div>' +
-        '<div class="ov-active-flow ov-af-compact" title="初筛通过至待入职">' +
-          '<span class="ov-af-label">活跃推进</span>' +
-          '<button type="button" class="ov-af-link" onclick="_ovGoPool(null, true)" title="查看投递管道">' +
-            '<b class="num">' + (_inFlow + _offerCnt) + ' 人</b>' +
-            (_totalAll ? '<em>占 ' + Math.round((_inFlow + _offerCnt) * 1000 / _totalAll) / 10 + '%</em>' : '') +
-            '<span>管道 ›</span></button>' +
+        '<div class="ov-active-flow">' +
+          '<div class="ov-af-head"><span>活跃推进</span><b class="num">' + (_inFlow + _offerCnt) + ' 人</b></div>' +
+          '<div class="ov-af-pills">' +
+            [['初筛通过', '#3b82f6'], ['待面试', '#0ea5e9'], ['已面试', '#10b981'], ['已发放offer', '#f59e0b'], ['待入职', '#22c55e']].map(function(sp){
+              var cnt = Number(stages[sp[0]] || 0);
+              return '<button type="button" class="ov-af-pill" onclick="anaPickStage(\'' + sp[0] + '\')" title="点击筛选「' + sp[0] + '」">' +
+                '<i style="background:' + sp[1] + '"></i><span>' + sp[0] + '</span><b class="num">' + cnt + '</b></button>';
+            }).join('') +
+          '</div>' +
         '</div>' +
         '<div class="ov-jobs"><h3>岗位投递人数</h3>' +
           '<div class="ov-jobs-note">按未归档投递数统计</div>' +
@@ -2040,8 +2159,8 @@ function compareCard(d){
         ((insight.risks || []).length ? '<div class="ev">风险：' + esc(insight.risks.join('；')) + '</div>' : '') +
       '</div>' +
       '<div class="sec"><h3>面试与录用</h3><div class="ev">' + interview + '</div>' +
-        '<div class="hint" style="margin-top:6px">字段抽取：' +
-          esc(app0.extract_mode || '未记录') +
+        '<div class="hint" style="margin-top:6px">分析方式：' +
+          esc(_analysisModeInfo(app0.extract_mode).label) +
           (emailState.sent ? '　已发邮件 ' + esc(String(emailState.count || 0)) + ' 次' : '') +
         '</div></div>' +
       '<div class="sec"><h3>简历原件</h3>' + docs + '</div>' +
@@ -2292,12 +2411,18 @@ function edSel(id, opts, cur, w){
 }
 function edCommit(el){
   var sp = document.querySelector('.edv[data-for="' + el.id + '"]');
-  if(!sp || sp.dataset.open !== '1') return;
+  if(!sp) return;
+  if(sp.dataset.open !== '1'){
+    /* 某些浏览器会在未进入编辑态时补发 change/blur：确保编辑控件收起 */
+    el.style.display = 'none';
+    return;
+  }
   sp.dataset.open = '';
   var v = el.value;
   var tx = sp.querySelector('.edv-txt');
   if(tx) tx.textContent = v;
   sp.classList.toggle('empty', !v);
+  sp.classList.remove('editing');
   sp.style.display = '';
   el.style.display = 'none';
   try{ scheduleAutoSave(300, _fieldModule(el)); }catch(e){}
@@ -2310,6 +2435,7 @@ function edInit(root){
       var el = document.getElementById(sp.dataset.for);
       if(!el || sp.dataset.open === '1') return;
       sp.dataset.open = '1';
+      sp.classList.add('editing');
       sp.style.display = 'none';
       el.style.display = '';
       /* 记下**进入编辑时**的值，供 Esc 还原。
@@ -2564,10 +2690,11 @@ function stageProgressHtml(d){
     if(i === 0) cls += ' first';
     if(i === order.length - 1) cls += ' last';
     var dotInner = (i < idx) ? '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.6 9.5 3.6"/></svg>'
-      : (i === idx && rejected ? '×' : '');
+      : (i === idx && rejected
+          ? '<svg class="hp-x" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>'
+          : '');
     var labelTxt = esc(s) +
-      (i < idx ? ' <em class="hp-ok" aria-hidden="true">✓</em>' : '') +
-      (i === idx && !rejected ? '<em class="hp-cur-tag">（当前）</em>' : '');
+      (i < idx ? ' <em class="hp-ok" aria-hidden="true">✓</em>' : '');
     return '<div class="hp-step' + cls + '">' +
       '<i class="hp-dot">' + dotInner + '</i><span class="hp-label">' + labelTxt + '</span></div>';
   }).join('');
@@ -2604,6 +2731,20 @@ function detectCloudAttachments(rawText){
   return {urls: urls, files: files};
 }
 
+function _analysisModeInfo(mode){
+  var m = String(mode || '').trim().toLowerCase();
+  if(m === 'llm' || m === 'llm+rule'){
+    return {label: '模型分析', cls: 'is-model', desc: '由模型结合简历原文抽取并分析'};
+  }
+  if(m === 'heuristic'){
+    return {label: '规则分析', cls: 'is-rule', desc: '模型当时不可用，按本地规则抽取并分析'};
+  }
+  if(m === 'parse_failed'){
+    return {label: '解析失败', cls: 'is-rule', desc: '简历原文未能解析，请核对原件'};
+  }
+  return {label: '分析方式未记录', cls: 'is-none', desc: ''};
+}
+
 function fullDetail(d){
   var stage = d.stage || '';
   /* 复核状态（2026-11-02 修）：后端把它存在 `applications.status` 里，值为「已确认」，
@@ -2624,10 +2765,6 @@ function fullDetail(d){
   var missingFields = d.missing_fields || [];
   var parseFailed = !!d.parse_failed;
   var emailState = d.email_state || {};
-  var extractMode = app0.extract_mode || '';
-  var extractTxt = (extractMode === 'llm+rule' || extractMode === 'llm') ? '模型'
-    : (extractMode === 'heuristic' ? '规则通道（模型当时不可用，质量较低）'
-    : (extractMode ? extractMode : '未记录'));
   var qualityHtml = '';
   if(parseFailed){
     qualityHtml = '<div class="quality bad"><b>简历原文读不出</b>　请打开下方原件人工核对；' +
@@ -3126,17 +3263,12 @@ function fullDetail(d){
        四六级已挪到「荣誉 / 论文 / 专利」那一块：它是**资质**，不属于身份信息。 */
     '<div class="dmeta">' +
       '<span class="dfacts">' +
-        edSel('edGender', [['', '性别'], ['男', '男'], ['女', '女']],
-              (d.gender || '').trim(), 54) +
+        genderSelectHtml(d) +
         (d.age
           ? '<i class="fdsep"></i><span class="chipl agechip" title="年龄来自简历">' +
             esc(String(d.age)) + '岁</span>' : '') +
-        '<i class="fdsep"></i>' +
-        (app0.job_title
-          ? '<button class="chipl jchip" title="点击修改岗位" ' +
-              'onclick="openAssignJob(' + d.id + ')">' + esc(app0.job_title) + '</button>'
-          : '<button class="chipl jchip none" title="点击指定岗位" ' +
-              'onclick="openAssignJob(' + d.id + ')">未归岗 · 指定</button>') +
+        '<i class="fdsep"></i>' + jobSelectHtml(d, app0) +
+        '<i class="fdsep"></i>' + tierSelectHtml(d) +
       '</span>' +
       '<i class="vsep"></i>' +
       '<span class="dcontact">' +
@@ -3181,6 +3313,18 @@ function fullDetail(d){
     dupWarn +
     qualityHtml +
     stageProgressHtml(d) +
+    (function(){
+      var am = _analysisModeInfo(app0.extract_mode);
+      /* 模型分析是正常状态，不需要提醒；只有规则分析 / 解析失败 / 未记录才提示。 */
+      if(am.cls === 'is-model') return '';
+      return '<div class="analysis-mode-sec profile-wide">' +
+        '<div class="analysis-mode-tip ' + am.cls + '">' +
+          '<span class="am-dot" aria-hidden="true"></span>' +
+          '<span class="am-label">分析方式</span>' +
+          '<b class="am-val">' + esc(am.label) + '</b>' +
+          (am.desc ? '<span class="am-desc">' + esc(am.desc) + '</span>' : '') +
+        '</div></div>';
+    })() +
     eduBlock +
 
     /* v4.3.0：项目经历放到荣誉/论文/专利之前（业务方要求互换位置）。 */
@@ -3207,15 +3351,10 @@ function fullDetail(d){
        HR 的阅读顺序是"这个人是谁 → 材料从哪来 → 怎么判的 → 走到哪一步了"。 */
     srcRow +
 
-    /* ---- 档位（2026-10-21 挪位：从教育经历下方移到「面试与录用」正上方）----
-       理由：档位是"这个人的判断结论"，面试与录用是"这个人的过程事实"，
-       两者挨在一起看才是完整判断链；放在教育经历下面反而被夹在中间。 */
-    '<div class="sec tier-sec" style="margin-top:16px"><h3>档位</h3>' +
-      '<div class="bar2">' + tierSeg(d) + '</div></div>' +
+    /* 档位已并入头部「岗位」后的下拉选择，不再单独占「档位」区块。 */
 
-    /* 更多操作放在档位正下方（业务方 2026-10-21）。
-       这几个动作（面试提纲 / 指定岗位 / 证件照）都是"我接下来要对这个人做什么"，
-       和档位（"该不该推进"）是同一类判断，挨着放比沉在页面最底部顺手得多。 */
+    /* 更多操作放在原档位位置下方（业务方 2026-10-21）。
+       这几个动作（面试提纲 / 指定岗位 / 证件照）都是"我接下来要对这个人做什么"。
     '<div class="sec profile-wide"><h3>更多操作</h3>' +
       '<div class="bar2">' +
         '<button class="btn" onclick="adoptSuggestedJob(' + d.id + ')">采纳建议岗位</button>' +
@@ -3322,21 +3461,13 @@ function fullDetail(d){
 
     /* 系统分析与技能已移除：AI 结论、依据与风险统一在右侧 AI 检查器展示，避免详情页重复堆砌。 */
 
-    /* ---- 简历模块（融合方案 3 双列质控/要点卡 + 方案 1 原件内嵌预览，无需跳页） ---- */
+    /* ---- 简历模块：只保留原件内嵌预览；「附件与解析质量」「简历要点与原文」
+       两块已移除，分析方式提示放到「概览」页，且不再展示置信度。 ---- */
     (function(){
       var pDoc = (curDocId && docById[String(curDocId)]) || srcDocs[0] || null;
       var pId = pDoc ? Number(pDoc.id || 0) : 0;
       var pName = pDoc ? String(pDoc.file_name || '简历原件') : '';
       var canEmbed = !!(pId && pDoc && pDoc.archived_path);
-      var eduTxt = [d.school, d.edu_level, d.major].filter(Boolean).join(' · ') || '待识别';
-      var jobTxt = app0.job_title || d.suggested_job_title || '未归岗';
-      var skillTags = (d.skills || []).filter(function(s){ return s && s.verified !== 0; })
-        .slice(0, 6).map(function(s){ return s.canonical || s.name || ''; }).filter(Boolean);
-      var hlItems = [];
-      if(eduTxt && eduTxt !== '待识别') hlItems.push('<li><b>教育背景</b>：' + esc(eduTxt) + '</li>');
-      if(d.years_exp != null && d.years_exp !== '') hlItems.push('<li><b>工作年限</b>：' + esc(String(d.years_exp)) + ' 年</li>');
-      if(skillTags.length) hlItems.push('<li><b>核心技能</b>：' + esc(skillTags.join('、')) + '</li>');
-      if(d.certificates && d.certificates.length) hlItems.push('<li><b>证书资质</b>：' + esc(d.certificates.slice(0, 4).join('、')) + '</li>');
       var previewHtml = canEmbed
         ? '<div class="resume-preview-card" data-inline-doc-id="' + pId + '" data-inline-doc-name="' + esc(pName) + '">' +
             '<div class="rp-head">' +
@@ -3356,35 +3487,8 @@ function fullDetail(d){
           '</div>'
         : '';
       return '<div class="sec profile-wide resume-suite">' +
-        '<h3 class="sr-only">简历原文与抽取质量</h3>' +
-        '<div class="resume-meta-grid">' +
-          '<div class="rm-card">' +
-            '<div class="rm-card-h">附件与解析质量</div>' +
-            (pName
-              ? '<div class="rm-file-pill">' +
-                  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>' +
-                  '<span title="' + esc(pName) + '">' + esc(pName) + '</span>' +
-                '</div>'
-              : '<div class="hint">暂无留档附件</div>') +
-            '<div class="rm-kv"><span>抽取方式</span><b>' + esc(extractTxt) +
-              (app0.confidence != null ? (' · 置信度 ' + esc(String(app0.confidence))) : '') + '</b></div>' +
-            '<div class="rm-kv"><span>意向岗位</span><b>' + esc(jobTxt) + '</b></div>' +
-            (emailState.sent
-              ? '<div class="rm-kv"><span>邮件沟通</span><b>已发 ' + esc(String(emailState.count || 0)) + ' 次</b></div>'
-              : '') +
-          '</div>' +
-          '<div class="rm-card">' +
-            '<div class="rm-card-h">简历要点与原文</div>' +
-            (hlItems.length
-              ? '<ul class="rm-bullets">' + hlItems.join('') + '</ul>'
-              : '<div class="hint">暂无结构化要点，可直接查看下方原件或展开纯文本</div>') +
-            '<details class="rawbox"><summary>展开纯文本原文' +
-              (d.raw_text ? '（' + esc(String(d.raw_text.length)) + ' 字）' : '') +
-            '</summary><pre>' + esc(d.raw_text || '（无文本，需人工查看附件原件；原件已留档）') +
-            '</pre></details>' +
-          '</div>' +
-        '</div>' +
-        previewHtml +
+        '<h3 class="sr-only">简历原件</h3>' +
+        (previewHtml || '<div class="hint">暂无留档简历原件</div>') +
       '</div>';
     })() +
 
@@ -3396,8 +3500,8 @@ function fullDetail(d){
     /* 操作记录（2026-10-20 补齐；2026-10-21 去掉「档位来源」—— 业务方只要操作记录）。
        v4.0.17：审计只对系统管理员展示；其他角色连区块都不出现。 */
     (can('manage_users')
-      ? '<div class="sec profile-wide"><h3>操作记录</h3>' +
-        '<div id="auditBox" class="hint">正在读操作记录…</div>' +
+      ? '<div class="sec profile-wide audit-sec">' +
+        '<div id="auditBox" class="audit-host">正在读取活动记录…</div>' +
         '</div>'
       : '') +
 
@@ -3423,11 +3527,11 @@ function _cockpitTabFor(el){
   if(cls.indexOf('edu-band') >= 0 || cls.indexOf('projectsec') >= 0 ||
      cls.indexOf('honosec') >= 0 || cls.indexOf('quality') >= 0 ||
      cls.indexOf('dupwarn') >= 0) return 'overview';
-  if(t.indexOf('简历原文') >= 0) return 'resume';
+  if(cls.indexOf('resume-suite') >= 0 || t.indexOf('简历原文') >= 0) return 'resume';
   /* 材料并进「简历」页：原件与补充附件放在原文上方。 */
   if(cls.indexOf('srcbar') >= 0 || t.indexOf('其他附件') >= 0) return 'resume';
   /* 操作记录并入「简历」页，放在该页最末（DOM 里它本来就在最后）。 */
-  if(t.indexOf('操作记录') >= 0) return 'resume';
+  if(cls.indexOf('audit-sec') >= 0 || t.indexOf('操作记录') >= 0) return 'resume';
   /* 系统分析与技能属于证据明细（含脱敏记录与原文摘录），归入「简历」页，保持「概览」聚焦核心履历。 */
   if(t.indexOf('系统分析') >= 0 || t.trim() === '技能') return 'resume';
   if(cls.indexOf('ivsec') >= 0 || cls.indexOf('tier-sec') >= 0 ||
@@ -3460,7 +3564,8 @@ function _installCockpitTabs(main){
   }
   var _resume = Array.prototype.slice.call(layout.children).filter(function(el){
     var h = el.querySelector && el.querySelector('h3');
-    return h && String(h.textContent || '').indexOf('简历原文') >= 0;
+    return el.classList.contains('resume-suite') ||
+      (h && String(h.textContent || '').indexOf('简历原文') >= 0);
   })[0];
   var _mats = Array.prototype.slice.call(layout.children).filter(function(el){
     var h = el.querySelector && el.querySelector('h3');
@@ -3570,14 +3675,21 @@ function _cockpitSideHtml(d){
   var tier = d.tier_effective || d.tier_final || d.tier_suggested || '';
   var ctxBits = [job, stage || '未进入流程', tier ? (tier + ' 档') : '']
     .filter(Boolean).join(' · ');
+  var aiIcon = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+    '<path d="M12 2.8l1.9 5.3L19.2 10l-5.3 1.9L12 17.2l-1.9-5.3L4.8 10l5.3-1.9L12 2.8z"/>' +
+    '<path d="M18.6 14.8l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1z"/>' +
+  '</svg>';
   var seg = '<div class="copilot-seg" role="tablist" aria-label="右侧辅助面板">' +
     '<button type="button" class="cseg-btn on" role="tab" aria-selected="true" data-stab="chat" ' +
-      'onclick="switchCopilotSideTab(\'chat\')">候选人助手</button>' +
+      'onclick="switchCopilotSideTab(\'chat\')">' +
+      '<span class="cseg-ai-ic">' + aiIcon + '</span><span>AI 助手</span></button>' +
     '<button type="button" class="cseg-btn" role="tab" aria-selected="false" data-stab="similar" ' +
       'onclick="switchCopilotSideTab(\'similar\')">相似候选人 <em id="simTabCount"></em></button>' +
   '</div>';
   var head = '<div class="copilot-head">' +
+    '<span class="copilot-brand-ic" aria-hidden="true">' + aiIcon + '</span>' +
     '<div class="copilot-head-main">' +
+      '<div class="copilot-title">AI 候选人助手</div>' +
       '<div class="copilot-sub">' + esc(d.name || '未识别') +
         (ctxBits ? ' · ' + esc(ctxBits) : '') + '</div>' +
     '</div>' +
@@ -3600,7 +3712,7 @@ function _cockpitSideHtml(d){
   '</div>';
   var result = '<div class="copilot-result" id="copilotResult" hidden>' +
     '<div class="copilot-result-head">' +
-      '<span id="copilotResultTitle">候选人助手</span>' +
+      '<span id="copilotResultTitle">AI 候选人助手</span>' +
       '<span class="copilot-head-right">' +
         '<span class="copilot-source" id="copilotSource" hidden></span>' +
         '<button type="button" class="copilot-x" onclick="copilotClose()" title="关闭" aria-label="关闭">×</button>' +
@@ -3622,16 +3734,29 @@ function _cockpitSideHtml(d){
     '</div>' +
   '</div>';
   var ask = '<div class="copilot-ask">' +
-    '<input id="copilotInput" type="text" placeholder="继续追问当前候选人…" autocomplete="off" ' +
-      'aria-label="继续追问当前候选人" ' +
-      'onkeydown="if(event.key===\'Enter\'){copilotAsk(' + id + ')}">' +
-    '<button type="button" class="copilot-send" onclick="copilotAsk(' + id + ')" ' +
-      'title="发送" aria-label="发送">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-        '<path d="M5 12h14M13 6l6 6-6 6"/></svg></button>' +
+    '<div class="copilot-ask-card">' +
+      '<textarea id="copilotInput" rows="3" placeholder="问问 AI：优势、风险或下一步…" autocomplete="off" ' +
+        'aria-label="向 AI 候选人助手提问" oninput="copilotGrow()" ' +
+        'onkeydown="if(event.key===\'Enter\'&&!event.shiftKey&&!event.isComposing){event.preventDefault();copilotAsk(' + id + ')}"></textarea>' +
+      '<div class="copilot-ask-foot">' +
+        '<span class="copilot-ask-hint">Enter 发送 · Shift+Enter 换行</span>' +
+        '<button type="button" class="copilot-send" onclick="copilotAsk(' + id + ')" ' +
+          'title="发送给 AI 助手" aria-label="发送">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M12 19V5M6 11l6-6 6 6"/></svg></button>' +
+      '</div>' +
+    '</div>' +
   '</div>';
-  var chatPane = '<div class="copilot-pane" id="copilotPaneChat">' + head + acts + result +
-    '<div class="copilot-spacer"></div>' + ask + '</div>';
+  var empty = '<div class="copilot-empty" id="copilotEmpty">' +
+    '<div class="copilot-empty-orb" aria-hidden="true">' + aiIcon + '</div>' +
+    '<div class="copilot-empty-title">我是 AI 候选人助手</div>' +
+    '<div class="copilot-empty-desc">可以点击上方快捷动作，或直接问我关于这位候选人的优势、风险与下一步建议。</div>' +
+    '<div class="copilot-empty-asks">' +
+      '<button type="button" class="copilot-ask-chip" onclick="copilotRun(' + id + ',\'custom\',\'这位候选人的核心优势和风险是什么？\')">核心优势和风险？</button>' +
+      '<button type="button" class="copilot-ask-chip" onclick="copilotRun(' + id + ',\'custom\',\'结合岗位要求，下一步建议怎么推进？\')">下一步怎么推进？</button>' +
+    '</div>' +
+  '</div>';
+  var chatPane = '<div class="copilot-pane" id="copilotPaneChat">' + head + acts + result + empty + ask + '</div>';
   var sim = '<div class="cockpit-similar copilot-pane" id="cockpitSimilar" hidden>' +
     '<div class="sim-pane-head"><span>学历 · 专业 · 技能 · AI 结论综合排序</span></div>' +
     '<div class="sim-body" id="simBody">' +
@@ -3648,6 +3773,10 @@ function switchCopilotSideTab(tab){
   var isSim = (tab === 'similar');
   chat.hidden = isSim;
   sim.hidden = !isSim;
+  if(isSim){
+    if(typeof hydrateAvatars === 'function') hydrateAvatars(sim);
+    if(typeof avScan === 'function') setTimeout(avScan, 0);
+  }
   Array.prototype.forEach.call(document.querySelectorAll('.copilot-seg .cseg-btn'), function(b){
     var on = b.dataset.stab === (isSim ? 'similar' : 'chat');
     b.classList.toggle('on', on);
@@ -3732,8 +3861,10 @@ function _copilotRestoreState(snap){
   var box = document.getElementById('copilotResult');
   if(!box) return;
   box.hidden = false;
+  var _restoreEmpty = document.getElementById('copilotEmpty');
+  if(_restoreEmpty) _restoreEmpty.hidden = true;
   var title = document.getElementById('copilotResultTitle');
-  if(title) title.textContent = snap.title || '候选人助手';
+  if(title) title.textContent = snap.title || 'AI 候选人助手';
   var thread = document.getElementById('copilotThread');
   if(thread && snap.threadHtml){
     thread.innerHTML = snap.threadHtml;
@@ -3755,7 +3886,7 @@ function _copilotRestoreState(snap){
   }
   _copilotRenderActions(snap.acts || []);
   var inp = document.getElementById('copilotInput');
-  if(inp) inp.value = snap.input || '';
+  if(inp){ inp.value = snap.input || ''; if(typeof copilotGrow === 'function') copilotGrow(); }
   var fbu = document.getElementById('copilotFbUp');
   if(fbu) fbu.classList.toggle('on', !!snap.fbuOn);
   var fbd = document.getElementById('copilotFbDown');
@@ -3837,9 +3968,11 @@ async function copilotRun(cid, action, question){
   var thread = document.getElementById('copilotThread');
   var title = document.getElementById('copilotResultTitle');
   if(!box || !thread) return;
-  var labels = {summary: '匹配总结', next_step: '下一步建议', outline: '面试提纲', email: '沟通邮件', custom: '候选人助手'};
-  if(title) title.textContent = labels[action] || '候选人助手';
+  var labels = {summary: '匹配总结', next_step: '下一步建议', outline: '面试提纲', email: '沟通邮件', custom: 'AI 候选人助手'};
+  if(title) title.textContent = labels[action] || 'AI 候选人助手';
   box.hidden = false;
+  var _cpEmpty = document.getElementById('copilotEmpty');
+  if(_cpEmpty) _cpEmpty.hidden = true;
   /* 对话形式：每次动作/追问都追加一轮，保留此前的提问与回答 */
   var prevAns = document.getElementById('copilotAnswer');
   if(prevAns) prevAns.removeAttribute('id');
@@ -3867,7 +4000,7 @@ async function copilotRun(cid, action, question){
   var srcEl = document.getElementById('copilotSource');
   if(srcEl){ srcEl.hidden = true; srcEl.textContent = ''; srcEl.className = 'copilot-source'; }
   var input = document.getElementById('copilotInput');
-  if(input && action === 'custom') input.value = '';
+  if(input && action === 'custom'){ input.value = ''; if(typeof copilotGrow === 'function') copilotGrow(); }
   /* 客户端生成/复用会话 ID，停止按钮才能在后端取消正在进行的模型/工具调用 */
   if(!COPILOT_STATE.session_id){
     COPILOT_STATE.session_id = 'copilot-' + cid + '-' + Date.now().toString(36)
@@ -4055,6 +4188,17 @@ async function copilotFeedback(ok){
   }
   toast(ok ? '已记录：这条回答有帮助' : '已记录反馈', 'ok');
 }
+function copilotGrow(){
+  var ta = document.getElementById('copilotInput');
+  if(!ta || ta.tagName !== 'TEXTAREA') return;
+  ta.style.height = 'auto';
+  var lh = parseFloat(getComputedStyle(ta).lineHeight || '22');
+  if(!lh || isNaN(lh)) lh = 22;
+  var max = Math.round(lh * 6);
+  var need = Math.max(ta.scrollHeight, Math.round(lh * 3));
+  ta.style.height = Math.min(need, max) + 'px';
+  ta.style.overflowY = (need > max) ? 'auto' : 'hidden';
+}
 function copilotAsk(cid){
   var inp = document.getElementById('copilotInput');
   var q = inp ? String(inp.value || '').trim() : '';
@@ -4067,8 +4211,12 @@ function copilotClose(){
   COPILOT_STATE.seq += 1;
   var box = document.getElementById('copilotResult');
   if(box) box.hidden = true;
+  var _closeEmpty = document.getElementById('copilotEmpty');
+  if(_closeEmpty) _closeEmpty.hidden = false;
   var thread = document.getElementById('copilotThread');
   if(thread) thread.innerHTML = '';
+  var _ci = document.getElementById('copilotInput');
+  if(_ci){ _ci.value = ''; if(typeof copilotGrow === 'function') copilotGrow(); }
   var ans = document.getElementById('copilotAnswer');
   if(ans) ans.innerHTML = '';
   _copilotRenderEvidence([]);
@@ -4194,6 +4342,13 @@ function _simWhy(x){
   if(!bits.length && (x.skills || []).length) bits.push(x.skills.slice(0, 2).join('、'));
   return bits.join(' · ');
 }
+function openSimilarCandidate(id){
+  id = Number(id);
+  if(!id) return;
+  /* 右侧相似候选人直接跳转到该候选人的完整档案（SPA 内切换，不重载整页）；
+     不再加入后台对比页签，避免累积多份档案数据与固定标签。 */
+  if(typeof pick === 'function') pick(id);
+}
 function renderSimilarList(){
   var box = document.getElementById('simList');
   var cntEl = document.getElementById('simTabCount');
@@ -4205,19 +4360,22 @@ function renderSimilarList(){
   }
   box.innerHTML = SIM_LAST.map(function(x){
     var id = Number(x.candidate_id);
-    var pinned = SIM_PINS.indexOf(id) >= 0;
-    var ready = !!SIM_DATA[id];
-    var loading = !!SIM_LOADING[id];
     var nm = String(x.name || ('#' + id));
     var meta = [x.education, x.school].filter(Boolean).join(' · ') || '学历/院校未识别';
     var why = _simWhy(x);
     var score = Math.round(Number(x.score || 0) * 100);
     if(score > 99) score = 99;
-    var pinTxt = loading ? '加载中…' : (pinned ? '已加入 ✓' : '对比');
-    return '<div class="sim-item sim-card-v2' + (pinned ? ' on' : '') +
-        (ready ? ' ready' : '') + (loading ? ' loading' : '') +
-        '" data-id="' + id + '">' +
-      '<div class="sim-av">' + esc(nm.slice(0, 1)) + '</div>' +
+    var simAv = '';
+    if(x.avatar_url && x.avatar_path && x.avatar_path !== '-'){
+      simAv = '<img alt="" data-avatar="' + id + '" data-avatar-url="' + esc(x.avatar_url) + '" ' +
+        'src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" ' +
+        'onerror="this.remove()">';
+    }
+    return '<div class="sim-item sim-card-v2" data-id="' + id + '" role="button" tabindex="0" ' +
+        'onclick="openSimilarCandidate(' + id + ')" ' +
+        'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openSimilarCandidate(' + id + ');}" ' +
+        'title="查看该候选人完整档案">' +
+      '<div class="sim-av">' + esc(nm.slice(0, 1)) + simAv + '</div>' +
       '<div class="sim-main">' +
         '<div class="sim-top">' +
           '<span class="sim-name">' + esc(nm) + '</span>' +
@@ -4227,14 +4385,11 @@ function renderSimilarList(){
         '<div class="sim-meta">' + esc(meta) + '</div>' +
         (why ? '<div class="sim-why">' + esc(why) + '</div>' : '') +
       '</div>' +
-      '<div class="sim-acts">' +
-        '<button type="button" class="sim-btn' + (pinned ? ' on' : '') + '" ' +
-          'onclick="toggleSimilarPin(' + id + ')" ' +
-          'title="' + (pinned ? '移出对比' : '加入后台对比（不跳转）') + '">' + pinTxt + '</button>' +
-        '<button type="button" class="sim-btn ghost" onclick="pick(' + id + ')" title="查看该候选人完整档案">查看</button>' +
-      '</div>' +
+      '<span class="sim-go" aria-hidden="true">›</span>' +
     '</div>';
   }).join('');
+  /* 相似卡片头像沿用列表的懒加载队列：只在进入视口时取图，加载失败保留首字。 */
+  if(typeof hydrateAvatars === 'function') hydrateAvatars(box);
 }
 function renderSimilarTray(){
   var box = document.getElementById('simTray');
@@ -4255,9 +4410,7 @@ async function toggleSimilarPin(id){
   if(!id) return;
   var i = SIM_PINS.indexOf(id);
   if(i >= 0){
-    SIM_PINS.splice(i, 1);
-    renderSimilarList();
-    renderSimilarTray();
+    removeSimilarPin(id);
     return;
   }
   if(SIM_PINS.length >= COMPARE_MAX){
@@ -4309,19 +4462,18 @@ function _wrapCockpit(box, d){
   while(box.firstChild) main.appendChild(box.firstChild);
   var side = document.createElement('aside');
   side.className = 'cockpit-side';
-  side.setAttribute('aria-label', '候选人助手');
+  side.setAttribute('aria-label', 'AI 候选人助手');
   side.innerHTML = _cockpitSideHtml(d);
   box.appendChild(main);
   box.appendChild(side);
   box.classList.add('cockpit-on');
+  /* 点击右侧栏任意区域（页签、标题、按钮、空白、卡片、输入框）都自动收起左侧候选人名单，
+     把更多横向空间让给当前档案和 AI 助手。 */
+  side.addEventListener('click', function(){
+    if(typeof setPoolListCollapsed === 'function') setPoolListCollapsed(true);
+  });
   var sideIn = side.querySelector('.cockpit-side-in');
   if(sideIn){
-    sideIn.addEventListener('click', function(ev){
-      var t = ev.target;
-      if(t && t.closest && t.closest('.copilot-head,.copilot-acts,.copilot-result,.copilot-ask')){
-        setPoolListCollapsed(true);
-      }
-    });
     sideIn.addEventListener('focusin', function(ev){
       var t = ev.target;
       if(t && (t.id === 'copilotInput' || (t.closest && t.closest('.copilot-ask')))){
@@ -4542,13 +4694,61 @@ function bindDetail(d){
       setStage(d.application_id, v);
     });
   }
-  var seg = document.querySelector('.seg');
-  if(seg){
-    Array.prototype.forEach.call(seg.querySelectorAll('button'), function(b){
-      b.addEventListener('click', function(){
-        if(!d.application_id){ toast('这条投递还没记录，无法改档'); return; }
-        setTier(d.application_id, b.dataset.tier);
-      });
+  var tierSel = document.getElementById('tierSel');
+  if(tierSel){
+    tierSel.addEventListener('change', function(){
+      var v = tierSel.value;
+      if(!d.application_id){ toast('这条投递还没记录，无法改档'); tierSel.value = d.tier_final || d.tier_suggested || ''; return; }
+      if(!v || v === (d.tier_final || d.tier_suggested || '')) return;
+      setTier(d.application_id, v);
+    });
+  }
+  var genderSel = document.getElementById('edGender');
+  if(genderSel){
+    genderSel.addEventListener('change', function(){
+      if(!CUR_DETAIL || Number(CUR_DETAIL.id) !== Number(d.id)) return;
+      CUR_DETAIL.gender = genderSel.value;
+      try{ scheduleAutoSave(150, '基本信息'); }catch(e){}
+    });
+  }
+  var jobSel = document.getElementById('jobSel');
+  if(jobSel){
+    jobSel.addEventListener('change', async function(){
+      var jid = Number(jobSel.value || 0);
+      var app0 = (d.applications || [])[0] || {};
+      var curJid = Number(app0.job_id || d.job_id || 0);
+      if(!jid || jid === curJid) return;
+      if(!d.application_id){ toast('这条投递还没有编号，无法归岗'); jobSel.value = curJid ? String(curJid) : ''; return; }
+      /* 先把其它字段未落盘的自动保存刷掉，避免归岗后的档案刷新撞上未保存修改提示。 */
+      if(typeof _flushAutoSave === 'function'){ try{ await _flushAutoSave(); }catch(e){} }
+      var _jobBtn = jobSel.closest && jobSel.closest('.metaselect')
+        ? jobSel.closest('.metaselect').querySelector('.metabtn') : null;
+      jobSel.disabled = true;
+      if(_jobBtn) _jobBtn.disabled = true;
+      if(typeof closeMetaSelects === 'function') closeMetaSelects();
+      try{
+        var r = await api('/api/candidates/' + d.id + '/assign-job', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({job_id: jid})
+        });
+        if(r && r.__err){
+          toast(r.__err, 'danger');
+          jobSel.value = curJid ? String(curJid) : '';
+          if(typeof syncMetaSelect === 'function') syncMetaSelect('jobSel');
+          jobSel.disabled = false;
+          if(_jobBtn) _jobBtn.disabled = false;
+          return;
+        }
+        await refreshDetailKeepCockpit();
+        showSaveOk();
+        if(r && r.analysis_queued) watchAssignAnalysis(d.id, r.application_id);
+      }catch(e){
+        jobSel.value = curJid ? String(curJid) : '';
+        if(typeof syncMetaSelect === 'function') syncMetaSelect('jobSel');
+        jobSel.disabled = false;
+        if(_jobBtn) _jobBtn.disabled = false;
+        toast('岗位调整失败：' + ((e && e.message) || e), 'danger');
+      }
     });
   }
   /* 「推进初筛通过」：新收简历的默认动作（点一下就到初筛通过）。
@@ -4673,22 +4873,30 @@ function watchListAnalysis(){
   }, 5000);
 }
 async function setTier(aid, tier){
+  var _tierSel0 = document.getElementById('tierSel');
+  var _prevTier = (CUR_DETAIL && (CUR_DETAIL.tier_final || CUR_DETAIL.tier_suggested)) || '';
   var r = await api('/api/applications/' + aid + '/tier',
     {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({tier: tier})});
-  if(r.__err){ toast(r.__err); return; }
+  if(r.__err){
+    toast(r.__err);
+    if(_tierSel0){
+      _tierSel0.value = _prevTier;
+      if(typeof syncMetaSelect === 'function') syncMetaSelect('tierSel');
+    }
+    return;
+  }
   /* 只刷新列表，不重建详情：重建会把用户正在看的页签和滚动位置全部冲掉。 */
   if(CUR_DETAIL){
     CUR_DETAIL.tier_final = tier;
     CUR_DETAIL.tier_effective = tier;
-    var _seg = document.querySelector('.tier-sec .seg');
-    if(_seg) Array.prototype.forEach.call(_seg.querySelectorAll('button'), function(b){
-      b.classList.toggle('on', b.dataset.tier === tier);
-    });
+    var _tierSel = document.getElementById('tierSel');
+    if(_tierSel){ _tierSel.value = tier; if(typeof syncMetaSelect === 'function') syncMetaSelect('tierSel'); }
     var _sideTier = document.querySelector('.cockpit-side .chipl');
     if(_sideTier) _sideTier.textContent = tier + ' 档';
     syncListCandidate(CUR_DETAIL.id, {tier_final: tier, tier_effective: tier});
   }
-  pulse(document.querySelector('.tier-sec .seg button.on'));
+  var _tierBtn = document.querySelector('.metaselect[data-for="tierSel"] .metabtn');
+  pulse(_tierBtn || document.getElementById('tierSel'));
   showSaveOk();
 }
 /* 操作记录（2026-10-20 补齐，2026-10-21 修正数据源）。
@@ -4702,30 +4910,85 @@ async function setTier(aid, tier){
    后端的 `db.candidate_audit` 正是把四类实体合并成一条时间线，
    并且**已经随详情下发**（`server.py:1139` 的 `audit_snippet`），
    直接用即可，不用再发一次请求。 */
+function _auditTimeLabel(ts){
+  var s = String(ts || '').trim();
+  if(!s) return '';
+  var m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
+  if(!m) return s.slice(0, 16);
+  var now = new Date();
+  var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var diff = Math.round((today - d) / 86400000);
+  if(diff === 0) return '今天 ' + m[4];
+  if(diff === 1) return '昨天 ' + m[4];
+  if(d.getFullYear() === now.getFullYear()) return m[2] + '-' + m[3] + ' ' + m[4];
+  return m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4];
+}
+function _auditActionText(x){
+  x = x || {};
+  var act = String(x.action || '').trim();
+  var label = String(x.action_label || '').trim();
+  var before = String(x.before || '').trim();
+  var after = String(x.after || '').trim();
+  var readable = String(x.readable || '').trim();
+  if(act === 'set_stage' && after){
+    var st = after.split('｜')[0].replace(/[（(].*$/, '').trim();
+    if(st) return '将候选人状态变更为「' + st + '」';
+  }
+  if(act === 'set_tier' && after){
+    return (before && before !== after)
+      ? ('将候选人档位从 ' + before + ' 调整为 ' + after)
+      : ('将候选人档位调整为 ' + after);
+  }
+  if(act === 'set_field' && after){
+    var p = after.split(' → ');
+    if(p.length >= 2){
+      return '将「' + p[0].trim() + '」修改为「' + p.slice(1).join(' → ').trim() + '」';
+    }
+  }
+  if(act === 'review') return '将候选人标记为已复核';
+  if(act === 'unreview') return '取消了候选人的已复核标记';
+  if(act === 'add_note') return '添加了备注' + (after ? '：' + after.slice(0, 80) : '');
+  if(act === 'reanalyze_full' || act === 'reanalyze' || act === 'reanalyze_batch'){
+    return label || '重新分析了候选人';
+  }
+  if(act === 'edit_fields' || act === 'edit_edu_segment'){
+    return (label || '修改了候选人信息') + (after ? '：' + after.slice(0, 80) : '');
+  }
+  var txt = readable || label || act;
+  if(txt.length > 120){
+    var base = label || txt.slice(0, 120);
+    if(!label) return base + '…';
+    txt = base;
+  }
+  return txt;
+}
 function renderAuditItems(el, items){
   if(!el) return;
-  if(!items.length){ el.textContent = '暂无操作记录。'; return; }
-  /* 按原版的口径（`ui.py:2495-2503`）用**表格**呈现，而不是技术化的字段列表。
-     只显示 `readable`（"改档位：A → B"这种一句中文，已经含动作）；
-     不要再拼 `action_label` —— 那是同一句话的前半段，拼起来会变成
-     "修改字段 修改字段：备注=旧 → 新"，重复且难读（业务方 2026-10-21 反馈）。 */
-  /* 折叠呈现 + 醒目的折叠头（业务方 2026-10-21：直接铺表格「不太明显」）。 */
-  el.innerHTML =
-    '<details class="auditbox">' +
-      '<summary><span class="audit-arrow">▸</span>查看操作记录' +
-        '<span class="audit-n">' + items.length + ' 条</span></summary>' +
-      '<table>' +
-        '<thead><tr><th>时间</th><th>做了什么</th><th>操作人</th></tr></thead>' +
-        '<tbody>' + items.map(function(x){
-          return '<tr>' +
-            '<td class="t">' + esc(String(x.ts || '').slice(0, 16)) + '</td>' +
-            '<td>' + esc(String(x.readable || x.action_label || '').slice(0, 200)) + '</td>' +
-            '<td>' + esc(x.operator || '') + '</td></tr>';
-        }).join('') + '</tbody></table>' +
-      '<div id="auditNote" class="hint" style="margin-top:6px">只看改动了数据的动作；'
-        + '查看、下载等只读操作不记。</div>' +
-    '</details>';
+  if(!items.length){
+    el.innerHTML = '<div class="audit-empty">暂无活动记录</div>';
+    return;
+  }
+  var rows = items.map(function(x){
+    var who = String(x.operator || '系统').trim() || '系统';
+    var what = _auditActionText(x);
+    return '<div class="audit-tl-row">' +
+      '<span class="audit-tl-dot" aria-hidden="true"></span>' +
+      '<span class="audit-tl-time">' + esc(_auditTimeLabel(x.ts)) + '</span>' +
+      '<span class="audit-tl-text"><b>' + esc(who) + '</b> · ' + esc(what) + '</span>' +
+    '</div>';
+  }).join('');
+  el.innerHTML = '<details class="audit-card" open>' +
+    '<summary class="audit-card-head">' +
+      '<span>活动记录 / 动态</span>' +
+      '<span class="audit-chev" aria-hidden="true">' +
+        '<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>' +
+      '</span>' +
+    '</summary>' +
+    '<div class="audit-tl">' + rows + '</div>' +
+  '</details>';
 }
+
 function loadAudit(cid){
   var box = document.getElementById('auditBox');
   if(!box) return;
@@ -7039,7 +7302,8 @@ function fillJobSel(items){
 async function loadJobFilterOptions(){
   try{
     var r = await api('/api/jobs');
-    fillJobSel(r.items || []);
+    JOB_OPTIONS = r.items || [];
+    fillJobSel(JOB_OPTIONS);
   }catch(e){ /* 筛选器加载失败不影响人才库主体，保持默认「不限」 */ }
 }
 /* 面试部门下拉的选项：当前这批人的 `interview_unit` 并集 + 字典里的单位。
@@ -8580,12 +8844,13 @@ async function anaLoad(stats){
 /* ============================================================
    岗位管理（左列表 + 右详情；JD 的输入方式照搬原版）
    ============================================================ */
-var JOBS = [], JOB_CUR = null;
+var JOBS = [], JOB_CUR = null, JOB_OPTIONS = [];
 async function initOrg(){
   var box = document.getElementById('orgView');
   box.innerHTML = '<div class="hint" style="padding:20px">读取岗位…</div>';
   var j = await api('/api/jobs');
   JOBS = j.items || [];
+  JOB_OPTIONS = JOBS;
   fillJobSel(JOBS);
   /* ⚠️ 类名**不能**用 `top2`（2026-10-20 修复）：
      `.top2` 是人才库那条工具栏的类，而 CSS 里有一组"非人才库视图让位"规则

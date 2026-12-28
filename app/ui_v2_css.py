@@ -9023,55 +9023,6 @@ body.readonly .dhead-act .btn.primary{display:none!important}
    82. 页面布局与视觉重心精修（顶栏平衡 / 单主色克制 / 详情三栏比例 / 概览紧致化）
    ========================================================================== */
 
-/* 82.1 顶部栏左右语义拆分：恢复左筛选视图组 + 右组合式搜索胶囊，消除右半屏空洞 */
-#topBar.top{
-  height:52px!important;min-height:52px!important;padding:0 18px!important;
-  justify-content:space-between!important;gap:12px!important;
-}
-#topBar .top-left{
-  order:0!important;flex:1 1 auto!important;min-width:0;
-  display:flex;align-items:center;gap:7px!important;
-}
-#topBar .top-right{
-  order:1!important;margin-left:auto!important;margin-right:0!important;
-  flex:0 0 auto!important;display:flex;align-items:center;gap:7px!important;
-}
-#topBar .search-group{
-  width:clamp(260px, 24vw, 356px)!important;height:34px!important;
-  border-radius:999px!important;padding:0 4px 0 12px!important;
-}
-#topBar .search-group .search-go{
-  height:26px!important;padding:0 12px!important;border-radius:999px!important;
-  background:#18181b!important;color:#ffffff!important;border:0!important;
-  font-weight:500!important;box-shadow:none!important;
-}
-#topBar .search-group .search-go:hover{background:#27272a!important}
-:root[data-theme="dark"] #topBar .search-group .search-go{background:#f4f4f5!important;color:#09090b!important}
-#topBar #btnClearFilters{height:34px!important;padding:0 11px!important}
-@media (max-width:1180px){
-  #topBar.top{height:auto!important;padding:8px 14px!important;flex-wrap:wrap!important}
-  #topBar .top-left{flex-wrap:wrap}
-  #topBar .top-right{width:100%!important;margin-left:0!important}
-  #topBar .search-group{flex:1 1 auto!important;width:auto!important}
-}
-
-/* 82.2 第二行动作栏：压缩高度 + 降噪主色（不与下方候选人主推进按钮抢焦点） */
-.top2{
-  min-height:44px!important;padding:6px 18px!important;
-  background:var(--nav)!important;border-bottom:1px solid var(--line-soft)!important;
-}
-.top2 .btn-lg,.top2 .btn{height:30px!important;padding:0 11px!important;font-size:calc(12.5px * var(--ui-fs, 1))!important}
-#poolActions.top2 #btnIngestMail{
-  background:#18181b!important;border-color:#18181b!important;color:#ffffff!important;
-  box-shadow:none!important;
-}
-#poolActions.top2 #btnIngestMail:hover{background:#27272a!important;border-color:#27272a!important;box-shadow:none!important}
-:root[data-theme="dark"] #poolActions.top2 #btnIngestMail{background:#f4f4f5!important;border-color:#f4f4f5!important;color:#09090b!important}
-.top2 .btn-green{
-  background:var(--surface)!important;border-color:var(--line)!important;color:var(--ink-2)!important;
-}
-.top2 .btn-green:hover{background:var(--surface-2)!important;color:var(--ink)!important}
-
 /* 82.3 候选人详情页：收窄右侧候选人助手栏，把阅读空间还给中间档案 */
 @media (min-width:1400px){
   .cockpit-on{
@@ -9124,59 +9075,6 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
   background:#f59e0b;margin-right:6px;vertical-align:1px;
 }
-
-/* 82.5 今日概览页：KPI 去彩虹大字 + 投递进度去重 + 待办中心单列紧凑消除废白 */
-.ov-kpis{
-  box-shadow:none!important;border:1px solid var(--line)!important;
-  border-radius:12px!important;margin-bottom:14px!important;
-}
-.ov-kpi{padding:14px 18px!important}
-.ov-kpi-v,.ov-kpi-v.c-ok,.ov-kpi-v.c-blue,.ov-kpi-v.c-warn{
-  color:var(--ink)!important;font-size:calc(26px * var(--ui-fs, 1))!important;
-}
-.ov-kpi:nth-child(2) .ov-kpi-k::before,
-.ov-kpi:nth-child(3) .ov-kpi-k::before,
-.ov-kpi:nth-child(4) .ov-kpi-k::before{
-  content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
-  margin-right:6px;vertical-align:1px;
-}
-.ov-kpi:nth-child(2) .ov-kpi-k::before{background:#16a34a}
-.ov-kpi:nth-child(3) .ov-kpi-k::before{background:#2563eb}
-.ov-kpi:nth-child(4) .ov-kpi-k::before{background:#d97706}
-
-.ov-af-compact{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  margin-top:10px;padding:8px 11px;border-radius:9px;
-  background:var(--ground);border:1px solid var(--line-soft);
-}
-.ov-af-label{font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3);font-weight:500}
-.ov-af-link{
-  display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;
-  padding:0;cursor:pointer;font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink);
-}
-.ov-af-link b{font-weight:600;color:var(--ink)}
-.ov-af-link em{font-style:normal;font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-3)}
-.ov-af-link span{color:var(--accent-ink);font-weight:500}
-.ov-af-link:hover span{text-decoration:underline}
-
-/* 今日待办中心：改为统一单列紧致卡片，取消首条跨列造成的大片右侧废白 */
-.ov-dashboard .ovrow{
-  grid-template-columns:minmax(290px, 0.78fr) minmax(480px, 1.42fr)!important;
-  gap:14px!important;align-items:stretch!important;
-}
-.ov-tcards{
-  display:flex!important;flex-direction:column!important;gap:9px!important;
-}
-.ov-tcards.is-odd > .ov-tcard:first-child{grid-column:auto!important}
-.ov-tcard{
-  height:auto!important;padding:11px 14px 11px 16px!important;
-  border-radius:10px!important;box-shadow:none!important;
-}
-.ov-tcard-top{margin-bottom:4px!important}
-.ov-tcard-title{font-size:calc(13.5px * var(--ui-fs, 1))!important}
-.ov-tcard-why{font-size:calc(12px * var(--ui-fs, 1))!important;margin-top:2px!important}
-.ov-chips{margin-top:7px!important;margin-bottom:8px!important;gap:5px!important}
-.ov-tcard-acts{padding-top:8px!important;margin-top:0!important}
 
 /* ==========================================================================
    83. 融合定稿布局：方案 1 内嵌预览 + 方案 2 进度条 + 方案 3 简历/相似卡 & Tab 副驾
@@ -9431,4 +9329,503 @@ body.copilot-expand #btnListToggle{
 .sim-card-v2 .sim-btn.on{background:var(--accent);border-color:var(--accent);color:#ffffff}
 .sim-card-v2 .sim-btn.ghost{border-color:transparent;background:transparent;color:var(--ink-3)}
 .sim-card-v2 .sim-btn.ghost:hover{background:var(--surface-2);color:var(--ink)}
+/* ==========================================================================
+   84. 详情页反馈精修：AI 助手身份 / 无边框大输入框 / 活动记录时间线 /
+       概览分析方式提示 / 简历内嵌预览加高
+   ========================================================================== */
+
+/* 84.1 右侧 AI 候选人助手：去掉生硬边框，补上 AI 品牌头与空态引导 */
+.cockpit-on > .cockpit-side{
+  background:var(--surface)!important;
+  border-left:0!important;
+  padding:14px 16px 22px!important;
+}
+.copilot-seg{
+  background:transparent!important;border:0!important;padding:0!important;gap:4px!important;
+}
+.copilot-seg .cseg-btn{
+  height:34px!important;border-radius:10px!important;gap:6px!important;
+  color:var(--ink-3)!important;
+}
+.copilot-seg .cseg-btn.on{
+  background:var(--accent-soft)!important;color:var(--accent-ink)!important;
+  font-weight:600!important;box-shadow:none!important;
+}
+.copilot-seg .cseg-btn .cseg-ai-ic{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:14px;height:14px;color:#6366f1;
+}
+.cseg-ai-ic svg{width:14px;height:14px;display:block}
+.copilot-head{
+  display:flex!important;align-items:center!important;gap:10px!important;
+  padding:4px 2px 10px!important;border-bottom:0!important;
+}
+.copilot-brand-ic{
+  width:34px;height:34px;border-radius:11px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:#ffffff;background:linear-gradient(135deg,#6366f1,#2563eb);
+  box-shadow:0 4px 10px rgba(37,99,235,.18);
+}
+.copilot-brand-ic svg{width:18px;height:18px;display:block}
+.copilot-title{
+  font-size:calc(15px * var(--ui-fs, 1))!important;font-weight:650!important;
+  line-height:1.3!important;color:var(--ink)!important;
+}
+.copilot-sub{margin-top:2px!important}
+.copilot-empty{
+  flex:1 1 auto;min-height:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:8px;padding:16px 10px 20px;
+  text-align:center;
+}
+.copilot-empty[hidden]{display:none!important}
+.copilot-empty-orb{
+  width:48px;height:48px;border-radius:16px;
+  display:flex;align-items:center;justify-content:center;
+  color:#ffffff;background:linear-gradient(135deg,#6366f1,#2563eb);
+  box-shadow:0 6px 16px rgba(37,99,235,.22);margin-bottom:2px;
+}
+.copilot-empty-orb svg{width:25px;height:25px;display:block}
+.copilot-empty-title{
+  font-size:calc(14px * var(--ui-fs, 1));font-weight:650;color:var(--ink);
+}
+.copilot-empty-desc{
+  max-width:280px;font-size:calc(12.5px * var(--ui-fs, 1));
+  line-height:1.65;color:var(--ink-3);
+}
+.copilot-empty-asks{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:4px}
+.copilot-ask-chip{
+  height:30px;padding:0 11px;border-radius:999px;
+  border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-2);font:inherit;font-size:calc(12px * var(--ui-fs, 1));
+  cursor:pointer;transition:background-color .14s var(--ease),border-color .14s var(--ease),color .14s var(--ease);
+}
+.copilot-ask-chip:hover{
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
+}
+.copilot-ask{gap:8px!important;align-items:center!important}
+.copilot-ask input{
+  flex:1;min-width:0;height:60px!important;padding:0 18px!important;
+  border:0!important;border-radius:18px!important;
+  background:var(--surface-2)!important;
+  font-size:calc(14px * var(--ui-fs, 1))!important;color:var(--ink)!important;
+  box-shadow:none!important;
+}
+.copilot-ask input::placeholder{color:var(--ink-3)}
+.copilot-ask input:focus{
+  outline:none!important;border:0!important;
+  box-shadow:0 0 0 3px var(--accent-soft)!important;background:var(--surface)!important;
+}
+.copilot-send{
+  width:50px!important;height:50px!important;border-radius:16px!important;
+}
+.copilot-send svg{width:18px!important;height:18px!important}
+@media (min-width:1101px){
+  body.copilot-expand .copilot-ask input{height:62px!important}
+}
+
+/* 84.2 活动记录 / 动态：卡片头 + 时间线圆点 */
+.audit-host{font-size:calc(13px * var(--ui-fs, 1));color:var(--ink-3)}
+.audit-card{
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;
+}
+.audit-card-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  list-style:none;cursor:pointer;user-select:none;
+  padding:11px 16px;background:var(--surface-2);
+  font-size:calc(13.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink);
+}
+.audit-card-head::-webkit-details-marker{display:none}
+.audit-card-head:hover{background:var(--line-soft)}
+.audit-chev{
+  width:18px;height:18px;flex:none;display:inline-flex;align-items:center;justify-content:center;
+  color:var(--ink-3);transition:transform .15s ease;
+}
+.audit-chev svg{
+  width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.audit-card:not([open]) .audit-chev{transform:rotate(180deg)}
+.audit-tl{padding:7px 16px 10px}
+.audit-tl-row{
+  position:relative;display:flex;align-items:flex-start;gap:10px;
+  padding:8px 0 8px 16px;
+  font-size:calc(12.5px * var(--ui-fs, 1));line-height:1.55;
+}
+.audit-tl-row:not(:last-child)::before{
+  content:'';position:absolute;left:3px;top:18px;bottom:-8px;width:1px;
+  background:var(--line);
+}
+.audit-tl-dot{
+  position:absolute;left:0;top:14px;width:7px;height:7px;border-radius:50%;
+  background:#cbd5e1;border:1px solid #94a3b8;box-sizing:border-box;
+}
+.audit-tl-time{
+  flex:0 0 auto;color:var(--ink-2);white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+}
+.audit-tl-text{flex:1 1 auto;min-width:0;color:var(--ink);word-break:break-word}
+.audit-tl-text b{font-weight:600}
+.audit-empty{
+  padding:14px 16px;color:var(--ink-3);font-size:calc(12.5px * var(--ui-fs, 1));
+}
+
+/* 84.3 概览页：分析方式提示（模型分析 / 规则分析），不再显示置信度 */
+.analysis-mode-sec{margin:2px 0 10px}
+.analysis-mode-tip{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:9px 12px;border-radius:10px;
+  background:var(--ground);border:1px solid var(--line-soft);
+  font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-2);
+}
+.am-dot{width:7px;height:7px;border-radius:50%;background:#94a3b8;flex:none}
+.am-label{color:var(--ink-3)}
+.am-val{font-weight:600;color:var(--ink)}
+.am-desc{color:var(--ink-3);font-weight:400}
+.analysis-mode-tip.is-model{
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);
+}
+.analysis-mode-tip.is-model .am-dot{background:var(--accent)}
+.analysis-mode-tip.is-model .am-label,.analysis-mode-tip.is-model .am-desc{color:var(--accent-ink);opacity:.78}
+.analysis-mode-tip.is-model .am-val{color:var(--accent-ink)}
+.analysis-mode-tip.is-rule{
+  background:var(--warn-soft);border-color:var(--warn-line);color:var(--warn-ink);
+}
+.analysis-mode-tip.is-rule .am-dot{background:var(--warn)}
+.analysis-mode-tip.is-rule .am-label,.analysis-mode-tip.is-rule .am-desc{color:var(--warn-ink);opacity:.78}
+.analysis-mode-tip.is-rule .am-val{color:var(--warn-ink)}
+
+/* 84.4 简历内嵌预览稍微加高 */
+.resume-preview-card .rp-stage{height:640px}
+.resume-preview-card.is-tall .rp-stage{height:88vh}
+
+/* 84.5 相似候选人卡片：恢复整卡可点（后台打开对比、不跳转刷新） */
+.sim-item.sim-card-v2{cursor:pointer!important}
+.sim-card-v2 .sim-acts{align-items:center;justify-content:center}
+.sim-card-v2 .sim-score{white-space:nowrap}
+.sim-card-v2:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* 84.6 进度条终止节点：用统一的 SVG × 图标，去掉旧样式 ::after 造成的双 × */
+.hireprog .hp-step.rejected .hp-dot,
+.hireprog .hp-step.rejected.current .hp-dot{
+  transform:none!important;background:#dc2626!important;border-color:#dc2626!important;
+  box-shadow:0 0 0 2px rgba(220,38,38,.16)!important;
+}
+.hireprog .hp-step.rejected .hp-dot::after{content:none!important;display:none!important}
+.hireprog .hp-step.rejected .hp-dot svg{
+  width:11px;height:11px;fill:none;stroke:#ffffff;stroke-width:2.2;
+  stroke-linecap:round;stroke-linejoin:round;display:block;
+}
+
+/* 84.7 右侧「重新分析」按钮增强为主操作，提醒仅非模型分析时显示 */
+.copilot-act.act-reanalyze{
+  background:var(--accent)!important;border-color:var(--accent)!important;
+  color:#ffffff!important;font-weight:600!important;
+  box-shadow:0 2px 6px rgba(37,99,235,.18)!important;
+}
+.copilot-act.act-reanalyze:hover{
+  background:var(--accent-hover)!important;border-color:var(--accent-hover)!important;
+  color:#ffffff!important;
+}
+:root[data-theme="dark"] .copilot-act.act-reanalyze{
+  background:#2563eb!important;border-color:#2563eb!important;color:#ffffff!important;
+}
+:root[data-theme="dark"] .copilot-act.act-reanalyze:hover{
+  background:#3b82f6!important;border-color:#3b82f6!important;color:#ffffff!important;
+}
+
+/* 84.8 相似候选人头像 + 右侧输入框更高与底部留白 */
+.sim-card-v2 .sim-av{position:relative;overflow:hidden}
+.sim-card-v2 .sim-av img{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+  opacity:0;transition:opacity .15s ease;
+}
+.sim-card-v2 .sim-av img.in{opacity:1}
+.cockpit-on > .cockpit-side{padding-bottom:34px!important}
+.copilot-ask{padding-bottom:2px}
+.copilot-ask input{
+  height:72px!important;padding:0 20px!important;border-radius:22px!important;
+  font-size:calc(14.5px * var(--ui-fs, 1))!important;
+}
+.copilot-send{width:56px!important;height:56px!important;border-radius:18px!important}
+.copilot-send svg{width:19px!important;height:19px!important}
+@media (min-width:1101px){
+  body.copilot-expand .copilot-ask input{height:74px!important}
+}
+
+/* 84.9 右侧 AI 输入框：对齐主聊天 composer（白底细边圆角大卡片 + 多行输入 + 圆形发送键） */
+.cockpit-on > .cockpit-side{padding-bottom:40px!important}
+.copilot-ask{display:block!important;padding:2px 0 0!important}
+.copilot-ask-card{
+  display:flex;flex-direction:column;gap:4px;min-width:0;
+  padding:10px 10px 8px 12px;
+  background:#ffffff;border:1px solid #e2e5ea;border-radius:18px;
+  box-shadow:0 2px 10px rgba(15,23,42,.05),0 1px 2px rgba(15,23,42,.03);
+  transition:border-color .18s var(--ease),box-shadow .18s var(--ease);
+}
+.copilot-ask-card:hover{border-color:#cfd5df}
+.copilot-ask-card:focus-within{
+  border-color:#93b4fb;
+  box-shadow:0 0 0 4px rgba(37,99,235,.09),0 2px 10px rgba(15,23,42,.05);
+}
+.copilot-ask textarea{
+  width:100%;min-height:72px;max-height:150px;margin:0;padding:2px 4px;
+  border:0!important;border-radius:0;background:transparent!important;
+  box-shadow:none!important;outline:none!important;resize:none;
+  font:inherit;font-size:calc(14px * var(--ui-fs, 1));line-height:1.6;
+  color:var(--ink);overflow-y:auto;box-sizing:border-box;
+}
+.copilot-ask textarea::placeholder{color:var(--ink-3)}
+.copilot-ask-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:34px}
+.copilot-ask-hint{font-size:calc(11px * var(--ui-fs, 1));color:var(--ink-3);padding-left:2px}
+.copilot-ask .copilot-send{
+  width:36px!important;height:36px!important;min-width:36px!important;min-height:36px!important;
+  margin:0;border:0!important;border-radius:50%!important;padding:0!important;
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  background:var(--accent)!important;color:#ffffff!important;
+  box-shadow:0 2px 6px rgba(37,99,235,.22)!important;
+}
+.copilot-ask .copilot-send:hover{background:var(--accent-hover)!important;color:#ffffff!important}
+.copilot-ask .copilot-send:active{transform:scale(.93)}
+.copilot-ask .copilot-send svg{width:17px!important;height:17px!important}
+:root[data-theme="dark"] .copilot-ask-card{
+  background:#18181b;border-color:#303238;
+  box-shadow:0 2px 12px rgba(0,0,0,.35);
+}
+:root[data-theme="dark"] .copilot-ask-card:hover{border-color:#3f424a}
+:root[data-theme="dark"] .copilot-ask-card:focus-within{
+  border-color:#3b82f6;box-shadow:0 0 0 4px rgba(59,130,246,.15);
+}
+
+/* 84.10 进度条：去掉外层卡片框线，末节点（待入职）后不再画横线 */
+.hireprog{
+  background:transparent!important;border:0!important;border-radius:0!important;
+  box-shadow:none!important;padding:6px 0!important;
+}
+.hireprog .hp-steps::after{display:none!important;content:none!important}
+.hireprog .hp-step.last::after{display:none!important;content:none!important}
+
+/* 84.11 进度条连接线精确到节点中心，修正旧规则 width:100% 溢出与垂直偏移 */
+.hireprog .hp-step{padding-top:0!important;gap:8px!important}
+.hireprog .hp-step::before,
+.hireprog .hp-step::after{
+  top:9.25px!important;height:1.5px!important;width:auto!important;
+}
+.hireprog .hp-step::before{left:0!important;right:50%!important}
+.hireprog .hp-step::after{left:50%!important;right:0!important}
+.hireprog .hp-step.first::before{display:none!important}
+.hireprog .hp-step.last::after{display:none!important}
+.hireprog .hp-label{margin-top:0!important}
+
+/* 84.12 相似候选人直接跳转卡片：去掉对比按钮/选中态，右侧显示进入箭头 */
+.sim-card-v2 .sim-go{
+  align-self:center;display:inline-flex;align-items:center;justify-content:center;
+  width:20px;height:20px;flex:none;color:var(--ink-3);
+  font-size:calc(20px * var(--ui-fs, 1));line-height:1;font-weight:400;
+  transition:color .14s var(--ease),transform .14s var(--ease);
+}
+.sim-item.sim-card-v2:hover .sim-go{color:var(--accent-ink);transform:translateX(2px)}
+
+/* 84.13 未复核按钮整体淡黄色（不再白底+小黄点） */
+.dhead.profile-head .dhead-act .btn.review-pending{
+  background:#fef3c7!important;border:1px solid #fde68a!important;
+  color:#b45309!important;font-weight:600!important;box-shadow:none!important;
+}
+.dhead.profile-head .dhead-act .btn.review-pending:hover{
+  background:#fde68a!important;border-color:#fcd34d!important;color:#92400e!important;
+}
+.dhead.profile-head .dhead-act .btn.review-pending::before{background:#f59e0b!important}
+:root[data-theme="dark"] .dhead.profile-head .dhead-act .btn.review-pending{
+  background:rgba(245,158,11,.18)!important;border-color:rgba(251,191,36,.38)!important;
+  color:#fcd34d!important;
+}
+:root[data-theme="dark"] .dhead.profile-head .dhead-act .btn.review-pending:hover{
+  background:rgba(245,158,11,.28)!important;border-color:rgba(251,191,36,.55)!important;
+  color:#fde68a!important;
+}
+
+/* 84.14 档位并入岗位后的下拉选择；头部信息行字体放大加粗 */
+.dhead.profile-head .dmeta{
+  font-size:calc(17px * var(--ui-fs, 1))!important;font-weight:600!important;
+}
+.dhead.profile-head .dmeta .chipl,
+#detail .dhead.profile-head .dmeta .chipl{
+  font-size:calc(17px * var(--ui-fs, 1))!important;font-weight:700!important;
+  height:36px!important;min-height:36px!important;color:var(--ink)!important;
+}
+.dhead.profile-head .dmeta .chipl.jchip.none{color:var(--warn)!important}
+.dhead.profile-head .dmeta .edv{
+  font-size:calc(16.5px * var(--ui-fs, 1))!important;font-weight:650!important;
+  height:36px!important;min-height:36px!important;color:var(--ink)!important;
+}
+.dhead.profile-head .dmeta .edv.empty{color:var(--ink-2)!important;font-weight:550!important}
+.tierwrap{position:relative;display:inline-flex;align-items:center}
+.tierwrap::after{
+  content:'';position:absolute;right:10px;top:50%;width:6px;height:6px;
+  border-right:1.8px solid var(--ink-3);border-bottom:1.8px solid var(--ink-3);
+  transform:translateY(-70%) rotate(45deg);pointer-events:none;
+}
+.dmeta .tiersel{
+  appearance:none;-webkit-appearance:none;-moz-appearance:none;
+  height:36px;padding:0 28px 0 12px;margin:0;box-sizing:border-box;
+  border:1px solid var(--line);border-radius:9px;background:var(--surface-2);
+  font-family:inherit;font-size:calc(17px * var(--ui-fs, 1))!important;
+  font-weight:700!important;line-height:1.2;color:var(--ink);cursor:pointer;
+  transition:border-color .14s var(--ease),background-color .14s var(--ease);
+}
+.dmeta .tiersel:hover{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-ink)}
+.dmeta .tiersel:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.dmeta .tiersel:disabled{opacity:.55;cursor:not-allowed}
+:root[data-theme="dark"] .dmeta .tiersel{background:#23242a;border-color:#3a3c44;color:#f4f4f5}
+
+/* 84.15 右侧页签切换按钮更明显：分段容器 + 未选中白底描边按钮 + 选中实心蓝 */
+.copilot-seg{
+  background:var(--surface-2)!important;border:1px solid var(--line)!important;
+  border-radius:12px!important;padding:4px!important;gap:4px!important;
+}
+.copilot-seg .cseg-btn{
+  height:36px!important;border-radius:9px!important;
+  background:var(--surface)!important;border:1px solid var(--line-soft)!important;
+  color:var(--ink-2)!important;font-size:calc(13px * var(--ui-fs, 1))!important;
+  font-weight:600!important;gap:5px!important;
+  box-shadow:none!important;
+}
+.copilot-seg .cseg-btn:hover{
+  background:var(--surface)!important;border-color:var(--accent-line)!important;
+  color:var(--accent-ink)!important;
+}
+.copilot-seg .cseg-btn.on{
+  background:var(--accent)!important;border-color:var(--accent)!important;
+  color:#ffffff!important;font-weight:700!important;
+  box-shadow:0 2px 6px rgba(37,99,235,.24)!important;
+}
+.copilot-seg .cseg-btn.on:hover{
+  background:var(--accent-hover)!important;border-color:var(--accent-hover)!important;
+  color:#ffffff!important;
+}
+.copilot-seg .cseg-btn.on .cseg-ai-ic{color:#ffffff!important}
+.copilot-seg .cseg-btn .cseg-ai-ic{color:var(--accent-ink)}
+.copilot-seg .cseg-btn em{color:inherit!important;opacity:.82}
+
+/* 84.16 性别与档位下拉去掉底色/边框，和岗位按钮保持一致（纯文字 + 下拉箭头） */
+.dhead.profile-head .dmeta .dfacts .edv{
+  background:transparent!important;border-color:transparent!important;
+  padding:0 2px!important;height:36px!important;min-height:36px!important;
+  font-size:calc(17px * var(--ui-fs, 1))!important;font-weight:700!important;
+  color:var(--ink)!important;display:inline-flex!important;align-items:center!important;
+}
+.dhead.profile-head .dmeta .dfacts .edv:hover{
+  background:transparent!important;border-color:transparent!important;
+  color:var(--accent-ink)!important;text-decoration:underline;
+}
+.dhead.profile-head .dmeta .dfacts .edv.empty{color:var(--ink-2)!important;font-weight:600!important}
+.dhead.profile-head .dmeta .dfacts .edv.empty:hover{color:var(--accent-ink)!important}
+.dmeta .tiersel{
+  background:transparent!important;border-color:transparent!important;
+  padding:0 20px 0 4px!important;
+  font-size:calc(17px * var(--ui-fs, 1))!important;font-weight:700!important;
+  color:var(--ink)!important;
+}
+.dmeta .tiersel:hover{
+  background:transparent!important;border-color:transparent!important;
+  color:var(--accent-ink)!important;
+}
+.dmeta .tiersel:focus{
+  background:transparent!important;border-color:transparent!important;
+  box-shadow:0 0 0 3px var(--accent-soft)!important;border-radius:6px!important;
+}
+.dmeta .tierwrap::after{right:6px}
+:root[data-theme="dark"] .dmeta .tiersel{background:transparent!important;border-color:transparent!important;color:#f4f4f5}
+:root[data-theme="dark"] .dmeta .tiersel:hover{color:var(--accent-ink)!important}
+
+/* 84.17 电话与邮箱也改为无底色纯文字，与岗位/性别/档位保持一致 */
+.dhead.profile-head .dmeta .dcontact .edv{
+  background:transparent!important;border-color:transparent!important;
+  padding:0 2px!important;height:36px!important;min-height:36px!important;
+  min-width:0!important;font-size:calc(17px * var(--ui-fs, 1))!important;
+  font-weight:700!important;color:var(--ink)!important;
+  display:inline-flex!important;align-items:center!important;
+}
+.dhead.profile-head .dmeta .dcontact .edv:hover{
+  background:transparent!important;border-color:transparent!important;
+  color:var(--accent-ink)!important;text-decoration:underline;
+}
+.dhead.profile-head .dmeta .dcontact .edv.empty{color:var(--ink-2)!important;font-weight:600!important}
+.dhead.profile-head .dmeta .dcontact .edv.empty:hover{color:var(--accent-ink)!important}
+.dhead.profile-head .dmeta .dcontact{gap:12px!important}
+
+/* 84.18 头部字段原地直接编辑：隐藏展示文本时用 editing 类压过 !important，输入框就地替换 */
+.edv.editing,
+.dhead.profile-head .dmeta .edv.editing,
+.dhead.profile-head .dmeta .dfacts .edv.editing,
+.dhead.profile-head .dmeta .dcontact .edv.editing{
+  display:none!important;
+}
+.dhead.profile-head .dmeta .dfacts input[data-ed="1"],
+.dhead.profile-head .dmeta .dcontact input[data-ed="1"]{
+  height:36px!important;padding:0 6px!important;margin:0!important;
+  border:1px solid var(--accent-line)!important;border-radius:7px!important;
+  background:var(--surface)!important;color:var(--ink)!important;
+  font-family:inherit!important;font-size:calc(17px * var(--ui-fs, 1))!important;
+  font-weight:700!important;outline:none!important;box-sizing:border-box!important;
+  box-shadow:0 0 0 3px var(--accent-soft)!important;
+}
+.dhead.profile-head .dmeta .dfacts select[data-ed="1"]{
+  height:36px!important;padding:0 6px!important;margin:0!important;
+  width:auto!important;min-width:84px!important;
+  border:1px solid var(--accent-line)!important;border-radius:7px!important;
+  background:var(--surface)!important;color:var(--ink)!important;
+  font-family:inherit!important;font-size:calc(17px * var(--ui-fs, 1))!important;
+  font-weight:700!important;outline:none!important;box-sizing:border-box!important;
+  box-shadow:0 0 0 3px var(--accent-soft)!important;
+}
+
+/* 84.19 头部三个下拉改用自绘菜单，避免系统原生 select 弹窗错位/裁切 */
+.metaselect{position:relative;display:inline-flex;align-items:center}
+.metaselect .metasel-native{display:none!important}
+.metabtn{
+  display:inline-flex;align-items:center;gap:5px;height:36px;padding:0 4px;margin:0;
+  border:0;border-radius:7px;background:transparent;color:var(--ink);
+  font-family:inherit;font-size:calc(17px * var(--ui-fs, 1));font-weight:700;line-height:1.2;
+  cursor:pointer;white-space:nowrap;
+}
+.metabtn:hover{color:var(--accent-ink)}
+.metabtn:focus-visible{outline:none;box-shadow:0 0 0 3px var(--accent-soft)}
+.metabtn:disabled{opacity:.55;cursor:not-allowed}
+.metabtn-caret{
+  width:6px;height:6px;flex:none;margin-left:4px;
+  border-right:1.8px solid var(--ink-3);border-bottom:1.8px solid var(--ink-3);
+  transform:rotate(45deg) translateY(-2px);transition:transform .15s var(--ease);
+}
+.metaselect.open .metabtn-caret{transform:rotate(-135deg) translateY(-2px)}
+.metamenu{
+  position:absolute;left:0;top:calc(100% + 6px);z-index:90;
+  min-width:max(100%, 172px);max-height:290px;overflow-y:auto;padding:6px;
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  box-shadow:0 12px 32px rgba(15,23,42,.16),0 2px 8px rgba(15,23,42,.07);
+}
+.metamenu[hidden]{display:none!important}
+.metaopt{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;
+  min-height:38px;padding:0 12px;margin:0;border:1px solid transparent;border-radius:9px;
+  background:transparent;color:var(--ink);font-family:inherit;
+  font-size:calc(15px * var(--ui-fs, 1));font-weight:500;text-align:left;
+  cursor:pointer;white-space:nowrap;
+}
+.metaopt:hover{background:var(--surface-2)}
+.metaopt.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-ink);font-weight:650}
+.metaopt.on::after{content:'✓';margin-left:auto;color:var(--accent);font-weight:700;font-size:calc(14px * var(--ui-fs, 1))}
+:root[data-theme="dark"] .metamenu{background:#18181b;border-color:#303238;box-shadow:0 12px 32px rgba(0,0,0,.5)}
+:root[data-theme="dark"] .metaopt:hover{background:#23242a}
+
+/* 84.20 当前阶段圆点缩小一档：取消旧规则 scale(1.33)，与其它节点更协调 */
+.hireprog .hp-step.current .hp-dot{
+  transform:none!important;
+  width:20px!important;height:20px!important;
+  border:2px solid var(--surface)!important;
+  box-shadow:0 0 0 1.5px #2563eb!important;
+  background:#2563eb!important;
+}
+
+.metaselect .metabtn:disabled{opacity:.55;cursor:not-allowed}
+
 """

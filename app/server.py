@@ -6444,6 +6444,19 @@ def api_search_similar(candidate_id: int, top_k: int = 5,
     try:
         r = search.similar_to(conn, candidate_id, top_k=top_k)
         r["results"] = _with_contact(conn, r.get("results"))
+        # 相似卡片头像：只为**已经抽好照片**的候选人下发签名 URL；还没抽的
+        # 不在这里触发懒抽（避免打开一个人就塞 5 个 PDF 抽图任务），前端回退首字。
+        for _it in r["results"]:
+            _ap = str(_it.get("avatar_path") or "").strip()
+            try:
+                _cid = int(_it.get("candidate_id") or 0)
+            except (TypeError, ValueError):
+                _cid = 0
+            if _cid and _ap and _ap != "-":
+                _it["avatar_url"] = _ticket_url(
+                    f"/api/candidates/{_cid}/avatar", f"avatar:{_cid}", s, 3600)
+            else:
+                _it["avatar_url"] = ""
         return r
     finally:
         conn.close()

@@ -27,7 +27,7 @@ CONFIG_PATH = _cfg_path("tiers.json")
 _FALLBACK: dict = {
     "order": ["A", "B", "C"],
     "tiers": {
-        "A": {"label": "推荐面试", "desc": "必需条件基本满足，明显匹配"},
+        "A": {"label": "推荐", "desc": "必需条件基本满足，明显匹配"},
         "B": {"label": "储备", "desc": "条件偏弱但有潜力或相关背景"},
         "C": {"label": "暂不匹配", "desc": "学历低于岗位门槛（唯一判据）；简历仍保留在人才库"},
     },

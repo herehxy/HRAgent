@@ -441,8 +441,8 @@ def main(verbose: bool = True) -> int:
              "档位：内置兜底表与 config/tiers.json 一致（防两份清单分叉）",
              "不一致的键：" + "、".join(_tiers_mod.assert_consistent()))
         c.ok(_tiers_mod.all_tiers() == ["A", "B", "C"]
-             and _tiers_mod.labels() == {"A": "推荐面试", "B": "储备", "C": "暂不匹配"},
-             "档位：三档 A 推荐面试 / B 储备 / C 暂不匹配（来自配置而非硬编码）",
+             and _tiers_mod.labels() == {"A": "推荐", "B": "储备", "C": "暂不匹配"},
+             "档位：三档 A 推荐 / B 储备 / C 暂不匹配（来自配置而非硬编码）",
              f"{_tiers_mod.all_tiers()} {_tiers_mod.labels()}")
         c.ok(_tiers_mod.hard_shortfall_tier() == "C" and _tiers_mod.mid_tier() == "B",
              "档位：最差档 C（学历不达标）/ 中性档 B（学历未识别）按配置算",

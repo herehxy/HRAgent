@@ -579,6 +579,7 @@ def _sim_candidates_raw(conn) -> list[dict]:
     rows = conn.execute(
         """SELECT c.id, c.name, c.archived_at, c.edu_level, c.school,
                   c.major, c.major_canonical, c.first_degree_school, c.years_exp,
+                  c.avatar_path,
                   a.job_id AS job_id, j.title AS job_title,
                   a.tier_suggested AS tier_suggested, a.tier_final AS tier_final,
                   a.stage AS stage
@@ -921,6 +922,7 @@ def similar_to(conn, cid: int, top_k: int = 5, cfg: dict | None = None) -> dict:
             "score": round(score, 4), "tier": c.get("tier_effective"),
             "education": c.get("edu_level"), "years": c.get("years_exp"),
             "school": c.get("school"), "uni_tier": c.get("uni_tier"),
+            "avatar_path": c.get("avatar_path"),
             "major": c.get("major_canonical") or c.get("major"),
             "job_title": c.get("job_title"), "stage": c.get("stage"),
             "same_school": bool(
