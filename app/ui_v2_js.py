@@ -1887,15 +1887,12 @@ async function showOverview(){
     '<div class="sec ovrow">' +
       '<div class="ovcol ov-progress"><h3>投递进度</h3>' +
         '<div class="anaring">' + stageRing(stages, {size: 168}) + '</div>' +
-        '<div class="ov-active-flow">' +
-          '<div class="ov-af-head"><span>活跃推进</span><b class="num">' + (_inFlow + _offerCnt) + ' 人</b></div>' +
-          '<div class="ov-af-pills">' +
-            [['初筛通过', '#3b82f6'], ['待面试', '#0ea5e9'], ['已面试', '#10b981'], ['已发放offer', '#f59e0b'], ['待入职', '#22c55e']].map(function(sp){
-              var cnt = Number(stages[sp[0]] || 0);
-              return '<button type="button" class="ov-af-pill" onclick="anaPickStage(\'' + sp[0] + '\')" title="点击筛选「' + sp[0] + '」">' +
-                '<i style="background:' + sp[1] + '"></i><span>' + sp[0] + '</span><b class="num">' + cnt + '</b></button>';
-            }).join('') +
-          '</div>' +
+        '<div class="ov-active-flow ov-af-compact" title="初筛通过至待入职">' +
+          '<span class="ov-af-label">活跃推进</span>' +
+          '<button type="button" class="ov-af-link" onclick="_ovGoPool(null, true)" title="查看投递管道">' +
+            '<b class="num">' + (_inFlow + _offerCnt) + ' 人</b>' +
+            (_totalAll ? '<em>占 ' + Math.round((_inFlow + _offerCnt) * 1000 / _totalAll) / 10 + '%</em>' : '') +
+            '<span>管道 ›</span></button>' +
         '</div>' +
         '<div class="ov-jobs"><h3>岗位投递人数</h3>' +
           '<div class="ov-jobs-note">按未归档投递数统计</div>' +
@@ -2562,13 +2559,17 @@ function stageProgressHtml(d){
     ['拒签', '毁约'].indexOf(sign) >= 0 ||
     onboard === '放弃';
   var steps = order.map(function(s, i){
-    var cls = i <= idx ? ' done' : '';
-    if(i === idx) cls += ' current';
+    var cls = i < idx ? ' done passed' : (i === idx ? ' done current' : '');
     if(i === idx && rejected) cls += ' rejected';
     if(i === 0) cls += ' first';
     if(i === order.length - 1) cls += ' last';
+    var dotInner = (i < idx) ? '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.6 9.5 3.6"/></svg>'
+      : (i === idx && rejected ? '×' : '');
+    var labelTxt = esc(s) +
+      (i < idx ? ' <em class="hp-ok" aria-hidden="true">✓</em>' : '') +
+      (i === idx && !rejected ? '<em class="hp-cur-tag">（当前）</em>' : '');
     return '<div class="hp-step' + cls + '">' +
-      '<i class="hp-dot"></i><span class="hp-label">' + esc(s) + '</span></div>';
+      '<i class="hp-dot">' + dotInner + '</i><span class="hp-label">' + labelTxt + '</span></div>';
   }).join('');
   var tip = stage + (outcome ? (' · ' + outcome) : (sign ? (' · ' + sign) : '')) +
     '（' + (idx + 1) + '/' + order.length + '）';
@@ -3321,21 +3322,71 @@ function fullDetail(d){
 
     /* 系统分析与技能已移除：AI 结论、依据与风险统一在右侧 AI 检查器展示，避免详情页重复堆砌。 */
 
-    /* ---- 原文与抽取质量：HR 核对字段时必须能看到模型/规则读到的原始材料 ---- */
-    '<div class="sec profile-wide"><h3>简历原文与抽取质量</h3>' +
-      '<div class="ev">字段抽取方式：<b>' + esc(extractTxt) + '</b>' +
-        (app0.confidence != null ? '　置信度 ' + esc(String(app0.confidence)) : '') +
-      '</div>' +
-      (emailState.sent
-        ? '<div class="hint">已发送邮件 ' + esc(String(emailState.count || 0)) + ' 次' +
-          (emailState.last_at ? '，最近 ' + esc(String(emailState.last_at).replace('T', ' ').slice(0, 16)) : '') +
-          (emailState.last_subject ? '，主题「' + esc(emailState.last_subject) + '」' : '') + '</div>'
-        : '') +
-      '<details class="rawbox"><summary>展开简历原文' +
-        (d.raw_text ? '（' + esc(String(d.raw_text.length)) + ' 字）' : '') +
-      '</summary><pre>' + esc(d.raw_text || '（无文本，需人工查看附件原件；原件已留档）') +
-      '</pre></details>' +
-    '</div>' +
+    /* ---- 简历模块（融合方案 3 双列质控/要点卡 + 方案 1 原件内嵌预览，无需跳页） ---- */
+    (function(){
+      var pDoc = (curDocId && docById[String(curDocId)]) || srcDocs[0] || null;
+      var pId = pDoc ? Number(pDoc.id || 0) : 0;
+      var pName = pDoc ? String(pDoc.file_name || '简历原件') : '';
+      var canEmbed = !!(pId && pDoc && pDoc.archived_path);
+      var eduTxt = [d.school, d.edu_level, d.major].filter(Boolean).join(' · ') || '待识别';
+      var jobTxt = app0.job_title || d.suggested_job_title || '未归岗';
+      var skillTags = (d.skills || []).filter(function(s){ return s && s.verified !== 0; })
+        .slice(0, 6).map(function(s){ return s.canonical || s.name || ''; }).filter(Boolean);
+      var hlItems = [];
+      if(eduTxt && eduTxt !== '待识别') hlItems.push('<li><b>教育背景</b>：' + esc(eduTxt) + '</li>');
+      if(d.years_exp != null && d.years_exp !== '') hlItems.push('<li><b>工作年限</b>：' + esc(String(d.years_exp)) + ' 年</li>');
+      if(skillTags.length) hlItems.push('<li><b>核心技能</b>：' + esc(skillTags.join('、')) + '</li>');
+      if(d.certificates && d.certificates.length) hlItems.push('<li><b>证书资质</b>：' + esc(d.certificates.slice(0, 4).join('、')) + '</li>');
+      var previewHtml = canEmbed
+        ? '<div class="resume-preview-card" data-inline-doc-id="' + pId + '" data-inline-doc-name="' + esc(pName) + '">' +
+            '<div class="rp-head">' +
+              '<div class="rp-title">' +
+                '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>' +
+                '<span title="' + esc(pName) + '">' + esc(pName) + '</span>' +
+              '</div>' +
+              '<div class="rp-acts">' +
+                '<button type="button" class="btn sm" onclick="toggleResumePreviewTall(this)">展开高度</button>' +
+                '<button type="button" class="btn sm" onclick="openDoc(' + pId + ',1,' + esc(JSON.stringify(pName)) + ')">新窗打开 ↗</button>' +
+                '<button type="button" class="btn sm" onclick="openDoc(' + pId + ',0,' + esc(JSON.stringify(pName)) + ')">下载</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="rp-stage" id="resumeEmbedStage">' +
+              '<div class="rp-loading">切换到「简历」页签后自动加载原件预览…</div>' +
+            '</div>' +
+          '</div>'
+        : '';
+      return '<div class="sec profile-wide resume-suite">' +
+        '<h3 class="sr-only">简历原文与抽取质量</h3>' +
+        '<div class="resume-meta-grid">' +
+          '<div class="rm-card">' +
+            '<div class="rm-card-h">附件与解析质量</div>' +
+            (pName
+              ? '<div class="rm-file-pill">' +
+                  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>' +
+                  '<span title="' + esc(pName) + '">' + esc(pName) + '</span>' +
+                '</div>'
+              : '<div class="hint">暂无留档附件</div>') +
+            '<div class="rm-kv"><span>抽取方式</span><b>' + esc(extractTxt) +
+              (app0.confidence != null ? (' · 置信度 ' + esc(String(app0.confidence))) : '') + '</b></div>' +
+            '<div class="rm-kv"><span>意向岗位</span><b>' + esc(jobTxt) + '</b></div>' +
+            (emailState.sent
+              ? '<div class="rm-kv"><span>邮件沟通</span><b>已发 ' + esc(String(emailState.count || 0)) + ' 次</b></div>'
+              : '') +
+          '</div>' +
+          '<div class="rm-card">' +
+            '<div class="rm-card-h">简历要点与原文</div>' +
+            (hlItems.length
+              ? '<ul class="rm-bullets">' + hlItems.join('') + '</ul>'
+              : '<div class="hint">暂无结构化要点，可直接查看下方原件或展开纯文本</div>') +
+            '<details class="rawbox"><summary>展开纯文本原文' +
+              (d.raw_text ? '（' + esc(String(d.raw_text.length)) + ' 字）' : '') +
+            '</summary><pre>' + esc(d.raw_text || '（无文本，需人工查看附件原件；原件已留档）') +
+            '</pre></details>' +
+          '</div>' +
+        '</div>' +
+        previewHtml +
+      '</div>';
+    })() +
 
     /* 简历原件已上移到「投递来源」那一行（见 srcRow）；
        这里只剩"同一封邮件里的其他附件"，多数档案没有，所以保持安静。 */
@@ -3449,6 +3500,7 @@ function _installCockpitTabs(main){
       }
       el.style.display = (el.getAttribute('data-cockpit-pane') === key) ? '' : 'none';
     });
+    if(key === 'resume') hydrateInlineResumePreview(main);
     var box = document.getElementById('detail');
     if(box) box.scrollTop = 0;
   }
@@ -3461,6 +3513,47 @@ function _installCockpitTabs(main){
     });
   });
   applyTab(current);
+}
+function toggleResumePreviewTall(btn){
+  var card = btn && btn.closest ? btn.closest('.resume-preview-card') : null;
+  if(!card) return;
+  var tall = card.classList.toggle('is-tall');
+  btn.textContent = tall ? '恢复高度' : '展开高度';
+}
+async function hydrateInlineResumePreview(root){
+  var card = (root || document).querySelector('.resume-preview-card[data-inline-doc-id]');
+  if(!card || card.dataset.loaded === '1') return;
+  card.dataset.loaded = '1';
+  var stage = card.querySelector('.rp-stage');
+  var did = Number(card.dataset.inlineDocId || 0);
+  var name = String(card.dataset.inlineDocName || '简历原件');
+  if(!did || !stage) return;
+  stage.innerHTML = '<div class="rp-loading"><span class="rp-spin"></span>正在加载原件预览…</div>';
+  try{
+    var nm = name.replace(/[\\/]/g, '_');
+    var base = '/api/documents/' + did + '/file' + (nm ? '/' + encodeURIComponent(nm) : '');
+    var url = await fileUrl(base + '?inline=1', 'document', {id: did, inline: true, name: name});
+    if(!url){
+      stage.innerHTML = '<div class="rp-loading">无法获取预览地址，请点击右上角「下载」查看原件</div>';
+      return;
+    }
+    var low = name.toLowerCase();
+    if(/\.(png|jpe?g|webp|bmp|gif|tiff?)$/.test(low)){
+      stage.innerHTML = '<div class="rp-img-wrap"><img class="resume-embed-img" src="' + esc(url) + '" alt="' + esc(name) + '"></div>';
+    }else if(/\.(txt|md)$/.test(low)){
+      var resp = await fetch(url);
+      if(resp.ok){
+        var txt = await resp.text();
+        stage.innerHTML = '<pre class="resume-embed-text">' + esc(txt) + '</pre>';
+      }else{
+        stage.innerHTML = '<iframe class="resume-embed-frame" src="' + esc(url) + '" title="' + esc(name) + '"></iframe>';
+      }
+    }else{
+      stage.innerHTML = '<iframe class="resume-embed-frame" src="' + esc(url) + '" title="' + esc(name) + '"></iframe>';
+    }
+  }catch(e){
+    stage.innerHTML = '<div class="rp-loading">原件预览加载失败，可点击「新窗打开」或「下载」查看</div>';
+  }
 }
 function _cockpitNextStage(stage){
   var order = (STAGE_CFG.pipeline || []).filter(function(s){
@@ -3477,9 +3570,14 @@ function _cockpitSideHtml(d){
   var tier = d.tier_effective || d.tier_final || d.tier_suggested || '';
   var ctxBits = [job, stage || '未进入流程', tier ? (tier + ' 档') : '']
     .filter(Boolean).join(' · ');
+  var seg = '<div class="copilot-seg" role="tablist" aria-label="右侧辅助面板">' +
+    '<button type="button" class="cseg-btn on" role="tab" aria-selected="true" data-stab="chat" ' +
+      'onclick="switchCopilotSideTab(\'chat\')">候选人助手</button>' +
+    '<button type="button" class="cseg-btn" role="tab" aria-selected="false" data-stab="similar" ' +
+      'onclick="switchCopilotSideTab(\'similar\')">相似候选人 <em id="simTabCount"></em></button>' +
+  '</div>';
   var head = '<div class="copilot-head">' +
     '<div class="copilot-head-main">' +
-      '<div class="copilot-title">候选人助手</div>' +
       '<div class="copilot-sub">' + esc(d.name || '未识别') +
         (ctxBits ? ' · ' + esc(ctxBits) : '') + '</div>' +
     '</div>' +
@@ -3532,16 +3630,29 @@ function _cockpitSideHtml(d){
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
         '<path d="M5 12h14M13 6l6 6-6 6"/></svg></button>' +
   '</div>';
-  var sim = '<div class="cockpit-similar" id="cockpitSimilar">' +
-    '<div class="cockpit-side-h sim-head"><h2>相似候选人</h2>' +
-      '<button type="button" class="sim-fold-btn" id="simFoldBtn" onclick="toggleSimilarFold()" title="收起/展开相似候选人">收起</button></div>' +
-    '<div class="hint sim-hint">学历 · 专业 · 技能 · AI 结论</div>' +
+  var chatPane = '<div class="copilot-pane" id="copilotPaneChat">' + head + acts + result +
+    '<div class="copilot-spacer"></div>' + ask + '</div>';
+  var sim = '<div class="cockpit-similar copilot-pane" id="cockpitSimilar" hidden>' +
+    '<div class="sim-pane-head"><span>学历 · 专业 · 技能 · AI 结论综合排序</span></div>' +
     '<div class="sim-body" id="simBody">' +
       '<div class="sim-list" id="simList"><div class="hint">读取相似候选人…</div></div>' +
       '<div class="sim-tray" id="simTray" hidden></div>' +
     '</div>' +
   '</div>';
-  return '<div class="cockpit-side-in">' + head + acts + result + ask + sim + '</div>';
+  return '<div class="cockpit-side-in">' + seg + chatPane + sim + '</div>';
+}
+function switchCopilotSideTab(tab){
+  var chat = document.getElementById('copilotPaneChat');
+  var sim = document.getElementById('cockpitSimilar');
+  if(!chat || !sim) return;
+  var isSim = (tab === 'similar');
+  chat.hidden = isSim;
+  sim.hidden = !isSim;
+  Array.prototype.forEach.call(document.querySelectorAll('.copilot-seg .cseg-btn'), function(b){
+    var on = b.dataset.stab === (isSim ? 'similar' : 'chat');
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
 }
 function setSimilarFolded(folded){
   var box = document.getElementById('cockpitSimilar');
@@ -4085,6 +4196,8 @@ function _simWhy(x){
 }
 function renderSimilarList(){
   var box = document.getElementById('simList');
+  var cntEl = document.getElementById('simTabCount');
+  if(cntEl) cntEl.textContent = SIM_LAST.length ? ('(' + SIM_LAST.length + ')') : '';
   if(!box) return;
   if(!SIM_LAST.length){
     box.innerHTML = '<div class="hint sim-empty">暂无相似候选人（可能还没建立检索索引）</div>';
@@ -4095,24 +4208,32 @@ function renderSimilarList(){
     var pinned = SIM_PINS.indexOf(id) >= 0;
     var ready = !!SIM_DATA[id];
     var loading = !!SIM_LOADING[id];
+    var nm = String(x.name || ('#' + id));
     var meta = [x.education, x.school].filter(Boolean).join(' · ') || '学历/院校未识别';
     var why = _simWhy(x);
     var score = Math.round(Number(x.score || 0) * 100);
     if(score > 99) score = 99;
-    var scoreTxt = loading ? '打开中…' : (ready ? '✓ 已打开 ' + score + '%' : score + '%');
-    return '<div class="sim-item' + (pinned ? ' on' : '') +
+    var pinTxt = loading ? '加载中…' : (pinned ? '已加入 ✓' : '对比');
+    return '<div class="sim-item sim-card-v2' + (pinned ? ' on' : '') +
         (ready ? ' ready' : '') + (loading ? ' loading' : '') +
-        '" data-id="' + id + '" role="button" tabindex="0" ' +
-        'onclick="toggleSimilarPin(' + id + ')" ' +
-        'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();toggleSimilarPin(' + id + ');}" ' +
-        'title="点击' + (pinned ? '移出' : '加入') + '对比并在后台打开档案（不跳转）">' +
-      '<span class="sim-name">' +
-        esc(x.name || ('#' + id)) + '</span>' +
-      '<span class="sim-score" title="综合相似度：向量 + 学历/院校/专业 + 技能 + 业务方向 + AI 结论">' +
-        scoreTxt + '</span>' +
-      '<div class="sim-meta">' + esc(meta) + '</div>' +
-      (why ? '<div class="sim-why">' + esc(why) + '</div>' : '') +
-      '</div>';
+        '" data-id="' + id + '">' +
+      '<div class="sim-av">' + esc(nm.slice(0, 1)) + '</div>' +
+      '<div class="sim-main">' +
+        '<div class="sim-top">' +
+          '<span class="sim-name">' + esc(nm) + '</span>' +
+          '<span class="sim-score" title="综合相似度：向量 + 学历/院校/专业 + 技能 + 业务方向 + AI 结论">' +
+            score + '%</span>' +
+        '</div>' +
+        '<div class="sim-meta">' + esc(meta) + '</div>' +
+        (why ? '<div class="sim-why">' + esc(why) + '</div>' : '') +
+      '</div>' +
+      '<div class="sim-acts">' +
+        '<button type="button" class="sim-btn' + (pinned ? ' on' : '') + '" ' +
+          'onclick="toggleSimilarPin(' + id + ')" ' +
+          'title="' + (pinned ? '移出对比' : '加入后台对比（不跳转）') + '">' + pinTxt + '</button>' +
+        '<button type="button" class="sim-btn ghost" onclick="pick(' + id + ')" title="查看该候选人完整档案">查看</button>' +
+      '</div>' +
+    '</div>';
   }).join('');
 }
 function renderSimilarTray(){

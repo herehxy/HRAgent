@@ -9019,4 +9019,416 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   #chatView#chatView.on.cand-open .chat-cand-panel{border-left:0}
 }
 
+/* ==========================================================================
+   82. 页面布局与视觉重心精修（顶栏平衡 / 单主色克制 / 详情三栏比例 / 概览紧致化）
+   ========================================================================== */
+
+/* 82.1 顶部栏左右语义拆分：恢复左筛选视图组 + 右组合式搜索胶囊，消除右半屏空洞 */
+#topBar.top{
+  height:52px!important;min-height:52px!important;padding:0 18px!important;
+  justify-content:space-between!important;gap:12px!important;
+}
+#topBar .top-left{
+  order:0!important;flex:1 1 auto!important;min-width:0;
+  display:flex;align-items:center;gap:7px!important;
+}
+#topBar .top-right{
+  order:1!important;margin-left:auto!important;margin-right:0!important;
+  flex:0 0 auto!important;display:flex;align-items:center;gap:7px!important;
+}
+#topBar .search-group{
+  width:clamp(260px, 24vw, 356px)!important;height:34px!important;
+  border-radius:999px!important;padding:0 4px 0 12px!important;
+}
+#topBar .search-group .search-go{
+  height:26px!important;padding:0 12px!important;border-radius:999px!important;
+  background:#18181b!important;color:#ffffff!important;border:0!important;
+  font-weight:500!important;box-shadow:none!important;
+}
+#topBar .search-group .search-go:hover{background:#27272a!important}
+:root[data-theme="dark"] #topBar .search-group .search-go{background:#f4f4f5!important;color:#09090b!important}
+#topBar #btnClearFilters{height:34px!important;padding:0 11px!important}
+@media (max-width:1180px){
+  #topBar.top{height:auto!important;padding:8px 14px!important;flex-wrap:wrap!important}
+  #topBar .top-left{flex-wrap:wrap}
+  #topBar .top-right{width:100%!important;margin-left:0!important}
+  #topBar .search-group{flex:1 1 auto!important;width:auto!important}
+}
+
+/* 82.2 第二行动作栏：压缩高度 + 降噪主色（不与下方候选人主推进按钮抢焦点） */
+.top2{
+  min-height:44px!important;padding:6px 18px!important;
+  background:var(--nav)!important;border-bottom:1px solid var(--line-soft)!important;
+}
+.top2 .btn-lg,.top2 .btn{height:30px!important;padding:0 11px!important;font-size:calc(12.5px * var(--ui-fs, 1))!important}
+#poolActions.top2 #btnIngestMail{
+  background:#18181b!important;border-color:#18181b!important;color:#ffffff!important;
+  box-shadow:none!important;
+}
+#poolActions.top2 #btnIngestMail:hover{background:#27272a!important;border-color:#27272a!important;box-shadow:none!important}
+:root[data-theme="dark"] #poolActions.top2 #btnIngestMail{background:#f4f4f5!important;border-color:#f4f4f5!important;color:#09090b!important}
+.top2 .btn-green{
+  background:var(--surface)!important;border-color:var(--line)!important;color:var(--ink-2)!important;
+}
+.top2 .btn-green:hover{background:var(--surface-2)!important;color:var(--ink)!important}
+
+/* 82.3 候选人详情页：收窄右侧候选人助手栏，把阅读空间还给中间档案 */
+@media (min-width:1400px){
+  .cockpit-on{
+    grid-template-columns:minmax(0, 1fr) clamp(304px, 21vw, 340px)!important;
+    gap:18px!important;
+  }
+}
+.cockpit-on > .cockpit-side{
+  padding:14px 16px 24px!important;
+  background:var(--nav)!important;border-left:1px solid var(--line-soft)!important;
+}
+.cockpit-side-in{gap:12px!important}
+.copilot-head{padding:0 0 8px!important;border-bottom:1px solid var(--line-soft)}
+.copilot-acts{
+  display:grid!important;grid-template-columns:repeat(2, minmax(0, 1fr))!important;
+  gap:6px!important;
+}
+.copilot-act{
+  height:32px!important;border-radius:8px!important;padding:0 9px!important;
+  font-size:calc(12px * var(--ui-fs, 1))!important;font-weight:500!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;box-shadow:none!important;
+}
+.copilot-act:hover{
+  background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important;
+}
+/* 取消「重新分析」的高饱和纯蓝填充，避免与中间「推进初筛通过」抢焦点 */
+.copilot-act.act-reanalyze{
+  background:var(--surface)!important;border:1px solid var(--accent-line)!important;
+  color:var(--accent-ink)!important;box-shadow:none!important;
+}
+.copilot-act.act-reanalyze:hover{
+  background:var(--accent-soft)!important;border-color:var(--accent)!important;color:var(--accent-ink)!important;
+}
+:root[data-theme="dark"] .copilot-act.act-reanalyze{
+  background:rgba(59,130,246,.12)!important;border-color:rgba(96,165,250,.32)!important;color:#93c5fd!important;
+}
+
+/* 82.4 候选人头部操作区：去黄/绿/蓝/白四色拼盘，仅保留「推进初筛通过」为唯一主蓝 CTA */
+.dhead.profile-head .dhead-act .btn.review-pending,
+.dhead.profile-head .dhead-act .btn.btn-green{
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  color:var(--ink-2)!important;font-weight:500!important;box-shadow:none!important;
+}
+.dhead.profile-head .dhead-act .btn.review-pending:hover,
+.dhead.profile-head .dhead-act .btn.btn-green:hover{
+  background:var(--surface-2)!important;border-color:var(--line-2)!important;color:var(--ink)!important;
+}
+.dhead.profile-head .dhead-act .btn.review-pending::before{
+  content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
+  background:#f59e0b;margin-right:6px;vertical-align:1px;
+}
+
+/* 82.5 今日概览页：KPI 去彩虹大字 + 投递进度去重 + 待办中心单列紧凑消除废白 */
+.ov-kpis{
+  box-shadow:none!important;border:1px solid var(--line)!important;
+  border-radius:12px!important;margin-bottom:14px!important;
+}
+.ov-kpi{padding:14px 18px!important}
+.ov-kpi-v,.ov-kpi-v.c-ok,.ov-kpi-v.c-blue,.ov-kpi-v.c-warn{
+  color:var(--ink)!important;font-size:calc(26px * var(--ui-fs, 1))!important;
+}
+.ov-kpi:nth-child(2) .ov-kpi-k::before,
+.ov-kpi:nth-child(3) .ov-kpi-k::before,
+.ov-kpi:nth-child(4) .ov-kpi-k::before{
+  content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
+  margin-right:6px;vertical-align:1px;
+}
+.ov-kpi:nth-child(2) .ov-kpi-k::before{background:#16a34a}
+.ov-kpi:nth-child(3) .ov-kpi-k::before{background:#2563eb}
+.ov-kpi:nth-child(4) .ov-kpi-k::before{background:#d97706}
+
+.ov-af-compact{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:10px;padding:8px 11px;border-radius:9px;
+  background:var(--ground);border:1px solid var(--line-soft);
+}
+.ov-af-label{font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-3);font-weight:500}
+.ov-af-link{
+  display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;
+  padding:0;cursor:pointer;font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink);
+}
+.ov-af-link b{font-weight:600;color:var(--ink)}
+.ov-af-link em{font-style:normal;font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-3)}
+.ov-af-link span{color:var(--accent-ink);font-weight:500}
+.ov-af-link:hover span{text-decoration:underline}
+
+/* 今日待办中心：改为统一单列紧致卡片，取消首条跨列造成的大片右侧废白 */
+.ov-dashboard .ovrow{
+  grid-template-columns:minmax(290px, 0.78fr) minmax(480px, 1.42fr)!important;
+  gap:14px!important;align-items:stretch!important;
+}
+.ov-tcards{
+  display:flex!important;flex-direction:column!important;gap:9px!important;
+}
+.ov-tcards.is-odd > .ov-tcard:first-child{grid-column:auto!important}
+.ov-tcard{
+  height:auto!important;padding:11px 14px 11px 16px!important;
+  border-radius:10px!important;box-shadow:none!important;
+}
+.ov-tcard-top{margin-bottom:4px!important}
+.ov-tcard-title{font-size:calc(13.5px * var(--ui-fs, 1))!important}
+.ov-tcard-why{font-size:calc(12px * var(--ui-fs, 1))!important;margin-top:2px!important}
+.ov-chips{margin-top:7px!important;margin-bottom:8px!important;gap:5px!important}
+.ov-tcard-acts{padding-top:8px!important;margin-top:0!important}
+
+/* ==========================================================================
+   83. 融合定稿布局：方案 1 内嵌预览 + 方案 2 进度条 + 方案 3 简历/相似卡 & Tab 副驾
+   ========================================================================== */
+
+/* 83.1 修复「名单」按钮位置：始终贴在顶栏最左侧，绝不飞到屏幕右上角 */
+body.copilot-expand #btnListToggle{
+  position:static!important;right:auto!important;top:auto!important;
+  order:-1!important;display:inline-flex!important;align-items:center;gap:5px;
+  height:32px!important;padding:0 10px!important;
+}
+
+/* 83.2 候选人头部：彻底干掉 2x2 巨型按钮，收口为单行精致操作条 + 紧致头像 */
+.dhead.profile-head{
+  padding:14px 16px!important;gap:14px!important;align-items:center!important;
+}
+.dhead.profile-head .av-lg{
+  width:68px!important;height:68px!important;border-radius:12px!important;flex:none!important;
+}
+.dhead.profile-head .dhead-act{
+  margin-top:8px!important;
+}
+.dhead.profile-head .dhead-act .dact{
+  display:flex!important;flex-wrap:wrap!important;align-items:center!important;
+  justify-content:flex-end!important;gap:6px!important;width:auto!important;
+}
+.dhead.profile-head .dhead-act .btn,
+.dhead.profile-head .dhead-act .stagesel{
+  flex:none!important;width:auto!important;min-width:0!important;
+  height:32px!important;padding:0 12px!important;border-radius:8px!important;
+  font-size:calc(12.5px * var(--ui-fs, 1))!important;
+}
+.dhead.profile-head .dhead-act .btn.primary{
+  padding:0 15px!important;font-weight:600!important;
+}
+
+/* 83.3 方案 2 风格横向进度条：圆角卡片容器 + 完成对勾 + 当前双环高亮 */
+.hireprog{
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  border-radius:12px!important;padding:12px 18px!important;margin:10px 0 12px!important;
+}
+.hireprog .hp-steps{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:0;
+}
+.hireprog .hp-step{
+  position:relative;flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0;
+}
+.hireprog .hp-step::before,
+.hireprog .hp-step::after{
+  content:'';position:absolute;top:9px;height:1.5px;background:var(--line);z-index:0;
+}
+.hireprog .hp-step::before{left:0;right:50%}
+.hireprog .hp-step::after{left:50%;right:0}
+.hireprog .hp-step.first::before{display:none}
+.hireprog .hp-step.last::after{display:none}
+.hireprog .hp-step.passed::before,
+.hireprog .hp-step.passed::after,
+.hireprog .hp-step.current::before{background:#94a3b8}
+.hireprog .hp-dot{
+  position:relative;z-index:1;width:20px!important;height:20px!important;border-radius:50%!important;
+  background:var(--surface)!important;border:1.5px solid #cbd5e1!important;
+  display:inline-flex;align-items:center;justify-content:center;
+  box-shadow:none!important;font-style:normal;font-size:11px;font-weight:700;color:#fff;
+}
+.hireprog .hp-dot svg{
+  width:11px;height:11px;fill:none;stroke:#ffffff;stroke-width:2.2;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.hireprog .hp-step.passed .hp-dot{
+  background:#64748b!important;border-color:#64748b!important;
+}
+.hireprog .hp-step.current .hp-dot{
+  background:#2563eb!important;border:3px solid var(--surface)!important;
+  box-shadow:0 0 0 2px #2563eb!important;
+}
+.hireprog .hp-step.rejected .hp-dot{
+  background:#dc2626!important;border-color:#dc2626!important;box-shadow:none!important;
+}
+.hireprog .hp-label{
+  font-size:calc(12px * var(--ui-fs, 1))!important;color:var(--ink-3)!important;
+  font-weight:450;white-space:nowrap;line-height:1.25;
+}
+.hireprog .hp-step.passed .hp-label{color:var(--ink-2)!important;font-weight:500}
+.hireprog .hp-step.current .hp-label{color:var(--ink)!important;font-weight:650!important}
+.hireprog .hp-ok{font-style:normal;color:#16a34a;font-weight:700;margin-left:1px}
+.hireprog .hp-cur-tag{font-style:normal;font-size:calc(11px * var(--ui-fs, 1));color:var(--accent-ink);font-weight:500}
+
+/* 83.4 方案 1 + 方案 3 融合「简历」模块：双列质控/要点卡 + 内嵌原件预览 */
+.sr-only{
+  position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0,0,0,0);white-space:nowrap;border:0;
+}
+.resume-suite{padding:0!important;border:0!important;background:transparent!important;box-shadow:none!important}
+.resume-meta-grid{
+  display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px;margin-bottom:14px;
+}
+@media (max-width:860px){.resume-meta-grid{grid-template-columns:1fr}}
+.rm-card{
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0;
+}
+.rm-card-h{
+  font-size:calc(13.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink);
+  padding-bottom:8px;border-bottom:1px solid var(--line-soft);
+}
+.rm-file-pill{
+  display:inline-flex;align-items:center;gap:7px;max-width:100%;
+  padding:7px 11px;border-radius:8px;background:var(--ground);border:1px solid var(--line);
+  font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink);font-weight:500;
+}
+.rm-file-pill svg{
+  width:15px;height:15px;flex:none;fill:none;stroke:var(--ink-3);stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.rm-file-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rm-kv{
+  display:flex;align-items:baseline;justify-content:space-between;gap:10px;
+  font-size:calc(12.5px * var(--ui-fs, 1));
+}
+.rm-kv span{color:var(--ink-3);flex:none}
+.rm-kv b{color:var(--ink);font-weight:500;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rm-bullets{
+  margin:0;padding-left:16px;display:flex;flex-direction:column;gap:5px;
+  font-size:calc(12.5px * var(--ui-fs, 1));color:var(--ink-2);line-height:1.5;
+}
+.rm-bullets b{color:var(--ink);font-weight:600}
+.rm-card .rawbox{margin-top:auto}
+
+/* 内嵌原件预览器（PDF / 图片 / 纯文本，直接页内查看不跳新页） */
+.resume-preview-card{
+  background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;
+}
+.resume-preview-card .rp-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:9px 14px;background:var(--nav);border-bottom:1px solid var(--line-soft);
+}
+.resume-preview-card .rp-title{
+  display:inline-flex;align-items:center;gap:7px;min-width:0;
+  font-size:calc(12.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink);
+}
+.resume-preview-card .rp-title svg{
+  width:15px;height:15px;flex:none;fill:none;stroke:var(--ink-3);stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.resume-preview-card .rp-title span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.resume-preview-card .rp-acts{display:flex;align-items:center;gap:6px;flex:none}
+.resume-preview-card .rp-stage{
+  height:560px;background:var(--ground);overflow:auto;position:relative;
+  transition:height .2s var(--ease);
+}
+.resume-preview-card.is-tall .rp-stage{height:82vh}
+.resume-embed-frame{width:100%;height:100%;border:0;display:block;background:#ffffff}
+.rp-img-wrap{padding:16px;text-align:center}
+.resume-embed-img{max-width:100%;height:auto;border-radius:8px;box-shadow:0 2px 12px rgba(9,9,11,.08)}
+.resume-embed-text{
+  margin:0;padding:18px 22px;font-family:var(--font-ui);
+  font-size:calc(13px * var(--ui-fs, 1));line-height:1.75;color:var(--ink);
+  white-space:pre-wrap;word-break:break-word;background:var(--surface);min-height:100%;box-sizing:border-box;
+}
+.rp-loading{
+  height:100%;display:flex;align-items:center;justify-content:center;gap:8px;
+  color:var(--ink-3);font-size:calc(13px * var(--ui-fs, 1));
+}
+.rp-spin{
+  width:16px;height:16px;border-radius:50%;border:2px solid var(--line);
+  border-top-color:var(--accent);animation:rpSpin .7s linear infinite;
+}
+@keyframes rpSpin{to{transform:rotate(360deg)}}
+
+/* 83.5 右侧锁宽 Tab 化副驾（候选人助手 | 相似候选人）+ 方案 3 相似候选人独立卡片 */
+@media (min-width:1101px){
+  /* 收起名单/展开对话时也锁死右侧最大宽度，绝不再拉成 700px+ 巨型宽栏 */
+  body.copilot-expand .cockpit-on{
+    grid-template-columns:minmax(0, 1fr) clamp(380px, 32vw, 480px)!important;
+    gap:18px!important;
+  }
+}
+.copilot-seg{
+  display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:3px;
+  padding:3px;border-radius:10px;background:var(--surface-2);border:1px solid var(--line-soft);
+  flex:none;
+}
+.copilot-seg .cseg-btn{
+  height:30px;border:0;border-radius:7px;background:transparent;
+  color:var(--ink-3);font-size:calc(12.5px * var(--ui-fs, 1));font-weight:500;
+  cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  transition:background-color .14s var(--ease),color .14s var(--ease),box-shadow .14s var(--ease);
+}
+.copilot-seg .cseg-btn:hover{color:var(--ink)}
+.copilot-seg .cseg-btn.on{
+  background:var(--surface);color:var(--ink);font-weight:600;
+  box-shadow:0 1px 2px rgba(9,9,11,.06);
+}
+.copilot-seg .cseg-btn em{font-style:normal;font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-3)}
+.copilot-pane{
+  flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:10px;overflow:hidden;
+}
+.copilot-pane[hidden]{display:none!important}
+.copilot-spacer{flex:1 1 auto;min-height:8px}
+.cockpit-similar{
+  border-top:0!important;padding-top:0!important;margin-top:0!important;
+}
+.sim-pane-head{
+  font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-3);padding:2px 2px 0;
+}
+.cockpit-similar .sim-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px}
+.cockpit-similar .sim-list{display:flex;flex-direction:column;gap:8px}
+
+/* 方案 3 相似候选人独立卡片 */
+.sim-item.sim-card-v2{
+  display:grid!important;grid-template-columns:34px minmax(0, 1fr) auto!important;
+  align-items:flex-start!important;gap:10px!important;
+  padding:11px 12px!important;border-radius:11px!important;
+  background:var(--surface)!important;border:1px solid var(--line)!important;
+  cursor:default!important;transition:border-color .14s var(--ease),box-shadow .14s var(--ease);
+}
+.sim-item.sim-card-v2:hover{border-color:var(--line-2)!important;box-shadow:0 2px 6px rgba(9,9,11,.04)}
+.sim-item.sim-card-v2.on{border-color:var(--accent-line)!important;background:var(--accent-soft)!important}
+.sim-card-v2 .sim-av{
+  width:34px;height:34px;border-radius:50%;background:var(--surface-2);
+  color:var(--ink-2);font-size:calc(13px * var(--ui-fs, 1));font-weight:600;
+  display:flex;align-items:center;justify-content:center;flex:none;
+}
+.sim-card-v2 .sim-main{min-width:0;display:flex;flex-direction:column;gap:3px}
+.sim-card-v2 .sim-top{display:flex;align-items:center;gap:6px;min-width:0}
+.sim-card-v2 .sim-name{
+  font-size:calc(13.5px * var(--ui-fs, 1));font-weight:600;color:var(--ink);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.sim-card-v2 .sim-score{
+  position:static!important;right:auto!important;top:auto!important;
+  flex:none;padding:1px 6px;border-radius:6px;
+  background:var(--surface-2);color:var(--ink-2);
+  font-size:calc(11px * var(--ui-fs, 1));font-weight:600;
+}
+.sim-card-v2 .sim-meta{
+  font-size:calc(12px * var(--ui-fs, 1));color:var(--ink-2);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.sim-card-v2 .sim-why{
+  font-size:calc(11.5px * var(--ui-fs, 1));color:var(--ink-3);line-height:1.4;
+}
+.sim-card-v2 .sim-acts{
+  display:flex;flex-direction:column;gap:4px;flex:none;
+}
+.sim-card-v2 .sim-btn{
+  height:25px;padding:0 9px;border-radius:6px;border:1px solid var(--line);
+  background:var(--surface);color:var(--ink-2);
+  font-size:calc(11.5px * var(--ui-fs, 1));font-weight:500;cursor:pointer;white-space:nowrap;
+}
+.sim-card-v2 .sim-btn:hover{background:var(--surface-2);color:var(--ink);border-color:var(--line-2)}
+.sim-card-v2 .sim-btn.on{background:var(--accent);border-color:var(--accent);color:#ffffff}
+.sim-card-v2 .sim-btn.ghost{border-color:transparent;background:transparent;color:var(--ink-3)}
+.sim-card-v2 .sim-btn.ghost:hover{background:var(--surface-2);color:var(--ink)}
 """
