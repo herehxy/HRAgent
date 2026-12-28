@@ -2005,8 +2005,10 @@ function compareCard(d){
   ].filter(Boolean).map(esc).join('<br>') || '<span class="hint">未登记面试安排</span>';
   var docs = (d.resume_documents || []).map(function(x){
     return '<div class="doc"><span class="doc-n">' + esc(x.file_name || '') + '</span>' +
-      '<span class="doc-a"><button class="btn sm" onclick="openDoc(' + x.id + ',1)">打开</button>' +
-      '<button class="btn sm" onclick="openDoc(' + x.id + ',0)">下载</button></span></div>';
+      '<span class="doc-a"><button class="btn sm" onclick="openDoc(' + x.id + ',1,' +
+        esc(JSON.stringify(x.file_name || '')) + ')">打开</button>' +
+      '<button class="btn sm" onclick="openDoc(' + x.id + ',0,' +
+        esc(JSON.stringify(x.file_name || '')) + ')">下载</button></span></div>';
   }).join('') || '<div class="hint">无简历原件</div>';
 
   return '<article class="compare-card" id="compareCard_' + d.id + '">' +
@@ -2778,8 +2780,10 @@ function fullDetail(d){
   function docRows(list){
     return (list || []).map(function(x){
       var acts = x.archived_path
-        ? '<button class="btn" onclick="openDoc(' + x.id + ',1)">在线打开</button>' +
-          ' <button class="btn" onclick="openDoc(' + x.id + ',0)">下载</button>'
+        ? '<button class="btn" onclick="openDoc(' + x.id + ',1,' +
+            esc(JSON.stringify(x.file_name || '')) + ')">在线打开</button>' +
+          ' <button class="btn" onclick="openDoc(' + x.id + ',0,' +
+            esc(JSON.stringify(x.file_name || '')) + ')">下载</button>'
         : '<span class="hint">原件未留档</span>';
       var status = x.raw_text
         ? '<span class="hint" style="margin-left:8px">已识别 ' + esc(String(x.raw_text.length)) + ' 字</span>'
@@ -2991,8 +2995,10 @@ function fullDetail(d){
       badges +
       '<span class="fn" title="' + esc(name) + '">' + esc(name) + '</span>' +
       (did && doc.archived_path
-        ? '<button class="btn" onclick="openDoc(' + did + ',1)">在线打开</button>' +
-          '<button class="btn" onclick="openDoc(' + did + ',0)">下载</button>'
+        ? '<button class="btn" onclick="openDoc(' + did + ',1,' +
+            esc(JSON.stringify(name)) + ')">在线打开</button>' +
+          '<button class="btn" onclick="openDoc(' + did + ',0,' +
+            esc(JSON.stringify(name)) + ')">下载</button>'
         : (did ? '<span class="srcmeta">原件未留档</span>' : '')) +
     '</span>';
   }).join('') +
@@ -6100,11 +6106,14 @@ async function saveAll(cid, aid, opts){
   return true;
 }
 /* 附件：在线打开 / 下载 */
-async function openDoc(id, inline){
+async function openDoc(id, inline, name){
   /* 先同步占一个窗口再换票：await 之后 window.open 会被弹窗拦截。 */
   var w = inline ? window.open('', '_blank') : null;
-  var url = await fileUrl('/api/documents/' + id + '/file' + (inline ? '?inline=1' : ''),
-                          'document', {id: Number(id), inline: !!inline});
+  var nm = String(name || '').replace(/[\\/]/g, '_');
+  var base = '/api/documents/' + id + '/file' + (nm ? '/' + encodeURIComponent(nm) : '');
+  var url = await fileUrl(base + (inline ? '?inline=1' : ''),
+                          'document', {id: Number(id), inline: !!inline,
+                                       name: String(name || '')});
   if(!url){ if(w) try{ w.close(); }catch(_e){} return; }
   if(!inline){
     var a = document.createElement('a');
@@ -6112,7 +6121,7 @@ async function openDoc(id, inline){
     return;
   }
   /* 在线打开：Word 需要先转 PDF（首次 5–10 秒），先在新窗口显示进度，
-     转完再用 blob 打开 PDF；同一份文件之后走缓存，几乎是秒开。 */
+     转完再直接打开带原始文件名的 URL；同一份文件之后走缓存，几乎是秒开。 */
   var _loading = '<!doctype html><meta charset="utf-8"><title>正在准备预览…</title>' +
     '<body style="margin:0;height:100vh;display:flex;align-items:center;' +
     'justify-content:center;font:15px/1.7 system-ui,-apple-system,\'Microsoft YaHei\',sans-serif;' +
@@ -6149,10 +6158,12 @@ async function openDoc(id, inline){
       _fail(esc(String(msg)));
       return;
     }
-    var blob = await r.blob();
-    var burl = URL.createObjectURL(blob);
-    if(w) w.location = burl; else window.open(burl, '_blank');
-    setTimeout(function(){ URL.revokeObjectURL(burl); }, 120000);
+    /* 预检通过后直接导航到带原始文件名的 URL，不再用 blob URL：
+       blob:http://.../<uuid> 会让浏览器 PDF 查看器和标签页标题显示成
+       「59026a2b-...」这串 UUID。先 fetch 只用于登录态检查与 Word 转 PDF
+       预热，正文不必读完。 */
+    try{ if(r.body && r.body.cancel) r.body.cancel(); }catch(_e){}
+    if(w) w.location.href = url; else window.open(url, '_blank');
   }catch(e){
     _fail('网络错误：' + esc(String(e && e.message ? e.message : e)));
   }
@@ -8939,8 +8950,10 @@ async function archPick(cid){
       ((d.resume_documents || []).length
         ? d.resume_documents.map(function(x){
             return '<div class="doc"><span class="doc-n">' + esc(x.file_name || '') + '</span>' +
-              '<span class="doc-a"><button class="btn" onclick="openDoc(' + x.id + ',1)">打开</button>' +
-              ' <button class="btn" onclick="openDoc(' + x.id + ',0)">下载</button></span></div>';
+              '<span class="doc-a"><button class="btn" onclick="openDoc(' + x.id + ',1,' +
+                esc(JSON.stringify(x.file_name || '')) + ')">打开</button>' +
+              ' <button class="btn" onclick="openDoc(' + x.id + ',0,' +
+                esc(JSON.stringify(x.file_name || '')) + ')">下载</button></span></div>';
           }).join('')
         : '<div class="hint">无</div>') + '</div>';
   Array.prototype.forEach.call(box.querySelectorAll('.dact [data-act]'), function(b){

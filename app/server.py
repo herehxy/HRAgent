@@ -5685,7 +5685,23 @@ def api_file_sign(req: dict = Body(...),
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="缺少文件 id")
         scope = f"doc:{did}"
-        url = f"/api/documents/{did}/file" + ("?inline=1" if inline else "")
+        # URL 末段带上原始附件文件名：浏览器 PDF 查看器/标签页会用 URL 末段作为
+        # 标题；只给 /api/documents/{id}/file 时前端 blob URL 会显示一串 UUID。
+        _doc_name = ""
+        _c = db.connect(DB_PATH)
+        try:
+            _row = _c.execute("SELECT file_name FROM documents WHERE id = ?",
+                              (did,)).fetchone()
+            if _row:
+                _doc_name = str(_row["file_name"] or "").strip()
+        finally:
+            _c.close()
+        url = f"/api/documents/{did}/file"
+        if _doc_name:
+            _safe_nm = _doc_name.replace("/", "_").replace("\\", "_")
+            url += "/" + urllib.parse.quote(_safe_nm, safe="")
+        if inline:
+            url += "?inline=1"
     elif kind == "source":
         name = str(req.get("name") or "").strip()
         _source_file_path(name)                      # 只允许来源目录内的白名单文件
@@ -5917,6 +5933,20 @@ def api_document_file(did: int, inline: int = 0, ticket: str | None = None,
                         content_disposition_type=disposition,
                         media_type=_media,
                         headers=_FILE_SAFE_HEADERS)
+
+
+@app.get("/api/documents/{did}/file/{filename:path}")
+def api_document_file_named(did: int, filename: str, inline: int = 0,
+                            ticket: str | None = None,
+                            x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
+                            x_tp_role: str | None = Header(default=None, alias="X-TP-Role")):
+    """带原始文件名的预览/下载地址（路径末段仅用于浏览器显示原始附件名）。
+
+    实际发送的文件仍由 documents.id 决定，filename 不参与路径解析，避免借 URL
+    读取任意文件；鉴权/越界/原文件缺失检查全部复用 `api_document_file`。
+    """
+    return api_document_file(did=did, inline=inline, ticket=ticket,
+                             x_tp_token=x_tp_token, x_tp_role=x_tp_role)
 
 
 # ---------------------------------------------------------------- 来源文件与打包下载
