@@ -4342,13 +4342,6 @@ function _simWhy(x){
   if(!bits.length && (x.skills || []).length) bits.push(x.skills.slice(0, 2).join('、'));
   return bits.join(' · ');
 }
-function openSimilarCandidate(id){
-  id = Number(id);
-  if(!id) return;
-  /* 右侧相似候选人直接跳转到该候选人的完整档案（SPA 内切换，不重载整页）；
-     不再加入后台对比页签，避免累积多份档案数据与固定标签。 */
-  if(typeof pick === 'function') pick(id);
-}
 function renderSimilarList(){
   var box = document.getElementById('simList');
   var cntEl = document.getElementById('simTabCount');
@@ -4360,32 +4353,40 @@ function renderSimilarList(){
   }
   box.innerHTML = SIM_LAST.map(function(x){
     var id = Number(x.candidate_id);
+    var pinned = SIM_PINS.indexOf(id) >= 0;
+    var ready = !!SIM_DATA[id];
+    var loading = !!SIM_LOADING[id];
     var nm = String(x.name || ('#' + id));
     var meta = [x.education, x.school].filter(Boolean).join(' · ') || '学历/院校未识别';
     var why = _simWhy(x);
     var score = Math.round(Number(x.score || 0) * 100);
     if(score > 99) score = 99;
+    var scoreTxt = loading ? '打开中…' : (ready ? '✓ 已打开 ' + score + '%' : score + '%');
     var simAv = '';
     if(x.avatar_url && x.avatar_path && x.avatar_path !== '-'){
       simAv = '<img alt="" data-avatar="' + id + '" data-avatar-url="' + esc(x.avatar_url) + '" ' +
         'src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" ' +
         'onerror="this.remove()">';
     }
-    return '<div class="sim-item sim-card-v2" data-id="' + id + '" role="button" tabindex="0" ' +
-        'onclick="openSimilarCandidate(' + id + ')" ' +
-        'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openSimilarCandidate(' + id + ');}" ' +
-        'title="查看该候选人完整档案">' +
+    /* 原对比逻辑：整卡加入/移出对比页签池；加入后把当前打开的人切换成新加入的
+       这位候选人，其余已固定档案保留在顶部页签里可继续切换。 */
+    return '<div class="sim-item sim-card-v2' + (pinned ? ' on' : '') +
+        (ready ? ' ready' : '') + (loading ? ' loading' : '') +
+        '" data-id="' + id + '" role="button" tabindex="0" ' +
+        'onclick="toggleSimilarPin(' + id + ')" ' +
+        'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();toggleSimilarPin(' + id + ');}" ' +
+        'title="' + (pinned ? '移出对比' : '加入对比并在后台打开档案（不跳转）') + '">' +
       '<div class="sim-av">' + esc(nm.slice(0, 1)) + simAv + '</div>' +
       '<div class="sim-main">' +
         '<div class="sim-top">' +
           '<span class="sim-name">' + esc(nm) + '</span>' +
           '<span class="sim-score" title="综合相似度：向量 + 学历/院校/专业 + 技能 + 业务方向 + AI 结论">' +
-            score + '%</span>' +
+            esc(scoreTxt) + '</span>' +
         '</div>' +
         '<div class="sim-meta">' + esc(meta) + '</div>' +
         (why ? '<div class="sim-why">' + esc(why) + '</div>' : '') +
       '</div>' +
-      '<span class="sim-go" aria-hidden="true">›</span>' +
+      '<span class="sim-go" aria-hidden="true">' + (pinned ? '✓' : '›') + '</span>' +
     '</div>';
   }).join('');
   /* 相似卡片头像沿用列表的懒加载队列：只在进入视口时取图，加载失败保留首字。 */
@@ -4417,21 +4418,30 @@ async function toggleSimilarPin(id){
     toast('最多挂起 ' + COMPARE_MAX + ' 人', 'warn'); return;
   }
   SIM_PINS.push(id);
-  renderSimilarList();
-  renderSimilarTray();
-  if(SIM_DATA[id] || SIM_LOADING[id]) return;
-  /* 关键：点卡片只在后台“打开”档案：取回完整数据放到 SIM_DATA，
-     **不写 COMPARE_DATA、不渲染对比标签、不切 CUR、不重画详情**。 */
+  if(SIM_DATA[id] || SIM_LOADING[id]){
+    renderSimilarList();
+    renderSimilarTray();
+    return;
+  }
+  /* 最初逻辑：点卡片只在后台“打开”档案：取回完整数据放到 SIM_DATA，
+     加入顶部固定档案页签池，但不切换当前打开的候选人、不重画当前详情；
+     HR 想看时再点顶部页签。 */
   SIM_LOADING[id] = true;
   renderSimilarList();
+  renderSimilarTray();
   var d = await api('/api/candidates/' + id);
   delete SIM_LOADING[id];
+  /* 加载期间已移出，不要再把档案偷偷挂回对比页签池 */
+  if(SIM_PINS.indexOf(id) < 0){
+    if(document.getElementById('simList')){ renderSimilarList(); renderSimilarTray(); }
+    return;
+  }
   if(d && !d.__err){
     SIM_DATA[id] = d;
-    /* 保持当前正在看的候选人不变；只把新档案挂到对比页签池，
-       像“对比档案”那样后台打开，HR 想看时再点顶部页签。 */
     _mountPinned(id, d);
   }else{
+    SIM_PINS = SIM_PINS.filter(function(x){ return Number(x) !== id; });
+    delete SIM_DATA[id];
     toast('相似档案读取失败：' + ((d && d.__err) || '未知错误'), 'warn');
   }
   if(document.getElementById('simList')){
@@ -4447,6 +4457,7 @@ function removeSimilarPin(id){
   COMPARE_IDS = COMPARE_IDS.filter(function(x){ return Number(x) !== id; });
   delete COMPARE_DATA[id];
   delete SIM_DATA[id];
+  delete SIM_LOADING[id];
   if(wasActive && COMPARE_IDS.length){
     COMPARE_ACTIVE = Number(COMPARE_IDS[0]);
     openPinnedProfile(COMPARE_ACTIVE);
