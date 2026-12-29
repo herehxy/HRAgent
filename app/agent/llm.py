@@ -195,6 +195,8 @@ def save_cfg(base_url: str | None = None, model: str | None = None,
                     cfg.pop("context_window", None)
                 changed.append("context_window")
         if changed:
+            if ("base_url" in changed or "model" in changed) and cfg.get("preset"):
+                cfg.pop("preset", None)
             tmp = CONFIG_PATH + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(cfg, fh, ensure_ascii=False, indent=2)
@@ -209,11 +211,15 @@ def save_cfg(base_url: str | None = None, model: str | None = None,
                 sec = {}
         if sec.get("api_key") != api_key.strip():
             sec["api_key"] = api_key.strip()
-            # secrets.json 可能已有 base_url/model 覆盖项，一并保留
+            # secrets.json 可能已有 base_url/model 覆盖项，一并保留；以 0600 原子创建避免权限窗口
             tmp = SECRETS_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(sec, fh, ensure_ascii=False, indent=2)
-            os.chmod(tmp, 0o600)
             os.replace(tmp, SECRETS_PATH)
             changed.append("api_key")
     env_override = [k for k in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY")
@@ -554,6 +560,7 @@ def _chat_stream_inner(messages: list[dict], tools: list[dict] | None = None,
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice or "auto"
+    _apply_provider_quirks(payload, cfg, stream=True)
     _t0 = time.time()
     _model = str(cfg.get("model") or "")
     _LOG.info("流式模型请求开始", extra=log_fields(
@@ -1210,7 +1217,11 @@ def status() -> dict:
         out["model_installed"] = any(want == m or want in m for m in models)
         if not out["model_installed"]:
             out["error"] = f"服务可达，但未安装模型 {want}（可用：{', '.join(models) or '无'}）"
-            out["hint"] = f"把「模型名」改成可用清单里的一个（如 {models[0]}），或先拉取该模型。"
+            out["hint"] = (
+                f"把「模型名」改成可用清单里的一个（如 {models[0]}），或先拉取该模型。"
+                if models else
+                "服务已连通但未返回可用模型列表，请先在模型服务侧加载目标模型后再试。"
+            )
     except (urllib.error.URLError, ValueError, KeyError, OSError) as exc:
         import traceback
         detail = traceback.format_exc()

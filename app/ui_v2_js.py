@@ -1628,9 +1628,11 @@ document.addEventListener('click', function(ev){
   }else if(el.hasAttribute('data-ov-reply')){
     mailReplyFor(Number(el.getAttribute('data-cid') || 0), el.getAttribute('data-goal') || '');
   }else if(el.hasAttribute('data-ov-decide')){
+    var dec = String(el.getAttribute('data-ov-decide') || '').trim();
+    if(dec !== 'approve' && dec !== 'reject') return;
     var ids = [];
     try{ ids = JSON.parse(el.getAttribute('data-ids') || '[]'); }catch(e){ ids = []; }
-    decidePropIds(ids, el.getAttribute('data-decision') || 'approve', el.getAttribute('data-label') || '');
+    decidePropIds(ids, dec, el.getAttribute('data-label') || '');
   }else if(el.hasAttribute('data-mail-full')){
     viewMailFullBody(el.getAttribute('data-mid') || '', Number(el.getAttribute('data-cid') || 0),
                      el.getAttribute('data-goal') || '');
@@ -3638,7 +3640,9 @@ async function hydrateInlineResumePreview(root){
     var nm = name.replace(/[\\/]/g, '_');
     var base = '/api/documents/' + did + '/file' + (nm ? '/' + encodeURIComponent(nm) : '');
     var url = await fileUrl(base + '?inline=1', 'document', {id: did, inline: true, name: name});
+    if(!card.isConnected) return;
     if(!url){
+      card.dataset.loaded = '';
       stage.innerHTML = '<div class="rp-loading">无法获取预览地址，请点击右上角「下载」查看原件</div>';
       return;
     }
@@ -3647,8 +3651,10 @@ async function hydrateInlineResumePreview(root){
       stage.innerHTML = '<div class="rp-img-wrap"><img class="resume-embed-img" src="' + esc(url) + '" alt="' + esc(name) + '"></div>';
     }else if(/\.(txt|md)$/.test(low)){
       var resp = await fetch(url);
+      if(!card.isConnected) return;
       if(resp.ok){
         var txt = await resp.text();
+        if(!card.isConnected) return;
         stage.innerHTML = '<pre class="resume-embed-text">' + esc(txt) + '</pre>';
       }else{
         stage.innerHTML = '<iframe class="resume-embed-frame" src="' + esc(url) + '" title="' + esc(name) + '"></iframe>';
@@ -3657,6 +3663,8 @@ async function hydrateInlineResumePreview(root){
       stage.innerHTML = '<iframe class="resume-embed-frame" src="' + esc(url) + '" title="' + esc(name) + '"></iframe>';
     }
   }catch(e){
+    if(!card.isConnected) return;
+    card.dataset.loaded = '';
     stage.innerHTML = '<div class="rp-loading">原件预览加载失败，可点击「新窗打开」或「下载」查看</div>';
   }
 }
@@ -3773,7 +3781,9 @@ function switchCopilotSideTab(tab){
   var isSim = (tab === 'similar');
   chat.hidden = isSim;
   sim.hidden = !isSim;
+  /* 相似候选人已是独立页签，切过去时必须确保不被旧版 .collapsed 隐藏 */
   if(isSim){
+    sim.classList.remove('collapsed');
     if(typeof hydrateAvatars === 'function') hydrateAvatars(sim);
     if(typeof avScan === 'function') setTimeout(avScan, 0);
   }
@@ -3786,6 +3796,11 @@ function switchCopilotSideTab(tab){
 function setSimilarFolded(folded){
   var box = document.getElementById('cockpitSimilar');
   if(!box) return;
+  /* 独立页签模式下不再折叠隐藏 .sim-body，防止切到「相似候选人」后整页空白 */
+  if(document.querySelector('.copilot-seg')){
+    box.classList.remove('collapsed');
+    return;
+  }
   box.classList.toggle('collapsed', !!folded);
   var b = document.getElementById('simFoldBtn');
   if(b) b.textContent = folded ? '展开' : '收起';
@@ -3811,19 +3826,31 @@ function copilotAbort(){
   COPILOT_STATE.history = [];
 }
 function _copilotCaptureState(){
-  if(!COPILOT_STATE.cid) return null;
   var box = document.getElementById('copilotResult');
-  if(!box || box.hidden) return null;
+  var input = document.getElementById('copilotInput');
+  var sim = document.getElementById('cockpitSimilar');
+  var sideTab = (sim && !sim.hidden) ? 'similar' : 'chat';
+  var draft = input ? input.value : '';
+  var hasResult = !!(COPILOT_STATE.cid && box && !box.hidden);
+  if(!hasResult){
+    if(sideTab === 'chat' && !draft) return null;
+    return {
+      cid: Number(CUR || 0),
+      hasResult: false,
+      sideTab: sideTab,
+      input: draft
+    };
+  }
   var ans = document.getElementById('copilotAnswer');
   var thread = document.getElementById('copilotThread');
   var ev = document.getElementById('copilotEvidence');
   var src = document.getElementById('copilotSource');
-  var input = document.getElementById('copilotInput');
   var fbu = document.getElementById('copilotFbUp');
   var fbd = document.getElementById('copilotFbDown');
-  var sim = document.getElementById('cockpitSimilar');
   return {
     cid: COPILOT_STATE.cid,
+    hasResult: true,
+    sideTab: sideTab,
     answer: COPILOT_STATE.answer || '',
     partial: COPILOT_STATE.partial || '',
     meta: COPILOT_STATE.meta || null,
@@ -3841,14 +3868,20 @@ function _copilotCaptureState(){
     srcClass: src ? src.className : 'copilot-source',
     srcTitle: src ? src.title : '',
     acts: (window.__COPILOT_ACTS || []).slice(),
-    input: input ? input.value : '',
+    input: draft,
     fbuOn: fbu ? fbu.classList.contains('on') : false,
-    fbdOn: fbd ? fbd.classList.contains('on') : false,
-    similarCollapsed: sim ? sim.classList.contains('collapsed') : false
+    fbdOn: fbd ? fbd.classList.contains('on') : false
   };
 }
 function _copilotRestoreState(snap){
   if(!snap || Number(snap.cid) !== Number(CUR)) return;
+  if(snap.sideTab) switchCopilotSideTab(snap.sideTab);
+  var inp0 = document.getElementById('copilotInput');
+  if(inp0 && snap.input != null){
+    inp0.value = snap.input || '';
+    if(typeof copilotGrow === 'function') copilotGrow();
+  }
+  if(snap.hasResult === false) return;
   COPILOT_STATE.cid = Number(snap.cid);
   COPILOT_STATE.answer = snap.answer || '';
   COPILOT_STATE.partial = snap.partial || '';
@@ -3885,13 +3918,10 @@ function _copilotRestoreState(snap){
     src.title = snap.srcTitle || '';
   }
   _copilotRenderActions(snap.acts || []);
-  var inp = document.getElementById('copilotInput');
-  if(inp){ inp.value = snap.input || ''; if(typeof copilotGrow === 'function') copilotGrow(); }
   var fbu = document.getElementById('copilotFbUp');
   if(fbu) fbu.classList.toggle('on', !!snap.fbuOn);
   var fbd = document.getElementById('copilotFbDown');
   if(fbd) fbd.classList.toggle('on', !!snap.fbdOn);
-  setSimilarFolded(!!snap.similarCollapsed);
 }
 function _copilotRenderActions(items){
   var box = document.getElementById('copilotResult');
@@ -3949,8 +3979,7 @@ async function copilotRun(cid, action, question){
   cid = Number(cid);
   if(!cid) return;
   setPoolListCollapsed(true);
-  /* 开始 AI 对话时自动收起下方相似候选人，把完整高度让给副驾结果 */
-  setSimilarFolded(true);
+  switchCopilotSideTab('chat');
   if(COPILOT_STATE.ctrl){ try{ COPILOT_STATE.ctrl.abort(); }catch(e){} }
   /* 切换候选人时清空旧多轮会话；同一候选人连续追问自动承接上文 */
   if(Number(COPILOT_STATE.cid || 0) !== cid){
@@ -4206,11 +4235,15 @@ function copilotAsk(cid){
   copilotRun(cid, 'custom', q);
 }
 function copilotClose(){
-  if(COPILOT_STATE.ctrl){ try{ COPILOT_STATE.ctrl.abort(); }catch(e){} }
-  COPILOT_STATE.ctrl = null;
-  COPILOT_STATE.seq += 1;
+  copilotAbort();
+  COPILOT_STATE.partial = '';
+  COPILOT_STATE.source = '';
+  window.__COPILOT_ACTS = [];
   var box = document.getElementById('copilotResult');
-  if(box) box.hidden = true;
+  if(box){
+    box.hidden = true;
+    box.classList.remove('is-running');
+  }
   var _closeEmpty = document.getElementById('copilotEmpty');
   if(_closeEmpty) _closeEmpty.hidden = false;
   var thread = document.getElementById('copilotThread');
@@ -4219,10 +4252,8 @@ function copilotClose(){
   if(_ci){ _ci.value = ''; if(typeof copilotGrow === 'function') copilotGrow(); }
   var ans = document.getElementById('copilotAnswer');
   if(ans) ans.innerHTML = '';
+  _copilotRenderActions([]);
   _copilotRenderEvidence([]);
-  COPILOT_STATE.partial = '';
-  var _cb = document.getElementById('copilotResult');
-  if(_cb) _cb.classList.remove('is-running');
   var _csb = document.getElementById('copilotStopBtn');
   if(_csb) _csb.hidden = true;
   setSimilarFolded(false);
@@ -4406,6 +4437,7 @@ function renderSimilarTray(){
         (ready ? '✓ ' : '') + esc(SIM_NAMES[id] || ('#' + id)) + ' ×</button>';
     }).join('');
 }
+var SIM_REQ_SEQ = 0;
 async function toggleSimilarPin(id){
   id = Number(id);
   if(!id) return;
@@ -4414,24 +4446,26 @@ async function toggleSimilarPin(id){
     removeSimilarPin(id);
     return;
   }
-  if(SIM_PINS.length >= COMPARE_MAX){
-    toast('最多挂起 ' + COMPARE_MAX + ' 人', 'warn'); return;
+  var curNeedsAdd = (MODE === 'detail' && CUR && CUR_DETAIL && COMPARE_IDS.indexOf(Number(CUR)) < 0) ? 1 : 0;
+  var projected = COMPARE_IDS.length + (COMPARE_IDS.indexOf(id) < 0 ? 1 : 0) + curNeedsAdd;
+  if(SIM_PINS.length >= COMPARE_MAX || projected > COMPARE_MAX){
+    toast('最多同时打开 ' + COMPARE_MAX + ' 份对比档案', 'warn'); return;
   }
   SIM_PINS.push(id);
   if(SIM_DATA[id] || SIM_LOADING[id]){
+    if(SIM_DATA[id]) _mountPinned(id, SIM_DATA[id]);
     renderSimilarList();
     renderSimilarTray();
     return;
   }
-  /* 最初逻辑：点卡片只在后台“打开”档案：取回完整数据放到 SIM_DATA，
-     加入顶部固定档案页签池，但不切换当前打开的候选人、不重画当前详情；
-     HR 想看时再点顶部页签。 */
-  SIM_LOADING[id] = true;
+  /* 点卡片只在后台打开档案：加入顶部页签池但不切换当前候选人。 */
+  var token = ++SIM_REQ_SEQ;
+  SIM_LOADING[id] = token;
   renderSimilarList();
   renderSimilarTray();
   var d = await api('/api/candidates/' + id);
+  if(SIM_LOADING[id] !== token) return;
   delete SIM_LOADING[id];
-  /* 加载期间已移出，不要再把档案偷偷挂回对比页签池 */
   if(SIM_PINS.indexOf(id) < 0){
     if(document.getElementById('simList')){ renderSimilarList(); renderSimilarTray(); }
     return;
@@ -4452,15 +4486,29 @@ async function toggleSimilarPin(id){
 function removeSimilarPin(id){
   id = Number(id);
   SIM_PINS = SIM_PINS.filter(function(x){ return Number(x) !== id; });
-  /* 只从后台页签池移除；若当前正在看的就是他，回到列表里剩下的第一个。 */
   var wasActive = Number(COMPARE_ACTIVE) === id;
   COMPARE_IDS = COMPARE_IDS.filter(function(x){ return Number(x) !== id; });
   delete COMPARE_DATA[id];
   delete SIM_DATA[id];
   delete SIM_LOADING[id];
-  if(wasActive && COMPARE_IDS.length){
+  if(COMPARE_IDS.length <= 1 && MODE === 'detail'){
+    /* 仅剩当前人一人时，清理顶部页签条避免残留死标签 */
+    var keepId = COMPARE_IDS[0];
+    COMPARE_IDS = [];
+    COMPARE_DATA = {};
+    COMPARE_ACTIVE = null;
+    var oldTabs = document.querySelector('.pinned-tabs');
+    if(oldTabs) oldTabs.remove();
+    if(wasActive && keepId) pick(keepId);
+  }else if(wasActive && COMPARE_IDS.length){
     COMPARE_ACTIVE = Number(COMPARE_IDS[0]);
     openPinnedProfile(COMPARE_ACTIVE);
+  }else{
+    var tabs = document.querySelector('.pinned-tabs');
+    if(tabs){
+      if(COMPARE_IDS.length) tabs.outerHTML = pinnedTabsHtml();
+      else tabs.remove();
+    }
   }
   renderSimilarList();
   renderSimilarTray();
@@ -4478,10 +4526,12 @@ function _wrapCockpit(box, d){
   box.appendChild(main);
   box.appendChild(side);
   box.classList.add('cockpit-on');
-  /* 点击右侧栏任意区域（页签、标题、按钮、空白、卡片、输入框）都自动收起左侧候选人名单，
-     把更多横向空间让给当前档案和 AI 助手。 */
-  side.addEventListener('click', function(){
-    if(typeof setPoolListCollapsed === 'function') setPoolListCollapsed(true);
+  /* 点击右侧栏交互控件时收起左侧候选人名单，让出横向阅读空间。 */
+  side.addEventListener('click', function(ev){
+    var t = ev.target;
+    if(t && t.closest && t.closest('button, input, textarea, .sim-item, .copilot-act')){
+      if(typeof setPoolListCollapsed === 'function') setPoolListCollapsed(true);
+    }
   });
   var sideIn = side.querySelector('.cockpit-side-in');
   if(sideIn){
@@ -4489,7 +4539,6 @@ function _wrapCockpit(box, d){
       var t = ev.target;
       if(t && (t.id === 'copilotInput' || (t.closest && t.closest('.copilot-ask')))){
         setPoolListCollapsed(true);
-        setSimilarFolded(true);
       }
     });
   }
@@ -4709,7 +4758,12 @@ function bindDetail(d){
   if(tierSel){
     tierSel.addEventListener('change', function(){
       var v = tierSel.value;
-      if(!d.application_id){ toast('这条投递还没记录，无法改档'); tierSel.value = d.tier_final || d.tier_suggested || ''; return; }
+      if(!d.application_id){
+        toast('这条投递还没记录，无法改档');
+        tierSel.value = d.tier_final || d.tier_suggested || '';
+        if(typeof syncMetaSelect === 'function') syncMetaSelect('tierSel');
+        return;
+      }
       if(!v || v === (d.tier_final || d.tier_suggested || '')) return;
       setTier(d.application_id, v);
     });
@@ -4725,50 +4779,63 @@ function bindDetail(d){
   var jobSel = document.getElementById('jobSel');
   if(jobSel){
     jobSel.addEventListener('change', async function(){
+      var targetCid = Number(d.id);
       var jid = Number(jobSel.value || 0);
       var app0 = (d.applications || [])[0] || {};
       var curJid = Number(app0.job_id || d.job_id || 0);
       if(!jid || jid === curJid) return;
-      if(!d.application_id){ toast('这条投递还没有编号，无法归岗'); jobSel.value = curJid ? String(curJid) : ''; return; }
-      /* 先把其它字段未落盘的自动保存刷掉，避免归岗后的档案刷新撞上未保存修改提示。 */
+      if(!d.application_id){
+        toast('这条投递还没有编号，无法归岗');
+        jobSel.value = curJid ? String(curJid) : '';
+        if(typeof syncMetaSelect === 'function') syncMetaSelect('jobSel');
+        return;
+      }
       if(typeof _flushAutoSave === 'function'){ try{ await _flushAutoSave(); }catch(e){} }
+      if(Number(CUR) !== targetCid) return;
       var _jobBtn = jobSel.closest && jobSel.closest('.metaselect')
         ? jobSel.closest('.metaselect').querySelector('.metabtn') : null;
       jobSel.disabled = true;
       if(_jobBtn) _jobBtn.disabled = true;
       if(typeof closeMetaSelects === 'function') closeMetaSelects();
       try{
-        var r = await api('/api/candidates/' + d.id + '/assign-job', {
+        var r = await api('/api/candidates/' + targetCid + '/assign-job', {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({job_id: jid})
         });
         if(r && r.__err){
           toast(r.__err, 'danger');
-          jobSel.value = curJid ? String(curJid) : '';
-          if(typeof syncMetaSelect === 'function') syncMetaSelect('jobSel');
-          jobSel.disabled = false;
-          if(_jobBtn) _jobBtn.disabled = false;
+          if(Number(CUR) === targetCid){
+            jobSel.value = curJid ? String(curJid) : '';
+            if(typeof syncMetaSelect === 'function') syncMetaSelect('jobSel');
+          }
           return;
         }
+        if(Number(CUR) !== targetCid) return;
         await refreshDetailKeepCockpit();
         showSaveOk();
-        if(r && r.analysis_queued) watchAssignAnalysis(d.id, r.application_id);
+        if(r && r.analysis_queued) watchAssignAnalysis(targetCid, r.application_id);
       }catch(e){
-        jobSel.value = curJid ? String(curJid) : '';
-        if(typeof syncMetaSelect === 'function') syncMetaSelect('jobSel');
-        jobSel.disabled = false;
-        if(_jobBtn) _jobBtn.disabled = false;
+        if(Number(CUR) === targetCid){
+          jobSel.value = curJid ? String(curJid) : '';
+          if(typeof syncMetaSelect === 'function') syncMetaSelect('jobSel');
+        }
         toast('岗位调整失败：' + ((e && e.message) || e), 'danger');
+      }finally{
+        if(jobSel.isConnected) jobSel.disabled = false;
+        if(_jobBtn && _jobBtn.isConnected) _jobBtn.disabled = false;
       }
     });
   }
-  /* 「推进初筛通过」：新收简历的默认动作（点一下就到初筛通过）。
-   目标阶段取配置里的第二个（初筛通过），不写死字符串。 */
+  /* 「推进初筛通过」：新收简历的默认动作（点一下就到初筛通过）。 */
 var adv = document.getElementById('btnAdv');
 if(adv){
-  adv.addEventListener('click', function(){
+  adv.addEventListener('click', async function(){
     adv.disabled = true;
-    setStage(d.application_id, (STAGE_CFG.order || [])[1] || '初筛通过');
+    try{
+      await setStage(d.application_id, (STAGE_CFG.order || [])[1] || '初筛通过');
+    }finally{
+      if(adv.isConnected) adv.disabled = false;
+    }
   });
 }
 var rv = document.getElementById('btnReview');
@@ -4884,28 +4951,27 @@ function watchListAnalysis(){
   }, 5000);
 }
 async function setTier(aid, tier){
+  var targetCid = CUR_DETAIL ? Number(CUR_DETAIL.id) : Number(CUR || 0);
   var _tierSel0 = document.getElementById('tierSel');
   var _prevTier = (CUR_DETAIL && (CUR_DETAIL.tier_final || CUR_DETAIL.tier_suggested)) || '';
   var r = await api('/api/applications/' + aid + '/tier',
     {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({tier: tier})});
   if(r.__err){
     toast(r.__err);
-    if(_tierSel0){
+    if(targetCid && Number(CUR) === targetCid && _tierSel0 && _tierSel0.isConnected){
       _tierSel0.value = _prevTier;
       if(typeof syncMetaSelect === 'function') syncMetaSelect('tierSel');
     }
     return;
   }
-  /* 只刷新列表，不重建详情：重建会把用户正在看的页签和滚动位置全部冲掉。 */
-  if(CUR_DETAIL){
-    CUR_DETAIL.tier_final = tier;
-    CUR_DETAIL.tier_effective = tier;
-    var _tierSel = document.getElementById('tierSel');
-    if(_tierSel){ _tierSel.value = tier; if(typeof syncMetaSelect === 'function') syncMetaSelect('tierSel'); }
-    var _sideTier = document.querySelector('.cockpit-side .chipl');
-    if(_sideTier) _sideTier.textContent = tier + ' 档';
-    syncListCandidate(CUR_DETAIL.id, {tier_final: tier, tier_effective: tier});
-  }
+  if(targetCid) syncListCandidate(targetCid, {tier_final: tier, tier_effective: tier});
+  if(!CUR_DETAIL || Number(CUR_DETAIL.id) !== targetCid) return;
+  CUR_DETAIL.tier_final = tier;
+  CUR_DETAIL.tier_effective = tier;
+  var _tierSel = document.getElementById('tierSel');
+  if(_tierSel){ _tierSel.value = tier; if(typeof syncMetaSelect === 'function') syncMetaSelect('tierSel'); }
+  var _sideTier = document.querySelector('.cockpit-side .chipl');
+  if(_sideTier) _sideTier.textContent = tier + ' 档';
   var _tierBtn = document.querySelector('.metaselect[data-for="tierSel"] .metabtn');
   pulse(_tierBtn || document.getElementById('tierSel'));
   showSaveOk();
@@ -5059,18 +5125,16 @@ function attachHint(inputId, values){
 }
 async function setReview(aid, undo){
   if(!aid){ toast('这条投递还没有编号', 'warn'); return; }
+  var targetCid = Number(CUR || 0);
   var r = await api('/api/applications/' + aid + '/review', {method:'POST',
     headers:{'Content-Type':'application/json'}, body: JSON.stringify({undo: !!undo})});
   if(r.__err){ toast(r.__err, 'danger'); return; }
+  if(targetCid && Number(CUR) !== targetCid) return;
   await refreshDetailKeepCockpit();
   showSaveOk();
 }
 async function setStage(aid, stage){
-  /* 手工推进到「已发放offer」时**先确认一次**（2026-10-28）。
-     在系统里发录用函会自动写「录用函发出时间」并推进阶段；但如果录用函是
-     线下发的（纸质/别的邮箱），HR 只能手动改阶段 —— 这时档案上没有任何
-     录用函记录，而"录用函发送时间"是后面所有时限的起算点，漏了会影响后续。
-     不拦死，只让人确认一次；确认后照常推进并留审计。 */
+  var targetCid = Number(CUR || 0);
   var cur = CUR_DETAIL || {};
   if(stage === '已发放offer' && !cur.offer_sent_at){
     var ok = await askConfirm({
@@ -5080,10 +5144,12 @@ async function setStage(aid, stage){
             '「面试与录用 → 录用函发出」里补上日期。\n\n仍要推进到「已发放offer」吗？',
       okText: '继续推进', cancelText: '先去补记录'});
     if(!ok) return;
+    if(targetCid && Number(CUR) !== targetCid) return;
   }
   var r = await api('/api/applications/' + aid + '/stage',
     {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({stage: stage})});
   if(r.__err){ toast(r.__err); return; }
+  if(targetCid && Number(CUR) !== targetCid) return;
   await refreshDetailKeepCockpit();
   pulse(document.querySelector('.dhead-act .btn'));
   showSaveOk();
@@ -7591,7 +7657,10 @@ function setView(v, fromHash){
       try{ history.replaceState(null, '', want); }catch(e){ location.hash = '#' + v; }
     }
   }
-  document.body.className = 'v-' + v;
+  Array.prototype.slice.call(document.body.classList).forEach(function(cls){
+    if(cls.indexOf('v-') === 0) document.body.classList.remove(cls);
+  });
+  document.body.classList.add('v-' + v);
   /* ⚠️ 不能用 id.slice(0,-4) 反推视图名 —— 'archView' 去掉 4 个字符是 'arch'，
      而视图名是 'archive'，对不上 → 归档页永远不显示。
      用显式映射，别耍小聪明。 */
@@ -8648,22 +8717,25 @@ function stageRing(st, opts){
   if(!total) return '<div class="hint">投递进度：暂无（还没有投递）</div>';
   var R = 30, CIRC = 2 * Math.PI * R, acc = 0;
   var arcs = segs.filter(function(x){ return x[1] > 0; }).map(function(x){
-    var k = x[0], v = x[1], color = x[2];
+    var k = String(x[0] || ''), v = x[1];
+    var color = /^#[0-9a-fA-F]{3,8}$/.test(String(x[2] || '')) ? x[2] : '#64748b';
     var len = CIRC * v / total;
     var el = '<circle class="td-seg" r="' + R + '" cx="38" cy="38" fill="none" ' +
       'stroke="' + color + '" stroke-width="15" ' +
       'stroke-dasharray="' + len + ' ' + (CIRC - len) + '" stroke-dashoffset="' + (-acc) + '" ' +
-      'transform="rotate(-90 38 38)" onclick="anaPickStage(\'' + k + '\')">' +
-      '<title>' + k + '：' + v + ' 人 —— 点击筛选</title></circle>';
+      'transform="rotate(-90 38 38)" onclick="anaPickStage(' + esc(JSON.stringify(k)) + ')">' +
+      '<title>' + esc(k) + '：' + v + ' 人 —— 点击筛选</title></circle>';
     acc += len;
     return el;
   }).join('');
   /* 图例只列**有人的阶段**：0 人的阶段留在环里没有意义，还会让右侧待办
      看起来比左侧短一截（业务方 2026-11-04）。 */
   var legend = segs.filter(function(x){ return x[1] > 0; }).map(function(x){
-    return '<div class="lgitem" onclick="anaPickStage(\'' + x[0] + '\')" ' +
-      'title="' + x[0] + '：' + x[1] + ' 人 —— 点击筛选">' +
-      '<i style="background:' + x[2] + '"></i><span>' + x[0] + '</span><b class="num">' + x[1] + '</b></div>';
+    var k = String(x[0] || '');
+    var color = /^#[0-9a-fA-F]{3,8}$/.test(String(x[2] || '')) ? x[2] : '#64748b';
+    return '<div class="lgitem" onclick="anaPickStage(' + esc(JSON.stringify(k)) + ')" ' +
+      'title="' + esc(k) + '：' + x[1] + ' 人 —— 点击筛选">' +
+      '<i style="background:' + color + '"></i><span>' + esc(k) + '</span><b class="num">' + x[1] + '</b></div>';
   }).join('');
   return '<div class="tier-donut">' +
     '<svg width="' + (o.size || 142) + '" height="' + (o.size || 142) + '" viewBox="0 0 76 76" role="img" ' +
@@ -15077,30 +15149,46 @@ async function uploadChatFile(file){
   }
   _uploadSet(card, '已上传，后台解析中…', 8, 'running');
   var started = Date.now();
+  var pollBusy = false, errCount = 0;
   var poll = setInterval(async function(){
-    var t = await api('/api/tasks/' + encodeURIComponent(j.task_id));
-    if(!t || t.__err) return;
-    var sec = Math.round((Date.now() - started) / 1000);
-    if(t.status === 'running'){
-      _uploadSet(card, (t.message || '正在解析…') + ' ' + sec + 's',
-                 t.percent || 12, 'running');
-      return;
-    }
-    clearInterval(poll);
-    card._done = true;
-    if(t.status === 'done'){
-      var res = t.result || {};
-      var who = _uploadSummary(res);
-      _uploadSet(card, (who ? (who + ' · ') : '已解析 · ') + '未入库', 100, 'done');
-      _uploadRemember(card._att, j.stored || sendName, 'done', who,
-                      {token: j.token || '', text: String(res.text || ''),
-                       parse_ok: !!res.parse_ok, approved: false});
-      toast('已解析（未入库）：' + display, 'ok');
-    } else {
-      _uploadSet(card, '解析失败：' + (t.message || '未知错误'), 100, 'error');
-      _uploadRemember(card._att, j.stored || sendName, 'error', t.message || '',
-                      {token: j.token || '', approved: false});
-      toast('解析失败：' + display, 'danger');
+    if(pollBusy) return;
+    if(!card || !card.isConnected){ clearInterval(poll); return; }
+    pollBusy = true;
+    try{
+      var t = await api('/api/tasks/' + encodeURIComponent(j.task_id));
+      if(!t || t.__err){
+        errCount += 1;
+        if(errCount >= 5){
+          clearInterval(poll);
+          _uploadSet(card, '解析状态查询中断，请稍后重试', 100, 'error');
+        }
+        return;
+      }
+      errCount = 0;
+      var sec = Math.round((Date.now() - started) / 1000);
+      if(t.status === 'running'){
+        _uploadSet(card, (t.message || '正在解析…') + ' ' + sec + 's',
+                   t.percent || 12, 'running');
+        return;
+      }
+      clearInterval(poll);
+      card._done = true;
+      if(t.status === 'done'){
+        var res = t.result || {};
+        var who = _uploadSummary(res);
+        _uploadSet(card, (who ? (who + ' · ') : '已解析 · ') + '未入库', 100, 'done');
+        _uploadRemember(card._att, j.stored || sendName, 'done', who,
+                        {token: j.token || '', text: String(res.text || ''),
+                         parse_ok: !!res.parse_ok, approved: false});
+        toast('已解析（未入库）：' + display, 'ok');
+      } else {
+        _uploadSet(card, '解析失败：' + (t.message || '未知错误'), 100, 'error');
+        _uploadRemember(card._att, j.stored || sendName, 'error', t.message || '',
+                        {token: j.token || '', approved: false});
+        toast('解析失败：' + display, 'danger');
+      }
+    }finally{
+      pollBusy = false;
     }
   }, 1200);
 }
@@ -18174,9 +18262,9 @@ function onEditorPaste(ev){
     return false;
   }
   ev.preventDefault();
-  const box = document.createElement('div');
-  box.innerHTML = html;
-  box.querySelectorAll('script,style,meta,link,iframe').forEach(n => n.remove());
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const box = parsed.body;
+  box.querySelectorAll('script,style,meta,link,iframe,svg,math,object,embed,form').forEach(n => n.remove());
   box.querySelectorAll('*').forEach(n => {
     [...n.attributes].forEach(a => {
       const keep = (n.tagName === 'TD' || n.tagName === 'TH') &&
@@ -18186,7 +18274,7 @@ function onEditorPaste(ev){
   });
   const hadTable = !!box.querySelector('table');
   const frag = document.createDocumentFragment();
-  while (box.firstChild) frag.appendChild(box.firstChild);
+  while (box.firstChild) frag.appendChild(document.importNode(box.firstChild, true)), box.firstChild.remove();
   const sel = window.getSelection();
   if (sel && sel.rangeCount){
     const r = sel.getRangeAt(0);

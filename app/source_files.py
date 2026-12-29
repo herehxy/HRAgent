@@ -53,6 +53,33 @@ def free_path(folder: str, name: str) -> str:
     return path
 
 
+_FORBIDDEN_FILENAMES = {"首次登录密码.txt"}
+_SENSITIVE_ROOTS = ("/etc", "/proc", "/sys", "/dev", "/root", "/boot", "/private/etc")
+
+
+def _same_or_under(path: str, root: str) -> bool:
+    p = os.path.normcase(os.path.realpath(path))
+    r = os.path.normcase(os.path.realpath(root))
+    return p == r or p.startswith(r + os.sep)
+
+
+def validate_source_dir(folder: str) -> str:
+    """校验来源目录边界：禁止指向 CONFIG_DIR、DATA_DIR 根、程序根或系统敏感目录。"""
+    real = os.path.realpath(folder)
+    norm = os.path.normcase(real)
+    data_root = os.path.normcase(os.path.realpath(DATA_DIR))
+    base_root = os.path.normcase(os.path.realpath(BASE))
+    cfg_root = os.path.realpath(_paths.CONFIG_DIR)
+    if norm == data_root or norm == base_root:
+        raise SourceFileError("来源目录不能直接指向数据根目录或程序根目录，请指定子目录（如 data/resumes）", 403)
+    if _same_or_under(real, cfg_root):
+        raise SourceFileError("来源目录不能指向配置目录 config/", 403)
+    for bad in _SENSITIVE_ROOTS:
+        if os.name != "nt" and _same_or_under(real, bad):
+            raise SourceFileError("来源目录不能指向系统敏感目录", 403)
+    return real
+
+
 def source_dir() -> str:
     cfg = mb.load_config()
     return os.path.realpath(mb.resolve_dir(cfg.get("folder_dir") or RESUME_DIR))
@@ -64,9 +91,11 @@ def source_file_path(name: str) -> str:
     base = os.path.basename(raw)
     if not raw or base != raw or base.startswith(".") or "/" in raw or "\\" in raw:
         raise SourceFileError("文件名不合法", 400)
+    if base in _FORBIDDEN_FILENAMES:
+        raise SourceFileError("受保护的系统文件不允许访问", 403)
     if not base.lower().endswith(tuple(parse_mod.SUPPORTED)):
         raise SourceFileError(f"不支持预览/下载该类型：{base}", 400)
-    folder = source_dir()
+    folder = validate_source_dir(source_dir())
     real = os.path.realpath(os.path.join(folder, base))
     if os.path.dirname(real) != folder:
         raise SourceFileError("文件不在允许的来源目录内，已拒绝", 403)

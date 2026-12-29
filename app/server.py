@@ -321,12 +321,14 @@ def _is_loopback_host(host: str | None) -> bool:
 def _is_local_host(host: str | None) -> bool:
     if not host:
         return False
-    # 去掉端口
-    h = host.split(":", 1)[0].lower() if not host.startswith("[") else host.lower()
-    if h.startswith("[") and h.endswith("]"):
-        h = h[1:-1]
-    else:
-        h = host.rsplit(":", 1)[0].lower()
+    raw = host.strip().lower()
+    if raw in _LOCAL_HOSTS or raw in _ALLOWED_HOSTS:
+        return True
+    try:
+        parsed = urllib.parse.urlsplit(f"//{raw}")
+        h = (parsed.hostname or "").lower()
+    except ValueError:
+        h = ""
     return h in _LOCAL_HOSTS or h in _ALLOWED_HOSTS
 
 
@@ -397,15 +399,15 @@ _PROGRESS_LAST: dict[str, float] = {}
 
 def _persist_progress(tid: str, *, force: bool = False) -> None:
     """把 server 侧任务快照节流落库；失败不影响任务本身。"""
+    now_t = _time.time()
     with _PROGRESS_LOCK:
         p = dict(_PROGRESS.get(tid) or {})
+        if not p:
+            return
         last = _PROGRESS_LAST.get(tid, 0.0)
-    if not p:
-        return
-    now_t = _time.time()
-    if not force and now_t - last < 1.0:
-        return
-    _PROGRESS_LAST[tid] = now_t
+        if not force and now_t - last < 1.0:
+            return
+        _PROGRESS_LAST[tid] = now_t
     data = {k: v for k, v in p.items()
             if k not in ("title", "total", "done", "failed", "status", "message",
                          "started_at", "kind", "meta")}
@@ -848,7 +850,7 @@ def index_v1() -> Response:
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     resp.headers["Pragma"] = "no-cache"
     resp.headers["Expires"] = "0"
-    return resp
+    return _harden_page_headers(resp)
 
 
 @app.get("/v2", response_class=HTMLResponse)
@@ -930,44 +932,49 @@ def login_bg():
     raise HTTPException(status_code=404, detail="背景图未随包分发")
 
 
-@app.get("/api/login-hint")
-def api_login_hint(request: Request) -> dict:
-    """登录页要显示的提示。**不需要鉴权** —— 未登录时就要能读到它。
+_SEED_USERS_READY: set[str] = set()
+_SEED_USERS_LOCK = threading.Lock()
 
-    只暴露两件事：有没有账号、默认密码是不是还没改。
-    **绝不返回账号名列表**（那等于给暴力破解指路）；只给"首个管理员账号名"，
-    而且只在"密码还是默认值"时给 —— 一旦改过密码，这条提示就没意义了，
-    直接不返回（`first_run=False`）。
-    """
-    conn = db.connect(DB_PATH)
-    try:
+
+def _ensure_seed_users_once(conn) -> None:
+    key = os.path.realpath(DB_PATH)
+    if key in _SEED_USERS_READY:
+        return
+    with _SEED_USERS_LOCK:
+        if key in _SEED_USERS_READY:
+            return
         try:
             auth.ensure_seed_users(conn)
         except Exception as exc:                         # noqa: BLE001
             print(f"[login-hint] 初始化种子账号失败：{exc}", file=sys.stderr)
-        users = db.list_users(conn)
-        if not users:
+        _SEED_USERS_READY.add(key)
+
+
+@app.get("/api/login-hint")
+def api_login_hint(request: Request) -> dict:
+    """登录页要显示的提示。**不需要鉴权** —— 未登录时就要能读到它。
+
+    只读数据库状态字段，绝不在未鉴权 GET 里反复执行昂贵的 scrypt 哈希。
+    """
+    conn = db.connect(DB_PATH)
+    try:
+        _ensure_seed_users_once(conn)
+        cnt_row = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
+        if not cnt_row or not cnt_row["n"]:
             return {"first_run": True, "username": "",
                     "hint": "还没有任何账号。请用管理员账号首次登录以完成初始化。"}
-        # 找出仍需首次改密的启用账号。**不再回显密码**：Host 头是客户端
-        # 可控的，任何“仅本机”判断都可能被伪造；首次密码只通过
-        # 部署日志/管理员渠道传递。
-        from .crypto import verify_password as _verify
-        for u in users:
-            if not u.get("active"):
-                continue
-            full = db.get_user(conn, u["username"]) or {}
-            if full.get("must_change_password") or (
-                    full.get("password_hash")
-                    and _verify(auth.DEFAULT_PASSWORD, full["password_hash"], full["salt"])):
-                return {
-                    "first_run": True,
-                    "username": "",
-                    "hint": ("首次使用\n"
-                             "初始密码请查看首次登录密码文件"
-                             "（数据目录 data/首次登录密码.txt）或首次部署日志\n"
-                             "（登录后必须修改初始密码）"),
-                }
+        must_row = conn.execute(
+            "SELECT 1 FROM users WHERE active = 1 AND must_change_password = 1 LIMIT 1"
+        ).fetchone()
+        if must_row:
+            return {
+                "first_run": True,
+                "username": "",
+                "hint": ("首次使用\n"
+                         "初始密码请查看首次登录密码文件"
+                         "（数据目录 data/首次登录密码.txt）或首次部署日志\n"
+                         "（登录后必须修改初始密码）"),
+            }
         return {"first_run": False, "username": "", "hint": ""}
     finally:
         conn.close()
@@ -990,9 +997,9 @@ def api_login(req: LoginReq, request: Request) -> dict:
     key = _login_key(request, req.username)
     now = time.time()
     with _LOGIN_LOCK:
-        if len(_LOGIN_FAILS) > 200:            # 防止随机用户名把字典撑大
+        if len(_LOGIN_FAILS) > 200:            # 防止随机用户名把字典撑大；已过期的锁定条目也要回收
             for _k, (_n, _until) in list(_LOGIN_FAILS.items()):
-                if _n < _LOGIN_MAX_FAILS and _until < now:
+                if _until < now:
                     _LOGIN_FAILS.pop(_k, None)
         fails, until = _LOGIN_FAILS.get(key, (0, 0.0))
         if fails >= _LOGIN_MAX_FAILS and until > now:
@@ -1004,9 +1011,16 @@ def api_login(req: LoginReq, request: Request) -> dict:
         auth.ensure_seed_users(conn)
         r = auth.authenticate(conn, req.username, req.password)
         if not r:
+            fail_now = time.time()
             with _LOGIN_LOCK:
-                fails = fails + 1 if fails < _LOGIN_MAX_FAILS else _LOGIN_MAX_FAILS
-                _LOGIN_FAILS[key] = (fails, now + (_LOGIN_LOCK_SECONDS if fails >= _LOGIN_MAX_FAILS else 0))
+                cur_fails, cur_until = _LOGIN_FAILS.get(key, (0, 0.0))
+                if cur_fails >= _LOGIN_MAX_FAILS and cur_until <= fail_now:
+                    cur_fails = 0
+                new_fails = min(_LOGIN_MAX_FAILS, cur_fails + 1)
+                _LOGIN_FAILS[key] = (
+                    new_fails,
+                    fail_now + (_LOGIN_LOCK_SECONDS if new_fails >= _LOGIN_MAX_FAILS else 0),
+                )
             raise HTTPException(status_code=401, detail="用户名或密码错误")
         with _LOGIN_LOCK:
             _LOGIN_FAILS.pop(key, None)
@@ -6102,8 +6116,10 @@ def api_source_file(name: str, inline: int = 0, ticket: str | None = None,
                      "", base, s["username"], s["role"])
     finally:
         conn.close()
+    ext = os.path.splitext(base)[1].lower()
+    disp = "inline" if (inline and ext in _INLINE_SAFE) else "attachment"
     return FileResponse(_paths.long_path(real), filename=base,
-                        content_disposition_type="inline" if inline else "attachment",
+                        content_disposition_type=disp,
                         media_type=_mime_of(base),
                         headers=_FILE_SAFE_HEADERS)
 
@@ -6447,7 +6463,7 @@ def api_search_similar(candidate_id: int, top_k: int = 5,
         # 相似卡片头像：只为**已经抽好照片**的候选人下发签名 URL；还没抽的
         # 不在这里触发懒抽（避免打开一个人就塞 5 个 PDF 抽图任务），前端回退首字。
         for _it in r["results"]:
-            _ap = str(_it.get("avatar_path") or "").strip()
+            _ap = str(_it.pop("avatar_path", None) or "").strip()
             try:
                 _cid = int(_it.get("candidate_id") or 0)
             except (TypeError, ValueError):
@@ -6567,8 +6583,11 @@ _CHAT_RUN_CANCELS: dict[str, threading.Event] = {}
 _CHAT_RUN_IDS: dict[str, str] = {}
 
 
+_CHAT_RUN_OWNERS: dict[str, str] = {}
+
+
 def _chat_acquire(session_id: str, cancel: threading.Event | None = None,
-                  wait_cancelled: float = 2.0) -> None:
+                  wait_cancelled: float = 2.0, owner: str = "") -> None:
     sid = str(session_id or "")
     deadline = time.time() + max(0.0, wait_cancelled)
     while True:
@@ -6577,6 +6596,8 @@ def _chat_acquire(session_id: str, cancel: threading.Event | None = None,
                 _CHAT_RUN_ACTIVE.add(sid)
                 if cancel is not None:
                     _CHAT_RUN_CANCELS[sid] = cancel
+                if owner:
+                    _CHAT_RUN_OWNERS[sid] = str(owner)
                 return
             old = _CHAT_RUN_CANCELS.get(sid)
             was_cancelled = bool(old is not None and old.is_set())
@@ -6594,11 +6615,15 @@ def _chat_release(session_id: str) -> None:
         _CHAT_RUN_ACTIVE.discard(sid)
         _CHAT_RUN_CANCELS.pop(sid, None)
         _CHAT_RUN_IDS.pop(sid, None)
+        _CHAT_RUN_OWNERS.pop(sid, None)
 
 
-def _chat_cancel(session_id: str) -> bool:
+def _chat_cancel(session_id: str, *, requester: str = "", is_admin: bool = False) -> bool:
     sid = str(session_id or "")
     with _CHAT_RUN_LOCK:
+        owner = _CHAT_RUN_OWNERS.get(sid, "")
+        if owner and requester and not is_admin and owner != requester:
+            raise HTTPException(status_code=403, detail="无权停止其他账号正在生成的会话")
         ev = _CHAT_RUN_CANCELS.get(sid)
         rid = _CHAT_RUN_IDS.get(sid)
     if ev is not None:
@@ -6695,14 +6720,17 @@ def api_agent_chat_stream(req: ChatReq,
         _cid = re.sub(r"[^A-Za-z0-9_-]", "", str(req.session_id))[:64]
         if _cid:
             ctx.session_id = _cid
-    _chat_acquire(ctx.session_id)
+    cancel = threading.Event()
+    _chat_acquire(ctx.session_id, cancel, owner=s["username"])
     try:
         _begin_agent_run(ctx, req.message)
+        with _CHAT_RUN_LOCK:
+            if getattr(ctx, "run_id", None):
+                _CHAT_RUN_IDS[ctx.session_id] = str(ctx.run_id)
     except Exception:
         _chat_release(ctx.session_id)
         raise
     q: queue.Queue = queue.Queue()
-    cancel = threading.Event()
 
     _live_answer = {"text": ""}
 
@@ -7033,7 +7061,9 @@ def api_candidate_copilot_stop(cid: int, req: CopilotStopReq,
     s = _session(x_tp_token, x_tp_role)
     require(s, "chat")
     sid = re.sub(r"[^A-Za-z0-9_-]", "", str(req.session_id or ""))[:64]
-    cancelled = _chat_cancel(sid) if sid else False
+    cancelled = _chat_cancel(
+        sid, requester=s["username"], is_admin=(s.get("role") == "admin")
+    ) if sid else False
     return {"ok": True, "cancelled": cancelled}
 
 
@@ -7045,7 +7075,7 @@ def api_candidate_copilot_stream(cid: int, req: CopilotReq,
     require(s, "chat")
     ctx, prompt, context, meta, action, hist = _copilot_prepare(cid, req, s)
     cancel = threading.Event()
-    _chat_acquire(ctx.session_id, cancel)
+    _chat_acquire(ctx.session_id, cancel, owner=s["username"])
     try:
         _begin_agent_run(ctx, prompt)
         with _CHAT_RUN_LOCK:
@@ -8271,6 +8301,28 @@ def api_model_config_get(x_tp_token: str | None = Header(default=None, alias="X-
                     "保存即生效（每次模型调用重新读取配置）。环境变量优先于文件值。"}
 
 
+def _endpoint_origin(url: str) -> str:
+    p = urllib.parse.urlsplit((url or "").strip())
+    return f"{p.scheme.lower()}://{(p.hostname or '').lower()}:{p.port or (443 if p.scheme.lower() == 'https' else 80)}"
+
+
+def _check_endpoint_url(url: str, label: str = "服务地址") -> None:
+    import ipaddress
+    u = (url or "").strip()
+    if not u:
+        return
+    p = urllib.parse.urlsplit(u)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise HTTPException(status_code=400, detail=f"{label}要以 http:// 或 https:// 开头")
+    host = p.hostname.strip().lower()
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            raise HTTPException(status_code=400, detail=f"{label}不能指向链路本地或特殊地址：{host}")
+    except ValueError:
+        pass
+
+
 @app.post("/api/model-config")
 def api_model_config_set(req: ModelCfgReq,
                          x_tp_token: str | None = Header(default=None, alias="X-TP-Token"),
@@ -8282,8 +8334,16 @@ def api_model_config_set(req: ModelCfgReq,
     """
     s = _session(x_tp_token, x_tp_role)
     require(s, "settings")
-    if req.base_url is not None and req.base_url.strip() and not req.base_url.strip().startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="模型地址要以 http:// 或 https:// 开头")
+    if req.base_url is not None and req.base_url.strip():
+        _check_endpoint_url(req.base_url, "模型地址")
+        cur_cfg = llm.load_cfg()
+        old_url = (cur_cfg.get("base_url") or "").strip()
+        if old_url and cur_cfg.get("api_key") and not (req.api_key or "").strip():
+            if _endpoint_origin(req.base_url) != _endpoint_origin(old_url):
+                raise HTTPException(
+                    status_code=400,
+                    detail="修改模型服务地址时为防止旧 API Key 泄露到新地址，请重新填写 API Key（本地模型可填 local）",
+                )
     try:
         r = llm.save_cfg(base_url=req.base_url, model=req.model,
                          api_key=req.api_key, enabled=req.enabled,
@@ -8376,9 +8436,8 @@ def api_embedding_config_set(req: EmbeddingCfgReq,
     """
     s = _session(x_tp_token, x_tp_role)
     require(s, "settings")
-    if req.base_url is not None and req.base_url.strip() and \
-            not req.base_url.strip().startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="向量模型地址要以 http:// 或 https:// 开头")
+    if req.base_url is not None and req.base_url.strip():
+        _check_endpoint_url(req.base_url, "向量模型地址")
     path = search.CONFIG_PATH
     try:
         cur = json.loads(open(path, encoding="utf-8").read()) if _paths.lp_exists(path) else {}
@@ -9350,15 +9409,28 @@ def api_mailbox_save(req: MailboxConfigReq, x_tp_token: str | None = Header(defa
     if req.mode is not None:
         updates["mode"] = req.mode
     if req.eml_dir is not None:
+        try:
+            source_files.validate_source_dir(mb.resolve_dir(req.eml_dir))
+        except source_files.SourceFileError as exc:
+            raise HTTPException(status_code=exc.code, detail=str(exc))
         updates["eml_dir"] = req.eml_dir
     if req.folder_dir is not None:
+        try:
+            source_files.validate_source_dir(mb.resolve_dir(req.folder_dir))
+        except source_files.SourceFileError as exc:
+            raise HTTPException(status_code=exc.code, detail=str(exc))
         updates["folder_dir"] = req.folder_dir
     if req.attachment_ext is not None:
         updates["attachment_ext"] = req.attachment_ext
     if req.max_attachment_mb is not None:
         updates["max_attachment_mb"] = max(1, min(500, int(req.max_attachment_mb)))
+    cur_imap = (mb.load_config().get("imap") or {})
     imap_updates: dict = {}
     if req.imap_host is not None:
+        old_h = (cur_imap.get("host") or "").strip().lower()
+        new_h = req.imap_host.strip().lower()
+        if old_h and new_h and new_h != old_h and mb.read_secret() and not (req.password or "").strip():
+            raise HTTPException(status_code=400, detail="修改 IMAP 服务器地址时，请重新填写邮箱授权码/密码")
         imap_updates["host"] = req.imap_host
     if req.imap_port is not None:
         imap_updates["port"] = req.imap_port
@@ -9401,17 +9473,25 @@ class MailboxTestReq(BaseModel):
 
 
 def _resolve_imap(req) -> tuple[str, int, bool, str, str, str]:
-    """把"本次请求填的值"与"已保存的配置"合并：请求里没填的用已保存的。"""
+    """把"本次请求填的值"与"已保存的配置"合并；若更改了 host/port 则绝不复用已保存密钥。"""
     cfg = mb.load_config()
     ic = cfg.get("imap") or {}
-    host = req.imap_host if getattr(req, "imap_host", None) is not None else ic.get("host") or ""
-    port = req.imap_port if getattr(req, "imap_port", None) is not None else int(ic.get("port", 993))
+    saved_host = (ic.get("host") or "").strip()
+    saved_port = int(ic.get("port", 993) or 993)
+    host = (req.imap_host if getattr(req, "imap_host", None) is not None else saved_host).strip()
+    port = int((req.imap_port if getattr(req, "imap_port", None) is not None else saved_port) or 993)
     ssl_on = req.imap_ssl if getattr(req, "imap_ssl", None) is not None else bool(ic.get("ssl", True))
     user = req.imap_user if getattr(req, "imap_user", None) is not None else ic.get("user") or ""
     folder = (req.imap_folder if getattr(req, "imap_folder", None) is not None
               else ic.get("folder", "INBOX"))
-    password = req.password if getattr(req, "password", None) is not None else mb.read_secret() or ""
-    return host, int(port or 993), bool(ssl_on), user, folder, password
+    host_changed = bool(saved_host and host.lower() != saved_host.lower()) or (saved_host and port != saved_port)
+    if getattr(req, "password", None) is not None and str(req.password).strip():
+        password = str(req.password)
+    elif host_changed:
+        raise HTTPException(status_code=400, detail="测试新的 IMAP 服务器或端口时请显式填写密码/授权码，不自动复用旧凭据")
+    else:
+        password = mb.read_secret() or ""
+    return host, port, bool(ssl_on), user, folder, password
 
 
 @app.post("/api/mailbox/test")
@@ -10198,8 +10278,13 @@ def api_smtp_save(req: SmtpReq,
                   x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     s = _session(x_tp_token, x_tp_role)
     require(s, "settings")
+    cur_smtp = (mb.load_config().get("smtp") or {})
     updates: dict = {}
     if req.host is not None:
+        old_h = (cur_smtp.get("host") or "").strip().lower()
+        new_h = req.host.strip().lower()
+        if old_h and new_h and new_h != old_h and mb.read_smtp_secret() and not (req.password or "").strip():
+            raise HTTPException(status_code=400, detail="修改 SMTP 服务器地址时，请重新填写发信授权码/密码")
         updates["host"] = req.host.strip()
     if req.port is not None:
         updates["port"] = int(req.port)
@@ -11192,12 +11277,14 @@ def api_mail_outbox_open(outbox_id: str, name: str = "", inline: int = 1,
     p = _outbox_path(outbox_id)
     if not p or not _paths.lp_exists(p):
         raise HTTPException(status_code=404, detail="附件不存在或已被清理")
+    stored_ext = os.path.splitext(p)[1].lower()
     fn = os.path.basename(str(name or ""))[:120] or os.path.basename(p)
     if not os.path.splitext(fn)[1]:
-        fn += os.path.splitext(p)[1]
-    return FileResponse(p, filename=fn,
-                        content_disposition_type=("inline" if inline else "attachment"),
-                        media_type=_mime_of(fn),
+        fn += stored_ext
+    disp = "inline" if (inline and stored_ext in _INLINE_SAFE) else "attachment"
+    return FileResponse(_paths.long_path(p), filename=fn,
+                        content_disposition_type=disp,
+                        media_type=_mime_of(p),
                         headers=_FILE_SAFE_HEADERS)
 
 

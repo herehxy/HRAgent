@@ -665,6 +665,13 @@ CREATE TABLE IF NOT EXISTS mail_agent_analysis (
     created_at TEXT, updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mail_agent_updated ON mail_agent_analysis(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_doc_hash           ON documents(file_hash);
+CREATE INDEX IF NOT EXISTS idx_cand_email_bi      ON candidates(email_bidx);
+CREATE INDEX IF NOT EXISTS idx_runs_sess          ON agent_runs(session_id, id);
+CREATE INDEX IF NOT EXISTS idx_runs_op_ts         ON agent_runs(operator, ts);
+CREATE INDEX IF NOT EXISTS idx_prop_status        ON proposals(status, id);
+CREATE INDEX IF NOT EXISTS idx_sess_user          ON sessions(username);
+CREATE INDEX IF NOT EXISTS idx_sess_exp           ON sessions(expires_at);
 """
 
 # JSON 字段：读出时自动反序列化
@@ -876,13 +883,17 @@ class _PooledConnection(sqlite3.Connection):
     _pool_key: tuple | None = None
 
     def close(self) -> None:                             # noqa: D401
+        pool = getattr(_db_pool_local, "by_key", None)
+        key = getattr(self, "_pool_key", None)
+        # 幂等保护：已在当前线程池里等待复用的连接再被 close() 时直接忽略，
+        # 绝不能走下方 super().close() 把池里的活连接关掉导致下个请求崩溃。
+        if pool is not None and key is not None and pool.get(key) is self:
+            return
         try:
             if self.in_transaction:
                 self.rollback()
         except Exception:                                # noqa: BLE001
             pass
-        pool = getattr(_db_pool_local, "by_key", None)
-        key = getattr(self, "_pool_key", None)
         if getattr(self, "_pool_owner", None) != threading.get_ident():
             key = None                      # 跨线程归还：不池化，直接关掉
         if pool is not None and key is not None and key not in pool and len(pool) < 8:
@@ -1563,6 +1574,8 @@ def _ensure_extra_indexes(conn: sqlite3.Connection) -> None:
     for st in (
         "CREATE INDEX IF NOT EXISTS idx_app_signed "
         "ON applications(outcome, signed_at)",
+        "CREATE INDEX IF NOT EXISTS idx_prop_dedup "
+        "ON proposals(dedup_key, status)",
     ):
         try:
             conn.execute(st)

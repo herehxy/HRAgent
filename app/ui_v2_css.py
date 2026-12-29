@@ -9826,9 +9826,38 @@ body.copilot-expand #btnListToggle{
   background:#2563eb!important;
 }
 
-.metaselect .metabtn:disabled{opacity:.55;cursor:not-allowed}
-
 /* 84.21 相似候选人已加入对比时箭头显示勾选高亮 */
 .sim-item.sim-card-v2.on .sim-go{color:var(--accent-ink);font-weight:700}
+
+/* 84.22 深色模式（含系统跟随 prefers-color-scheme）对比度与表面色补齐 */
+:root[data-theme="dark"] .copilot-seg .cseg-btn.on,
+:root[data-theme="dark"] .copilot-ask .copilot-send{
+  background:#2563eb!important;color:#ffffff!important;border-color:#2563eb!important;
+}
+:root[data-theme="dark"] .copilot-ask .copilot-send:hover{background:#3b82f6!important}
+:root[data-theme="dark"] .copilot-stop-btn:hover{background:rgba(239,68,68,.2)!important;color:#fca5a5!important}
+:root[data-theme="dark"] .hireprog .hp-dot{border-color:#475569!important}
+:root[data-theme="dark"] .audit-tl-dot{background:#475569!important;border-color:#64748b!important}
+
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]) .copilot-ask-card{
+    background:var(--surface)!important;border-color:var(--line)!important;
+  }
+  :root:not([data-theme="light"]) .dhead.profile-head .dhead-act .btn.review-pending{
+    background:rgba(245,158,11,.14)!important;border-color:rgba(245,158,11,.35)!important;color:#fbbf24!important;
+  }
+  :root:not([data-theme="light"]) .metamenu{
+    background:#18181b!important;border-color:#303238!important;box-shadow:0 12px 32px rgba(0,0,0,.5)!important;
+  }
+  :root:not([data-theme="light"]) .metaopt:hover{background:#23242a!important}
+  :root:not([data-theme="light"]) .copilot-seg .cseg-btn.on,
+  :root:not([data-theme="light"]) .copilot-ask .copilot-send{
+    background:#2563eb!important;color:#ffffff!important;border-color:#2563eb!important;
+  }
+  :root:not([data-theme="light"]) .copilot-ask .copilot-send:hover{background:#3b82f6!important}
+  :root:not([data-theme="light"]) .copilot-stop-btn:hover{background:rgba(239,68,68,.2)!important;color:#fca5a5!important}
+  :root:not([data-theme="light"]) .hireprog .hp-dot{border-color:#475569!important}
+  :root:not([data-theme="light"]) .audit-tl-dot{background:#475569!important;border-color:#64748b!important}
+}
 
 """

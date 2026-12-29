@@ -630,22 +630,24 @@ def _sim_insights(conn) -> dict[int, dict]:
 
 
 def _sim_skills_map(conn, ids: list[int]) -> dict[int, set[str]]:
-    """一次查出候选人的技能集合（轻量列表不装配技能，这里单独补上）。"""
+    """一次查出候选人的技能集合（按 500 分批，避免超 SQLite 变量数上限静默失效）。"""
     if not ids:
         return {}
-    marks = ",".join("?" * len(ids))
-    try:
-        rows = conn.execute(
-            f"""SELECT cs.candidate_id, s.canonical_name
-                  FROM candidate_skills cs JOIN skills s ON s.id = cs.skill_id
-                 WHERE cs.candidate_id IN ({marks})""", ids).fetchall()
-    except Exception:  # noqa: BLE001 — 旧库/精简库没有技能表时退化为无技能
-        return {}
     out: dict[int, set[str]] = {}
-    for r in rows:
-        name = str(r["canonical_name"] or "").strip()
-        if name:
-            out.setdefault(int(r["candidate_id"]), set()).add(name)
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        marks = ",".join("?" * len(chunk))
+        try:
+            rows = conn.execute(
+                f"""SELECT cs.candidate_id, s.canonical_name
+                      FROM candidate_skills cs JOIN skills s ON s.id = cs.skill_id
+                     WHERE cs.candidate_id IN ({marks})""", chunk).fetchall()
+        except Exception:  # noqa: BLE001 — 旧库/精简库没有技能表时退化为无技能
+            return out
+        for r in rows:
+            name = str(r["canonical_name"] or "").strip()
+            if name:
+                out.setdefault(int(r["candidate_id"]), set()).add(name)
     return out
 
 

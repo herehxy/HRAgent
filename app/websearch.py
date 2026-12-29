@@ -192,7 +192,7 @@ def guard(conn, query: str) -> str | None:
     try:
         rows = conn.execute("SELECT name FROM candidates").fetchall()
     except Exception:                                    # noqa: BLE001
-        rows = []
+        return "暂时无法完成候选人隐私核验，为防信息外泄已暂停对外搜索，请稍后重试。"
     for row in rows:
         name = (row["name"] if hasattr(row, "keys") else row[0]) or ""
         name = str(name).strip()
@@ -219,6 +219,28 @@ def guard(conn, query: str) -> str | None:
 
 # ---------------------------------------------------------------- 搜索
 
+_MAX_SEARCH_RESP_BYTES = 2 * 1024 * 1024
+
+
+def _validate_search_url(url: str) -> str | None:
+    """只允许 http/https，并拦截云元数据/链路本地/未指定 IP，防 SSRF 与非 HTTP scheme。"""
+    import ipaddress
+    import urllib.parse
+
+    u = (url or "").strip()
+    p = urllib.parse.urlsplit(u)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return "搜索服务地址必须以 http:// 或 https:// 开头"
+    host = p.hostname.strip().lower()
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            return f"不允许将搜索地址指向链路本地或特殊地址：{host}"
+    except ValueError:
+        pass
+    return None
+
+
 def search(query: str, *, base: str | None = None, limit: int = 5) -> dict:
     """真正发请求。**未配置就不发**，返回 {ok: False, reason: ...}。"""
     cfg = load_cfg(base)
@@ -236,25 +258,31 @@ def search(query: str, *, base: str | None = None, limit: int = 5) -> dict:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         if provider == "bocha":
             url = cfg.get("endpoint") or "https://api.bochaai.com/v1/web-search"
+            err = _validate_search_url(url)
+            if err:
+                return {"ok": False, "reason": err}
             body = {"query": query, "count": limit, "summary": True}
             req = urllib.request.Request(
                 url, data=json.dumps(body).encode("utf-8"), method="POST",
                 headers={"Content-Type": "application/json",
                          "Authorization": f"Bearer {key}"})
             with opener.open(req, timeout=timeout) as r:
-                data = json.loads(r.read().decode("utf-8", "replace"))
+                data = json.loads(r.read(_MAX_SEARCH_RESP_BYTES).decode("utf-8", "replace"))
             items = (((data.get("data") or {}).get("webPages") or {}).get("value")) or []
             hits = [{"title": i.get("name"), "url": i.get("url"),
                      "snippet": (i.get("summary") or i.get("snippet") or "")[:400]}
                     for i in items[:limit]]
         elif provider == "tavily":
             url = cfg.get("endpoint") or "https://api.tavily.com/search"
+            err = _validate_search_url(url)
+            if err:
+                return {"ok": False, "reason": err}
             body = {"api_key": key, "query": query, "max_results": limit}
             req = urllib.request.Request(
                 url, data=json.dumps(body).encode("utf-8"), method="POST",
                 headers={"Content-Type": "application/json"})
             with opener.open(req, timeout=timeout) as r:
-                data = json.loads(r.read().decode("utf-8", "replace"))
+                data = json.loads(r.read(_MAX_SEARCH_RESP_BYTES).decode("utf-8", "replace"))
             hits = [{"title": i.get("title"), "url": i.get("url"),
                      "snippet": (i.get("content") or "")[:400]}
                     for i in (data.get("results") or [])[:limit]]
@@ -262,12 +290,15 @@ def search(query: str, *, base: str | None = None, limit: int = 5) -> dict:
             url = cfg.get("endpoint")
             if not url:
                 return {"ok": False, "reason": "provider=custom 时必须配 endpoint"}
+            err = _validate_search_url(url)
+            if err:
+                return {"ok": False, "reason": err}
             req = urllib.request.Request(
                 url, data=json.dumps({"query": query}).encode("utf-8"), method="POST",
                 headers={"Content-Type": "application/json",
                          "Authorization": f"Bearer {key}"})
             with opener.open(req, timeout=timeout) as r:
-                data = json.loads(r.read().decode("utf-8", "replace"))
+                data = json.loads(r.read(_MAX_SEARCH_RESP_BYTES).decode("utf-8", "replace"))
             hits = (data.get("items") or [])[:limit]
         return {"ok": True, "provider": provider, "query": query, "results": hits,
                 # 硬规矩：回答必须带来源，模型不许把搜索结果的结论当成自己的知识

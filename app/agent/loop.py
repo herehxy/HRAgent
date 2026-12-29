@@ -509,9 +509,12 @@ def _looks_like_fake_proposal(answer: str, trace: list[dict]) -> bool:
     return has_claim
 
 
+import threading as _threading
+
 #: v4.0.17：实时调用轨迹（右侧面板轮询）。
 #: 只存在进程内，不落库；最终完整 trace 仍随 `/api/agent/chat` 返回并写 agent_runs。
 #: key=session_id，value={operator, status, trace:[{tool,tool_label,args,write,disabled}], ts}
+_LIVE_STATE_LOCK = _threading.Lock()
 _LIVE_TRACES: dict[str, dict] = {}
 
 
@@ -523,39 +526,36 @@ def _live_update(ctx: ToolCtx, trace: list[dict], status: str = "running",
     if not sid:
         return
     now_ts = time.time()
-    # 顺手清掉 10 分钟前的残留，避免进程内字典无限增长
-    for k in [k for k, v in _LIVE_TRACES.items() if now_ts - float(v.get("ts") or 0) > 600]:
-        _LIVE_TRACES.pop(k, None)
-    _prev = _LIVE_TRACES.get(sid) or {}
-    _LIVE_TRACES[sid] = {
-        "operator": ctx.operator,
-        "status": status,
-        "mode": mode,
-        "rounds": rounds,
-        # 思考过程只用于界面实时展示；最终仍随 /api/agent/chat 返回并落库
-        "thinking": thinking or "",
-        # 页面刷新/切走后，SSE 的增量内容已经不在浏览器里；服务端留一份
-        # 半成品答案，重开同一会话时还能把正在生成的回复显示出来。
-        "answer": (str(answer) if answer is not None
-                   else str(_prev.get("answer") or ""))[-20000:],
-        "route": list(getattr(ctx, "route", []) or []),
-        # 长任务（导入/收取）正在处理到哪一份：刷新页面/切回会话后，
-        # 右侧轨迹和消息气泡都能从这里把进度接回来。
-        "progress": dict(progress if progress is not None
-                         else (getattr(ctx, "progress", {}) or {})),
-        "ts": now_ts,
-        "trace": [{
-            "tool": t.get("tool"),
-            "tool_label": t.get("tool_label") or t.get("tool"),
-            "args": t.get("args") or {},
-            "write": bool(t.get("write")),
-            "disabled": bool(t.get("disabled")),
-        } for t in trace],
-    }
+    entry_trace = [{
+        "tool": t.get("tool"),
+        "tool_label": t.get("tool_label") or t.get("tool"),
+        "args": t.get("args") or {},
+        "write": bool(t.get("write")),
+        "disabled": bool(t.get("disabled")),
+    } for t in trace]
+    with _LIVE_STATE_LOCK:
+        # 顺手清掉 10 分钟前的残留，避免进程内字典无限增长
+        for k in [k for k, v in list(_LIVE_TRACES.items()) if now_ts - float(v.get("ts") or 0) > 600]:
+            _LIVE_TRACES.pop(k, None)
+        _prev = _LIVE_TRACES.get(sid) or {}
+        _LIVE_TRACES[sid] = {
+            "operator": ctx.operator,
+            "status": status,
+            "mode": mode,
+            "rounds": rounds,
+            "thinking": thinking or "",
+            "answer": (str(answer) if answer is not None
+                       else str(_prev.get("answer") or ""))[-20000:],
+            "route": list(getattr(ctx, "route", []) or []),
+            "progress": dict(progress if progress is not None
+                             else (getattr(ctx, "progress", {}) or {})),
+            "ts": now_ts,
+            "trace": entry_trace,
+        }
 
 
 #: 断点续跑：上一轮因预算停止时，保存“工具结果摘要 + 可用工具名”。
-#: 只放进程内、10 分钟过期；页面刷新仍可用，进程重启后自然失效。
+#: 只放进程内、15 分钟过期；页面刷新仍可用，进程重启后自然失效。
 _RESUME_CTX: dict[str, dict] = {}
 _RESUME_TTL = 900
 
@@ -580,18 +580,20 @@ def _resume_store(session_id: str, operator: str, transcript: str,
     if not sid or not transcript:
         return
     now_ts = time.time()
-    for k in [k for k, v in _RESUME_CTX.items()
-              if now_ts - float(v.get("ts") or 0) > _RESUME_TTL]:
-        _RESUME_CTX.pop(k, None)
-    _RESUME_CTX[sid] = {"operator": str(operator or "HR"),
-                        "transcript": transcript,
-                        "tools": list(tool_names or []),
-                        "ts": now_ts}
+    with _LIVE_STATE_LOCK:
+        for k in [k for k, v in list(_RESUME_CTX.items())
+                  if now_ts - float(v.get("ts") or 0) > _RESUME_TTL]:
+            _RESUME_CTX.pop(k, None)
+        _RESUME_CTX[sid] = {"operator": str(operator or "HR"),
+                            "transcript": transcript,
+                            "tools": list(tool_names or []),
+                            "ts": now_ts}
 
 
 def _resume_take(session_id: str, operator: str) -> dict | None:
     sid = str(session_id or "").strip()
-    v = _RESUME_CTX.pop(sid, None)
+    with _LIVE_STATE_LOCK:
+        v = _RESUME_CTX.pop(sid, None)
     if not v:
         return None
     if time.time() - float(v.get("ts") or 0) > _RESUME_TTL:
@@ -604,22 +606,24 @@ def _resume_take(session_id: str, operator: str) -> dict | None:
 def set_live_answer(session_id: str, answer: str) -> None:
     """流式过程中更新半成品答案，供页面刷新/切换后恢复显示。"""
     sid = str(session_id or "").strip()
-    v = _LIVE_TRACES.get(sid)
-    if v is not None:
-        v["answer"] = str(answer or "")[-20000:]
+    with _LIVE_STATE_LOCK:
+        v = _LIVE_TRACES.get(sid)
+        if v is not None:
+            v["answer"] = str(answer or "")[-20000:]
 
 
 def live_trace(session_id: str, operator: str) -> dict | None:
     """给右侧轨迹面板读的**当前会话**轨迹；只允许会话所属账号。"""
-    v = _LIVE_TRACES.get(str(session_id or ""))
-    if not v or str(v.get("operator") or "") != str(operator or ""):
-        return None
-    return {"status": v.get("status"), "mode": v.get("mode"),
-            "rounds": v.get("rounds"), "thinking": v.get("thinking") or "",
-            "answer": v.get("answer") or "",
-            "route": list(v.get("route") or []),
-            "progress": dict(v["progress"]) if v.get("progress") else None,
-            "trace": list(v.get("trace") or [])}
+    with _LIVE_STATE_LOCK:
+        v = _LIVE_TRACES.get(str(session_id or ""))
+        if not v or str(v.get("operator") or "") != str(operator or ""):
+            return None
+        return {"status": v.get("status"), "mode": v.get("mode"),
+                "rounds": v.get("rounds"), "thinking": v.get("thinking") or "",
+                "answer": v.get("answer") or "",
+                "route": list(v.get("route") or []),
+                "progress": dict(v["progress"]) if v.get("progress") else None,
+                "trace": list(v.get("trace") or [])}
 
 
 def _merge_tool_delta(acc: dict, tc: dict) -> None:

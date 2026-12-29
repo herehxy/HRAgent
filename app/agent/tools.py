@@ -217,15 +217,26 @@ _SQL_ALLOWED_TABLES = set(SQL_VIEWS) | {
 }
 
 
+_SQL_MASKED_CAND_COLS = frozenset({
+    "phone_enc", "email_enc", "phone_bidx", "email_bidx", "identity_key",
+})
+_SQL_ALLOWED_ACTIONS = frozenset({
+    sqlite3.SQLITE_SELECT,
+    sqlite3.SQLITE_READ,
+    sqlite3.SQLITE_FUNCTION,
+})
+
+
 def _sql_read_authorizer(action, arg1, arg2, dbname, trigger):
-    """只读 SQL 的第二道闸：非业务表白名单一律拒绝读取。"""
-    if action in (sqlite3.SQLITE_PRAGMA, sqlite3.SQLITE_ATTACH,
-                  sqlite3.SQLITE_DETACH):
+    """只读 SQL 的第二道闸：白名单动作 + 白名单表 + 敏感加密/身份列自动置空。"""
+    if action not in _SQL_ALLOWED_ACTIONS:
         return sqlite3.SQLITE_DENY
     if action == sqlite3.SQLITE_READ:
         name = str(arg1 or "").lower()
         if name not in _SQL_ALLOWED_TABLES:
             return sqlite3.SQLITE_DENY
+        if name in ("candidates", "v_candidates") and str(arg2 or "").lower() in _SQL_MASKED_CAND_COLS:
+            return sqlite3.SQLITE_IGNORE
     return sqlite3.SQLITE_OK
 
 
