@@ -198,7 +198,7 @@ class ToolCtx:
 SQL_VIEWS = ("v_candidates", "v_applications", "v_documents", "v_emails",
              "v_jobs", "v_funnel", "v_duplicate_candidates")
 SQL_VIEW_DESC = {
-    "v_candidates": "候选人全字段（含 phone_enc/email_enc 密文、备注等）",
+    "v_candidates": "候选人全字段（备注等）。phone_enc/email_enc/phone_bidx/email_bidx/identity_key 在 SQL 中恒为 NULL，不能用来判空；是否填了电话/邮箱看 has_phone / has_email（1=有，0=未填）",
     "v_applications": "投递全字段（a.* + candidate_name/job_title/job_dept）",
     "v_documents": "附件与简历原文全字段（含 raw_text/file_path）",
     "v_emails": "邮件台账全字段（含 body_text/body_html）",
@@ -387,7 +387,10 @@ TOOL_SPECS = [
           "对只读业务视图执行**单条 SELECT**，用于没有现成工具覆盖的任意组合统计。"
           "**写 SQL 前必须先调用 sql_schema 看真实列名，不要猜。**"
           "v_candidates 的主键是 `id`（不是 candidate_id）；岗位/阶段在 "
-          "v_applications；简历原文在 v_documents。按简历正文、技能、专业筛人时"
+          "v_applications；简历原文在 v_documents。**v_candidates 的 phone_enc/email_enc/"
+          "phone_bidx/email_bidx/identity_key 在 SQL 里恒为 NULL，不能拿来判断「有没有填」**；"
+          "要查缺电话/缺邮箱请用生成列 has_phone=0 / has_email=0（1=有，0=未填）。"
+          "按简历正文、技能、专业筛人时"
           "优先用 search_candidates（keyword / skills 模式），不要用 SQL 拼。"
           "不能查 users/sessions/settings 等账号密钥表；禁止写操作、PRAGMA、ATTACH、"
           "多语句。返回 columns/rows，自动限行与超时。",
@@ -2825,9 +2828,11 @@ def execute(name: str, args: dict, ctx: ToolCtx, progress=None) -> str:
                 except sqlite3.Error:
                     views[_v] = []
             return _ok({"views": views, "descriptions": SQL_VIEW_DESC,
-                        "note": "只读业务视图，业务数据不裁剪；手机/邮箱为密文，"
-                                "明文用 get_candidate 读取。账号/会话/密钥表不开放；"
-                                "写操作不能用 SQL，改用对应工具生成待确认提案。"})
+                        "note": "只读业务视图，业务数据不做字段裁剪；敏感列 phone_enc/email_enc/"
+                                "phone_bidx/email_bidx/identity_key 在 SQL 查询里一律返回 NULL"
+                                "（不能用来判空）——判断是否缺电话/邮箱请用 v_candidates 的 "
+                                "has_phone / has_email（1=有，0=未填）；明文联系方式用 get_candidate 读取。"
+                                "账号/会话/密钥表不开放；写操作不能用 SQL，改用对应工具生成待确认提案。"})
 
         if name == "sql_query":
             raw_sql = str(args.get("sql") or "").strip()

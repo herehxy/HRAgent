@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     email_enc TEXT,
     phone_bidx TEXT,            -- 盲索引，用于身份比对
     email_bidx TEXT,
+    has_phone INTEGER GENERATED ALWAYS AS (CASE WHEN COALESCE(phone_enc,'')='' THEN 0 ELSE 1 END) VIRTUAL,
+    has_email INTEGER GENERATED ALWAYS AS (CASE WHEN COALESCE(email_enc,'')='' THEN 0 ELSE 1 END) VIRTUAL,
     edu_level TEXT,
     school TEXT,
     major TEXT,
@@ -142,7 +144,8 @@ CREATE INDEX IF NOT EXISTS idx_app_latest
 -- ---------- 只读查询视图（智能助手 SQL 专用） ----------
 -- 业务方 2026-11-16：业务数据不做字段裁剪——候选人、投递、简历原文、邮件正文都可查。
 -- 仍不暴露 users / sessions / settings 等账号、会话、密钥类表（防止令牌/散列被查出来）。
--- 手机/邮箱在库里是 AES-GCM 密文；SQL 只能看到密文，明文用 get_candidate 读取。
+-- 手机/邮箱在库里是 AES-GCM 密文；SQL 查询里敏感密文列一律被置为 NULL（不可判空），
+-- 是否填过电话/邮箱看 has_phone / has_email 生成列（1=有，0=未填），明文用 get_candidate 读取。
 DROP VIEW IF EXISTS v_candidates;
 CREATE VIEW v_candidates AS SELECT * FROM candidates;
 
