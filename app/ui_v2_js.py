@@ -4394,7 +4394,8 @@ function renderSimilarList(){
     if(score > 99) score = 99;
     var scoreTxt = loading ? '打开中…' : (ready ? '✓ 已打开 ' + score + '%' : score + '%');
     var simAv = '';
-    if(x.avatar_url && x.avatar_path && x.avatar_path !== '-'){
+    /* 服务端只为已抽好照片的人下发签名 avatar_url（内部路径不下发），有 URL 即渲染。 */
+    if(x.avatar_url){
       simAv = '<img alt="" data-avatar="' + id + '" data-avatar-url="' + esc(x.avatar_url) + '" ' +
         'src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" ' +
         'onerror="this.remove()">';
@@ -4526,12 +4527,10 @@ function _wrapCockpit(box, d){
   box.appendChild(main);
   box.appendChild(side);
   box.classList.add('cockpit-on');
-  /* 点击右侧栏交互控件时收起左侧候选人名单，让出横向阅读空间。 */
-  side.addEventListener('click', function(ev){
-    var t = ev.target;
-    if(t && t.closest && t.closest('button, input, textarea, .sim-item, .copilot-act')){
-      if(typeof setPoolListCollapsed === 'function') setPoolListCollapsed(true);
-    }
+  /* 点击右侧栏任意区域（页签、标题、按钮、空白、卡片、输入框）都自动收起左侧候选人名单，
+     把更多横向空间让给当前档案和 AI 助手。 */
+  side.addEventListener('click', function(){
+    if(typeof setPoolListCollapsed === 'function') setPoolListCollapsed(true);
   });
   var sideIn = side.querySelector('.cockpit-side-in');
   if(sideIn){
@@ -9572,7 +9571,7 @@ function embIndexText(idx){
 var CFG_VALUES = {};      /* 草稿：字段 id → 新值 */
 var CFG_GROUP = {
   mcBaseUrl:'model', mcModel:'model', mcKey:'model', mcCtx:'model',
-  embEnabled:'embed', embBaseUrl:'embed', embModel:'embed',
+  embEnabled:'embed', embBaseUrl:'embed', embModel:'embed', embKey:'embed',
   cfgSmtpHost:'smtp', cfgSmtpPort:'smtp', cfgSmtpSsl:'smtp', cfgSmtpUser:'smtp',
   cfgSmtpFrom:'smtp', cfgSmtpPwd:'smtp',
   cfgMbMode:'mb', cfgMbHost:'mb', cfgMbPort:'mb', cfgMbSsl:'mb', cfgMbUser:'mb',
@@ -11005,13 +11004,15 @@ async function initSys(target){
     '</div>' +
 
     /* 向量模型（v4.0.1 新增）：以前只能在 config/embedding.json 里手改，
-       HR 拿不到入口。API Key 不在这里收 —— 与对话模型共用 secrets.json 那一份。 */
+       HR 拿不到入口。API Key 默认与对话模型共用 secrets.json 那一份；需要分开时可在这里单独填写。 */
     '<div class="sec cfgsec" data-g="embed"><h3>向量模型' + '<span class="cfgacts">' + '<button class="btn sm" data-cfg-g="edit">修改</button>' + '<button class="btn primary sm" data-cfg-g="save" style="display:none">保存</button>' + '<button class="btn sm" data-cfg-g="cancel" style="display:none">取消</button>' + '</span></h3>' +
       cfgEdit('embEnabled', '启用向量模型', '', '', 'bool', false, !!em.enabled) +
       cfgEdit('embBaseUrl', '接口地址', em.base_url, 'https://…/compatible-mode/v1', 'text') +
       cfgRow('', '<button class="btn sm" data-cfg="embFromModel">接口地址同对话模型</button>' +
         '<span class="hint" style="margin-left:8px">两处常是同一个服务，省得再敲一遍</span>') +
       cfgEdit('embModel', '模型名', em.model, '', 'text') +
+      cfgEdit('embKey', 'API Key', em.key_own ? '已单独配置' : (em.key_set ? '与对话模型共用' : '未配置'),
+              em.key_own ? '留空 = 不修改' : '留空 = 沿用对话模型的 Key', 'password', true) +
       '<div class="crow cfgrow"><label>索引</label><div class="cval">' +
         '<span class="cur">' + esc(embIndexText(emIdx)) + '</span>' +
         '<button class="btn sm" data-cfg="embTest">测试连接</button>' +
@@ -11355,6 +11356,7 @@ async function sysAct(act){
   if(act === 'embed'){
     var be = {base_url: v('embBaseUrl'), model: v('embModel'),
               enabled: v('embEnabled') === '1'};
+    if(v('embKey')) be.api_key = v('embKey');
     var re = await api('/api/embedding-config', {method:'POST',
       headers:{'Content-Type':'application/json'}, body: JSON.stringify(be)});
     if(re.__err){ toast('保存失败：' + re.__err, 'danger'); return; }

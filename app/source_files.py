@@ -55,6 +55,21 @@ def free_path(folder: str, name: str) -> str:
 
 _FORBIDDEN_FILENAMES = {"首次登录密码.txt"}
 _SENSITIVE_ROOTS = ("/etc", "/proc", "/sys", "/dev", "/root", "/boot", "/private/etc")
+#: Windows 主部署平台同样要拦的系统目录（%SystemRoot% / Program Files / ProgramData 等）。
+_WIN_SENSITIVE_ENV = ("SystemRoot", "windir", "ProgramFiles",
+                      "ProgramFiles(x86)", "ProgramData", "ALLUSERSPROFILE")
+
+
+def _sensitive_roots() -> tuple[str, ...]:
+    """当前平台禁止设为「来源目录」的系统敏感根目录。"""
+    if os.name == "nt":
+        roots: list[str] = []
+        for k in _WIN_SENSITIVE_ENV:
+            v = (os.environ.get(k) or "").strip()
+            if v and os.path.isabs(v):
+                roots.append(v)
+        return tuple(roots)
+    return _SENSITIVE_ROOTS
 
 
 def _same_or_under(path: str, root: str) -> bool:
@@ -67,15 +82,19 @@ def validate_source_dir(folder: str) -> str:
     """校验来源目录边界：禁止指向 CONFIG_DIR、DATA_DIR 根、程序根或系统敏感目录。"""
     real = os.path.realpath(folder)
     norm = os.path.normcase(real)
-    data_root = os.path.normcase(os.path.realpath(DATA_DIR))
-    base_root = os.path.normcase(os.path.realpath(BASE))
+    data_real = os.path.realpath(DATA_DIR)
+    base_real = os.path.realpath(BASE)
+    data_root = os.path.normcase(data_real)
+    base_root = os.path.normcase(base_real)
     cfg_root = os.path.realpath(_paths.CONFIG_DIR)
     if norm == data_root or norm == base_root:
         raise SourceFileError("来源目录不能直接指向数据根目录或程序根目录，请指定子目录（如 data/resumes）", 403)
     if _same_or_under(real, cfg_root):
         raise SourceFileError("来源目录不能指向配置目录 config/", 403)
-    for bad in _SENSITIVE_ROOTS:
-        if os.name != "nt" and _same_or_under(real, bad):
+    for bad in _sensitive_roots():
+        # 程序/数据本身装在受保护目录下（如装在 Program Files 里）时，自己的子目录仍要放行。
+        if _same_or_under(real, bad) and not (
+                _same_or_under(real, data_real) or _same_or_under(real, base_real)):
             raise SourceFileError("来源目录不能指向系统敏感目录", 403)
     return real
 

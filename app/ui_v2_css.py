@@ -9836,7 +9836,7 @@ body.copilot-expand #btnListToggle{
 }
 :root[data-theme="dark"] .copilot-ask .copilot-send:hover{background:#3b82f6!important}
 :root[data-theme="dark"] .copilot-stop-btn:hover{background:rgba(239,68,68,.2)!important;color:#fca5a5!important}
-:root[data-theme="dark"] .hireprog .hp-dot{border-color:#475569!important}
+:root[data-theme="dark"] .hireprog .hp-step:not(.passed):not(.current):not(.rejected) .hp-dot{border-color:#475569!important}
 :root[data-theme="dark"] .audit-tl-dot{background:#475569!important;border-color:#64748b!important}
 
 @media (prefers-color-scheme: dark){
@@ -9856,7 +9856,7 @@ body.copilot-expand #btnListToggle{
   }
   :root:not([data-theme="light"]) .copilot-ask .copilot-send:hover{background:#3b82f6!important}
   :root:not([data-theme="light"]) .copilot-stop-btn:hover{background:rgba(239,68,68,.2)!important;color:#fca5a5!important}
-  :root:not([data-theme="light"]) .hireprog .hp-dot{border-color:#475569!important}
+  :root:not([data-theme="light"]) .hireprog .hp-step:not(.passed):not(.current):not(.rejected) .hp-dot{border-color:#475569!important}
   :root:not([data-theme="light"]) .audit-tl-dot{background:#475569!important;border-color:#64748b!important}
 }
 

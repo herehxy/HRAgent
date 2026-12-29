@@ -53,11 +53,14 @@ def load_cfg() -> dict:
         cfg.update(cfg["_presets"][preset])
     # 本地密钥文件：只取 api_key。base_url/model 不从这里取——
     # 那是「该连哪台服务」的决策，属于配置；密钥才是秘密。
+    # 优先用向量单独的 `embedding_api_key`；没单独配就沿用对话模型共用的 `api_key`。
     if os.path.exists(SECRETS_PATH):
         try:
             with open(SECRETS_PATH, encoding="utf-8") as fh:
                 sec = json.load(fh)
-            if sec.get("api_key"):
+            if sec.get("embedding_api_key"):
+                cfg["api_key"] = sec["embedding_api_key"]
+            elif sec.get("api_key"):
                 cfg["api_key"] = sec["api_key"]
         except (ValueError, OSError):
             pass
@@ -68,6 +71,48 @@ def load_cfg() -> dict:
     if os.environ.get("TP_EMBED_API_KEY"):
         cfg["api_key"] = os.environ["TP_EMBED_API_KEY"]
     return cfg
+
+
+def has_own_key() -> bool:
+    """向量模型是否在 secrets.json 里单独配了自己的 Key（没有则沿用对话模型那份）。"""
+    try:
+        if os.path.exists(SECRETS_PATH):
+            with open(SECRETS_PATH, encoding="utf-8") as fh:
+                sec = json.load(fh) or {}
+            return bool(sec.get("embedding_api_key"))
+    except (ValueError, OSError):
+        pass
+    return False
+
+
+def save_embedding_key(api_key: str) -> bool:
+    """单独保存向量模型的 API Key 到 config/secrets.json（0600），不覆盖对话模型的 Key。
+
+    返回是否有变化；空值不写（调用方用「留空 = 沿用对话模型共用的那份」语义）。
+    """
+    val = str(api_key or "").strip()
+    if not val:
+        return False
+    sec: dict = {}
+    if os.path.exists(SECRETS_PATH):
+        try:
+            with open(SECRETS_PATH, encoding="utf-8") as fh:
+                sec = json.load(fh) or {}
+        except (ValueError, OSError):
+            sec = {}
+    if sec.get("embedding_api_key") == val:
+        return False
+    sec["embedding_api_key"] = val
+    tmp = SECRETS_PATH + ".tmp"
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(sec, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, SECRETS_PATH)
+    return True
 
 
 # ---------------------------------------------------------------- 哈希兜底向量

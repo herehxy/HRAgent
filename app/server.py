@@ -81,6 +81,7 @@ from . import actions, auth, db, feedback as feedback_mod
 from . import ingest as ingest_mod, mailbox as mb, regrade, search
 from . import mail_send as mail_send_mod
 from . import mail_template as mail_template_mod
+from . import source_files
 from . import recruit as recruit_mod
 from . import recruit_export as recruit_export_mod
 from . import univ as univ_mod
@@ -324,6 +325,10 @@ def _is_local_host(host: str | None) -> bool:
     raw = host.strip().lower()
     if raw in _LOCAL_HOSTS or raw in _ALLOWED_HOSTS:
         return True
+    # Host 头里不该出现 userinfo（`evil.com@127.0.0.1`）、路径/反斜杠或空白：
+    # urlsplit 会把 `//evil.com@127.0.0.1` 的 hostname 解析成 127.0.0.1，直接放行就绕过了本机校验。
+    if any(ch in raw for ch in ("@", "\\", "/", "?", "#")) or any(ch.isspace() for ch in raw):
+        return False
     try:
         parsed = urllib.parse.urlsplit(f"//{raw}")
         h = (parsed.hostname or "").lower()
@@ -946,7 +951,9 @@ def _ensure_seed_users_once(conn) -> None:
         try:
             auth.ensure_seed_users(conn)
         except Exception as exc:                         # noqa: BLE001
+            # 失败不记「已初始化」，下次请求再试（否则登录页提示会一直停在错误状态）。
             print(f"[login-hint] 初始化种子账号失败：{exc}", file=sys.stderr)
+            return
         _SEED_USERS_READY.add(key)
 
 
@@ -1008,7 +1015,9 @@ def api_login(req: LoginReq, request: Request) -> dict:
                 detail=f"密码错误次数过多，请 {int(until - now) + 1} 秒后再试")
     conn = db.connect(DB_PATH)
     try:
-        auth.ensure_seed_users(conn)
+        # 只在本进程首次接触该库时初始化/轮换种子账号：ensure_seed_users 会对每个
+        # 启用账号做一次 scrypt（n=2^14），放在未鉴权的登录请求里每次重跑等于送 DoS 面。
+        _ensure_seed_users_once(conn)
         r = auth.authenticate(conn, req.username, req.password)
         if not r:
             fail_now = time.time()
@@ -5757,6 +5766,12 @@ _FILE_SAFE_HEADERS = {"Referrer-Policy": "no-referrer",
                       "Pragma": "no-cache",
                       "X-Content-Type-Options": "nosniff"}
 
+#: 浏览器里可以安全内联渲染的 MIME（其余一律 attachment，防止 HTML/脚本被直接渲染）。
+#: 只按扩展名推导，**绝不回退到客户端/邮件里声明的 Content-Type**。
+_INLINE_SAFE = {"application/pdf", "text/plain", "text/markdown",
+                "text/x-markdown", "text/csv",
+                "image/jpeg", "image/png", "image/gif", "image/webp"}
+
 
 #: Word 原件「在线打开」时转 PDF 预览；下载仍给原始 .doc/.docx。
 _WORD_EXTS = {".doc", ".docx"}
@@ -5934,9 +5949,6 @@ def api_document_file(did: int, inline: int = 0, ticket: str | None = None,
             headers=_FILE_SAFE_HEADERS)
     # 安全：类型只按扩展名推导，**绝不回退到邮件里声明的 Content-Type**。
     # 否则“成绩单.xlsx”可以声明 text/html，HR 点在线打开时被内联渲染成脚本。
-    _INLINE_SAFE = {"application/pdf", "text/plain", "text/markdown",
-                    "text/x-markdown", "text/csv",
-                    "image/jpeg", "image/png", "image/gif", "image/webp"}
     _ext_mime = _mime_of(name).split(";", 1)[0].strip().lower()
     _inline_ok = bool(inline) and _ext_mime in _INLINE_SAFE
     _media = (_ext_mime if _ext_mime in _INLINE_SAFE
@@ -5971,6 +5983,12 @@ _MIME_BY_EXT = parse_mod.MIME_BY_EXT
 _mime_of = parse_mod.mime_of
 MAX_BUNDLE_FILES = 200
 MAX_BUNDLE_BYTES = 500 * 1024 * 1024     # 打包上限 500MB，避免一次拉爆内存
+
+
+def _inline_safe(name: str) -> bool:
+    """这个文件名能否在浏览器里内联打开（按扩展名推导的 MIME 是否在白名单里）。"""
+    return _mime_of(name).split(";", 1)[0].strip().lower() in _INLINE_SAFE
+
 
 def _source_file_path(name: str) -> str:
     """把界面上的"来源文件名"解析成磁盘绝对路径（共享实现见 source_files.py）。"""
@@ -6116,8 +6134,7 @@ def api_source_file(name: str, inline: int = 0, ticket: str | None = None,
                      "", base, s["username"], s["role"])
     finally:
         conn.close()
-    ext = os.path.splitext(base)[1].lower()
-    disp = "inline" if (inline and ext in _INLINE_SAFE) else "attachment"
+    disp = "inline" if (inline and _inline_safe(base)) else "attachment"
     return FileResponse(_paths.long_path(real), filename=base,
                         content_disposition_type=disp,
                         media_type=_mime_of(base),
@@ -8398,6 +8415,7 @@ class EmbeddingCfgReq(BaseModel):
     base_url: str | None = None
     model: str | None = None
     enabled: bool | None = None
+    api_key: str | None = None
 
 
 @app.get("/api/embedding-config")
@@ -8406,8 +8424,8 @@ def api_embedding_config_get(probe: bool = Query(default=False),
                              x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     """向量模型配置（只读）。
 
-    API Key **与对话模型共用** `config/secrets.json` 里那一份，不在这里单独收：
-    同一个百炼 Key 同时管对话与向量，分两份只会让"改了对话忘了向量"。
+    API Key 默认与对话模型共用 `config/secrets.json` 里那一份；需要分开时可在
+    「向量模型 → API Key」单独填写（存 `embedding_api_key`，不覆盖对话模型的 Key）。
 
     **默认不探测服务连通性**：设置页一次性并发拉 7 个接口，只要这一个去连
     远程 embedding（默认超时 60s）且那边不可达，整页就卡在「读取配置…」。
@@ -8422,6 +8440,8 @@ def api_embedding_config_get(probe: bool = Query(default=False),
     return {"enabled": bool(c.get("enabled", True)),
             "base_url": c.get("base_url") or "",
             "model": c.get("model") or "",
+            "key_set": bool(c.get("api_key")),
+            "key_own": bool(search.has_own_key()),
             "index": st, "env_override": env_set}
 
 
@@ -8431,13 +8451,24 @@ def api_embedding_config_set(req: EmbeddingCfgReq,
                              x_tp_role: str | None = Header(default=None, alias="X-TP-Role")) -> dict:
     """保存向量模型配置（写 config/embedding.json，写审计）。
 
-    只覆盖传进来的三个键，`_presets` / `timeout` / `batch` 原样保留——
+    只覆盖传进来的几个键，`_presets` / `timeout` / `batch` 原样保留——
     界面上改的是"连哪台服务、用哪个模型"，不是把整个文件重写一遍。
     """
     s = _session(x_tp_token, x_tp_role)
     require(s, "settings")
+    new_key = (req.api_key or "").strip()
     if req.base_url is not None and req.base_url.strip():
         _check_endpoint_url(req.base_url, "向量模型地址")
+        cur_eff = search.load_cfg()
+        old_url = (cur_eff.get("base_url") or "").strip()
+        # 与 /api/model-config 同一条规矩：向量模型默认沿用对话模型那份 Key；
+        # 换了服务地址（origin）又不重新填 Key，就等于把旧 Key 白送给新地址。
+        if old_url and cur_eff.get("api_key") and not new_key:
+            if _endpoint_origin(req.base_url) != _endpoint_origin(old_url):
+                raise HTTPException(
+                    status_code=400,
+                    detail="修改向量模型地址时为防止已保存的 API Key 泄露到新地址，请重新填写 API Key（本地模型可填 local）",
+                )
     path = search.CONFIG_PATH
     try:
         cur = json.loads(open(path, encoding="utf-8").read()) if _paths.lp_exists(path) else {}
@@ -8453,6 +8484,8 @@ def api_embedding_config_set(req: EmbeddingCfgReq,
     if req.enabled is not None and bool(req.enabled) != bool(cur.get("enabled", True)):
         cur["enabled"] = bool(req.enabled)
         changed.append("enabled")
+    if new_key and search.save_embedding_key(new_key):
+        changed.append("api_key")
     if not changed:
         return {"ok": True, "changed": [], "note": "没有需要保存的修改。"}
     # ⚠️ 必须清掉 `preset`：`search.load_cfg()` 里 preset 会**覆盖**顶层的
@@ -8469,7 +8502,8 @@ def api_embedding_config_set(req: EmbeddingCfgReq,
     conn = db.connect(DB_PATH)
     try:
         db.add_audit(conn, "settings", "embedding-config", "update",
-                     "", "更新向量模型配置：" + "、".join(changed),
+                     "", "更新向量模型配置：" + "、".join(
+                         "api_key（值不记录）" if f == "api_key" else f for f in changed),
                      s["username"], s["role"])
     finally:
         conn.close()
@@ -9426,11 +9460,16 @@ def api_mailbox_save(req: MailboxConfigReq, x_tp_token: str | None = Header(defa
         updates["max_attachment_mb"] = max(1, min(500, int(req.max_attachment_mb)))
     cur_imap = (mb.load_config().get("imap") or {})
     imap_updates: dict = {}
-    if req.imap_host is not None:
+    if req.imap_host is not None or req.imap_port is not None:
         old_h = (cur_imap.get("host") or "").strip().lower()
-        new_h = req.imap_host.strip().lower()
-        if old_h and new_h and new_h != old_h and mb.read_secret() and not (req.password or "").strip():
-            raise HTTPException(status_code=400, detail="修改 IMAP 服务器地址时，请重新填写邮箱授权码/密码")
+        old_p = int(cur_imap.get("port", 993) or 993)
+        new_h = (req.imap_host if req.imap_host is not None else old_h).strip().lower()
+        new_p = int((req.imap_port if req.imap_port is not None else old_p) or 993)
+        # host 或 port 任一改动都算换服务器：与 `_resolve_imap` 同口径，必须重新填授权码。
+        target_changed = bool(old_h and new_h and (new_h != old_h or new_p != old_p))
+        if target_changed and mb.read_secret() and not (req.password or "").strip():
+            raise HTTPException(status_code=400, detail="修改 IMAP 服务器或端口时，请重新填写邮箱授权码/密码")
+    if req.imap_host is not None:
         imap_updates["host"] = req.imap_host
     if req.imap_port is not None:
         imap_updates["port"] = req.imap_port
@@ -11281,7 +11320,7 @@ def api_mail_outbox_open(outbox_id: str, name: str = "", inline: int = 1,
     fn = os.path.basename(str(name or ""))[:120] or os.path.basename(p)
     if not os.path.splitext(fn)[1]:
         fn += stored_ext
-    disp = "inline" if (inline and stored_ext in _INLINE_SAFE) else "attachment"
+    disp = "inline" if (inline and _inline_safe(p)) else "attachment"
     return FileResponse(_paths.long_path(p), filename=fn,
                         content_disposition_type=disp,
                         media_type=_mime_of(p),
