@@ -2391,6 +2391,7 @@ function input(id, val, ph, w){
 function edText(id, val, ph, w, type){
   var v = val == null ? '' : String(val);
   return '<span class="edv' + (v ? '' : ' empty') + '" data-for="' + id + '"' +
+    (ph ? ' data-empty="' + esc(ph + '未填') + '"' : '') +
     (w ? ' style="min-width:' + w + 'px"' : '') + '>' +
     '<span class="edv-txt">' + esc(v) + '</span></span>' +
     '<input id="' + id + '" data-ed="1" type="' + (type || 'text') + '" value="' + esc(v) +
@@ -7711,7 +7712,17 @@ function enterDefaultView(){
    "点账号管理没反应"（其实页面已被切到一个不存在的视图）。 */
 Array.prototype.forEach.call(document.querySelectorAll('.side button[data-view]'), function(b){
   if(b.disabled) return;
-  b.addEventListener('click', function(){ setView(b.dataset.view); });
+  b.addEventListener('click', function(){
+    var v = b.dataset.view;
+    if(v === 'pool' && typeof setPoolListCollapsed === 'function'){
+      /* 左侧候选人名单被收起后，点「人才库」要把名单重新弹出来（窄屏则是拉开抽屉） */
+      setPoolListCollapsed(false);
+      if(window.matchMedia && window.matchMedia('(max-width:1100px)').matches){
+        document.body.classList.add('list-open');
+      }
+    }
+    setView(v);
+  });
 });
 
 /* ---------- 模板 → 需要哪些输入框 ----------

@@ -1,0 +1,33 @@
+"""Regression tests for candidate header layout and 人才库 nav restoring the list."""
+from __future__ import annotations
+
+import unittest
+
+
+class HeaderAndPoolNavFollowupTest(unittest.TestCase):
+    def test_profile_head_avatar_is_top_aligned(self):
+        from app import ui_v2_css
+        css = ui_v2_css._CSS
+        self.assertIn("padding:14px 16px!important;gap:14px!important;align-items:flex-start!important;", css)
+        self.assertNotIn("gap:14px!important;align-items:center!important", css)
+        self.assertIn(".dhead.profile-head .dhead-act{\n  margin-top:0!important;\n}", css)
+
+    def test_empty_contact_placeholders_are_named_and_sized_like_row(self):
+        from app import ui_v2_css, ui_v2_js
+        css = ui_v2_css._CSS
+        js = ui_v2_js._JS
+        self.assertIn("content:attr(data-empty);font-size:inherit;font-weight:inherit;", css)
+        self.assertIn("data-empty=\"' + esc(ph + '未填') + '\"", js)
+        self.assertIn("edText('edPhone', d.phone === '—' ? '' : d.phone, '电话', 136)", js)
+        self.assertIn("edText('edEmail', d.email === '—' ? '' : d.email, '邮箱', 208)", js)
+
+    def test_clicking_pool_nav_expands_collapsed_candidate_list(self):
+        from app import ui_v2_js
+        js = ui_v2_js._JS
+        self.assertIn("if(v === 'pool' && typeof setPoolListCollapsed === 'function'){", js)
+        self.assertIn("setPoolListCollapsed(false);", js)
+        self.assertIn("document.body.classList.add('list-open');", js)
+
+
+if __name__ == "__main__":
+    unittest.main()
