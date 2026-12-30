@@ -2969,6 +2969,17 @@ def api_candidate_rename(cid: int, req: dict,
         if g and g not in ("男", "女"):
             raise HTTPException(status_code=422, detail="性别只能填：男 / 女（清空表示未填）")
         fields["gender"] = g or None
+    # 年龄可人工修正：库里没有年龄列，按 birth_year 持久化（= 今年 - 年龄），
+    # 之后详情都按 birth_year 计算年龄；清空存 -1 表示「明确不显示年龄」（不再回退到简历原文）。
+    if "age" in req:
+        raw_age = str(req.get("age") or "").strip().rstrip("岁").strip()
+        if raw_age:
+            if not re.fullmatch(r"\d{1,3}", raw_age) or not (15 <= int(raw_age) <= 75):
+                raise HTTPException(status_code=422,
+                                    detail="年龄请填 15-75 之间的整数（清空表示不显示年龄）")
+            fields["birth_year"] = datetime.now().year - int(raw_age)
+        else:
+            fields["birth_year"] = -1
     # v1.29：英语四六级随「保存更正」一起提交（原来是一个独立的接口+按钮，
     # 改了不点那个按钮就白改）。收的是**归一后的档位名**，只接受白名单取值，
     # 空串 = 清空（筛选时算"未提供"，与"简历明写没通过"的 '无' 严格区分）。
@@ -3028,7 +3039,7 @@ def api_candidate_rename(cid: int, req: dict,
         # 接口却回一句「字段没有变化。」—— 界面告诉 HR "什么都没改"，实际改了。
         # 这是会静默说谎的一类 bug，比报 500 更难发现。
         label = {"name": "姓名", "edu_level": "学历", "school": "学校", "major": "专业",
-                 "gender": "性别", "cet": "英语四六级",
+                 "gender": "性别", "age": "年龄", "cet": "英语四六级",
                  "first_degree_school": "第一学历（本科）院校",
                  "phone_enc": "电话", "email_enc": "邮箱"}
         old_map = {"name": d.get("name") or "", "edu_level": d.get("edu_level") or "",
@@ -3046,7 +3057,17 @@ def api_candidate_rename(cid: int, req: dict,
         # 界面却弹「Internal Server Error」，HR 以为没保存、反复重存。
         # 修法：只按**用户可见字段**判定"有没有变化"，派生字段照写不误、但不参与审计文案。
         changed = {k: (old_map.get(k), fields[k]) for k in fields
-                   if k in label and str(old_map.get(k) or "") != str(fields[k] or "")}
+                   if k in label and k != "birth_year"
+                   and str(old_map.get(k) or "") != str(fields[k] or "")}
+        # 年龄按「展示出来的年龄」比较和留痕（fields 里存的是 birth_year，不能直接和旧年龄比）
+        if "birth_year" in fields:
+            _old_age = "" if d.get("age") is None else str(d.get("age"))
+            _by_new = fields["birth_year"]
+            _new_age = ("" if (_by_new is None or int(_by_new) <= 0)
+                        else str(datetime.now().year - int(_by_new)))
+            if _old_age != _new_age:
+                # 审计/文案都按年龄写（label 键用 age，changed 值仍是展示年龄）
+                changed["age"] = (_old_age, _new_age)
         # 兜底：万一将来又加了无 label 的字段，宁可漏写审计文案也不要 500。
         # —— 500 会让 HR 以为"没保存"，比审计少一行严重得多。
         if not changed:

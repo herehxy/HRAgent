@@ -9089,12 +9089,13 @@ body.copilot-expand #btnListToggle{
 
 /* 83.2 候选人头部：彻底干掉 2x2 巨型按钮，收口为单行精致操作条 + 紧致头像 */
 .dhead.profile-head{
-  /* 头像必须与姓名行顶部对齐：居中(align-items:center)会让头像沉到第二三行，
-     姓名孤零零悬在上面（业务方截图反馈“布局不对”） */
+  /* 头像与姓名行顶部对齐（居中/拉伸都会让头像跑偏或过大） */
   padding:14px 16px!important;gap:14px!important;align-items:flex-start!important;
 }
 .dhead.profile-head .av-lg{
-  width:68px!important;height:68px!important;border-radius:12px!important;flex:none!important;
+  width:120px!important;height:120px!important;align-self:flex-start!important;
+  min-width:0!important;flex:0 0 auto!important;border-radius:12px!important;
+  font-size:calc(40px * var(--ui-fs, 1))!important;
 }
 .dhead.profile-head .dhead-act{
   margin-top:0!important;
@@ -9753,8 +9754,9 @@ body.copilot-expand #btnListToggle{
 }
 .dhead.profile-head .dmeta .dcontact .edv.empty{color:var(--ink-2)!important;font-weight:600!important}
 .dhead.profile-head .dmeta .dcontact .edv.empty:hover{color:var(--accent-ink)!important}
-/* 头部电话/邮箱空态：字号与整行一致，并标明是哪一项（不再并排两个小号「未填」） */
-.dhead.profile-head .dmeta .dcontact .edv.empty::after{
+/* 头部电话/邮箱/年龄空态：字号与整行一致，并标明是哪一项（不再并排两个小号「未填」） */
+.dhead.profile-head .dmeta .dcontact .edv.empty::after,
+.dhead.profile-head .dmeta .dfacts .edv.empty::after{
   content:attr(data-empty);font-size:inherit;font-weight:inherit;
 }
 .dhead.profile-head .dmeta .dcontact{gap:12px!important}

@@ -2398,6 +2398,15 @@ function edText(id, val, ph, w, type){
     '" placeholder="' + esc(ph || '') + '"' +
     (w ? ' style="width:' + w + 'px;display:none"' : ' style="display:none"') + '>';
 }
+/* 年龄：展示带“岁”后缀，编辑框里只放数字；空值显示「年龄未填」可点击补填 */
+function ageEditHtml(d){
+  var v = (d && d.age !== null && d.age !== undefined && d.age !== '') ? String(d.age) : '';
+  return '<span class="edv ageedv' + (v ? '' : ' empty') + '" data-for="edAge" ' +
+      'data-empty="年龄未填" title="点击修改年龄">' +
+      '<span class="edv-txt">' + esc(v ? v + '岁' : '') + '</span></span>' +
+    '<input id="edAge" data-ed="1" type="text" inputmode="numeric" maxlength="4" value="' + esc(v) +
+      '" placeholder="年龄" style="width:64px;display:none">';
+}
 /* opts: [[value, label], ...]；cur 为当前值 */
 function edSel(id, opts, cur, w){
   var lab = '';
@@ -2422,8 +2431,18 @@ function edCommit(el){
   }
   sp.dataset.open = '';
   var v = el.value;
+  var isAge = (el.id === 'edAge');
+  if(isAge){
+    v = String(v == null ? '' : v).trim().replace(/岁\s*$/, '').trim();
+    var n = Number(v);
+    if(v && (!/^\d{1,3}$/.test(v) || n < 15 || n > 75)){
+      toast('年龄请填 15-75 之间的整数', 'warn');
+      v = String(el.dataset.orig || '').trim();
+    }
+    el.value = v;
+  }
   var tx = sp.querySelector('.edv-txt');
-  if(tx) tx.textContent = v;
+  if(tx) tx.textContent = isAge ? (v ? v + '岁' : '') : v;
   sp.classList.toggle('empty', !v);
   sp.classList.remove('editing');
   sp.style.display = '';
@@ -3267,9 +3286,7 @@ function fullDetail(d){
     '<div class="dmeta">' +
       '<span class="dfacts">' +
         genderSelectHtml(d) +
-        (d.age
-          ? '<i class="fdsep"></i><span class="chipl agechip" title="年龄来自简历">' +
-            esc(String(d.age)) + '岁</span>' : '') +
+        '<i class="fdsep"></i>' + ageEditHtml(d) +
         '<i class="fdsep"></i>' + jobSelectHtml(d, app0) +
         '<i class="fdsep"></i>' + tierSelectHtml(d) +
       '</span>' +
@@ -6304,6 +6321,7 @@ var FORM_FIELDS = [
   ['基本信息','edName','name'], ['基本信息','edEdu','education'],
   ['基本信息','edSchool','school'], ['基本信息','edMajor','major'],
   ['基本信息','edFD','first_degree_school'], ['基本信息','edGender','gender'],
+  ['基本信息','edAge','age'],
   ['基本信息','edPhone','phone'], ['基本信息','edEmail','email'],
   ['基本信息','edCetLv','cet'],
   ['面试与录用','ivUnit','interview_unit'], ['面试与录用','ivDate','interview_date'],
