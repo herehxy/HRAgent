@@ -8602,6 +8602,7 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   height:30px;padding:0 10px;border:1px solid var(--line-2);
   border-radius:8px;background:var(--surface);color:var(--ink);
 }
+input[type="date"].arch-year-sel{font-family:inherit;min-width:146px;cursor:pointer}
 #archDetail{background:var(--ground)}
 .arch-empty-box{
   max-width:340px;margin:14vh auto 0;padding:28px 24px;text-align:center;

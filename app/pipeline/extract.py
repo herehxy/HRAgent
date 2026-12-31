@@ -55,7 +55,7 @@ EDU_RANK = {"大专": 1, "专科": 1, "本科": 2, "学士": 2, "研究生": 3, 
 
 #: 抽取结果缓存：同一份简历、同一个模型、同一个岗位方向，重复分析/重试时不必再烧一次 token。
 #: 键里带 prompt 版本，改提示词时手工 bump，避免旧缓存掩盖新逻辑。
-_LLM_PROMPT_VERSION = "2026-11-13"
+_LLM_PROMPT_VERSION = "2026-12-31-campus"
 _LLM_CACHE: dict[tuple, dict] = {}
 _LLM_CACHE_LOCK = threading.Lock()
 _LLM_CACHE_MAX = 64
@@ -472,7 +472,16 @@ def resume_age(text: str | None, birth_year: int | None = None,
 
 #: 院校名（中文写法）。抽成常量供 `_find_school` 与 `_find_first_degree_school` 共用 ——
 #: 两处各写一份的话，改一处（比如加上「分校」「校区」）另一处就悄悄漏了。
-_SCHOOL_RE = re.compile(r"([\u4e00-\u9fa5]{2,15}(?:大学|学院|研究院|研究所|职业技术学院))")
+#: 分校/校区后缀（中国石油大学（华东）、哈尔滨工业大学(深圳)、东北大学秦皇岛分校）是校名的一部分，
+#: 必须一起抽出来，否则分校被截断、院校层次/排名/学科分析全跟着错。
+#: 括号里是学历/办学性质标注（本科、硕士、中外合作办学…）的不算校区，不吞进校名。
+_CAMPUS_ANN = (r"(?![^（()）]*(?:培养|办学|合作|联合|本科|硕士|博士|研究生(?!院)|学士|大专|专科|"
+               r"全日制|统招|在读|应届|往届|班|方向|专业|学位|学历)[^（()）]*[）)])")
+_CAMPUS_SUFFIX = (r"(?:[（(]" + _CAMPUS_ANN + r"[\u4e00-\u9fa5A-Za-z]{2,10}[）)]"
+                  r"|[\u4e00-\u9fa5]{2,8}(?:分校|校区))?")
+_SCHOOL_NAME_PAT = (r"[\u4e00-\u9fa5]{2,15}(?:大学|学院|研究院|研究所|职业技术学院)"
+                    + _CAMPUS_SUFFIX)
+_SCHOOL_RE = re.compile(r"(" + _SCHOOL_NAME_PAT + r")")
 
 #: 教育经历行通常带起止年月。只有带时间段的院校才用于“第一学历/最高学历”判断，
 #: 避免把“在本科期间担任材料学院通讯员”这类校园经历误当学校。
@@ -481,15 +490,19 @@ _EDU_RANGE_RE = re.compile(
     r"((?:19|20)\d{2}\s*[./-]\s*\d{1,2}|至今|现在|今)")
 _ACTIVITY_CONTEXT_RE = re.compile(
     r"担任|负责|参与|实习|工作|通讯社|学生助理|研究生会|就职|任职|"
-    r"对接|合作|共建|所在|所属|辅导员")
+    r"对接|合作(?!办学)|共建|所在|所属|辅导员")
 _GENERIC_COLLEGE_RE = re.compile(
     r"^(?:材料|机械|电子|计算机|化学|物理|管理|外国语|艺术|体育|医学)学院$")
 #: 校内二级院系后缀（可安全并回院校本体）；独立学院（如“现代科技学院”）不在内。
-_FACULTY_COLLEGE_RE = re.compile(
-    r"^(?:材料|机械|电子|电子信息|电气|计算机|软件|网络空间安全|化工|化学|物理|数学|"
-    r"管理|经济|法学|外国语|外语|艺术|医学|生命科学|生命|环境|能源|动力|航空|航天|"
-    r"自动化|仪器|光电|信息|通信|土木|建筑|交通|食品|生物|农学|安全|矿业|冶金|"
-    r"马克思主义|体育|新闻|教育|哲学|历史|文学|研究生|本科|继续教育)学院$")
+#: 由多个学科词拼成的院系名（经济管理学院 / 材料科学与工程学院 / 计算机与信息工程学院）
+#: 也要认出来，否则「XX大学 经济管理学院 会计学」会把「经济管理学院」当成学校。
+_FACULTY_KW = (
+    r"(?:材料|机械|电子信息|电子|电气|计算机|软件|网络空间安全|网络|化工|化学|物理|"
+    r"数学|管理|经济|金融|会计|统计|商务|商|法学|外国语|外语|人文|艺术|音乐|美术|医学|"
+    r"药学|护理|生命科学|生命|生物|环境|能源|动力|航空|航天|自动化|仪器|光电|信息|通信|"
+    r"土木|建筑|交通|食品|农学|安全|矿业|冶金|马克思主义|体育|新闻|传播|教育|哲学|历史|"
+    r"文学|研究生|本科|继续教育|公共|国际|科学|工程|技术|与|及|和)")
+_FACULTY_COLLEGE_RE = re.compile(r"^(?:" + _FACULTY_KW + r"){1,6}学院$")
 _EDU_RANK = {"大专": 0, "本科": 1, "硕士": 2, "博士": 3}
 _MAJOR_HINTS = (
     "工程", "科学", "技术", "材料", "机械", "计算机", "软件", "电子", "通信",
@@ -499,10 +512,14 @@ _MAJOR_HINTS = (
     "水利", "交通", "航空", "航天", "船舶", "海洋", "食品", "冶金", "工业",
     "设计", "新闻", "传媒", "教育", "心理", "艺术", "音乐", "美术", "体育",
     "哲学", "文学", "历史", "农学", "生态", "地理", "地质", "测绘", "安全",
+    "英语", "日语", "俄语", "德语", "法语", "西班牙语", "朝鲜语", "翻译",
+    "师范", "汉语", "中文", "广告", "物流", "电子商务", "人力资源", "行政",
+    "社会", "政治", "力学", "测控", "遥感", "动画", "舞蹈", "戏剧",
 )
 _MAJOR_REJECT = re.compile(
     r"大学|学院|奖学金|课题|项目|研究|辅导|助理|担任|负责|参与|获得|获评|"
-    r"绩点|排名|至今|在读|毕业|学校|学历|学位")
+    r"绩点|排名|至今|在读|毕业|学校|学历|学位|四级|六级|雅思|托福|GRE|"
+    r"证书|资格|考试|成绩|学生会|社团|党员", re.I)
 
 #: 「这是本科段」的关键词。**「学士」也算** —— 简历里常写「XX大学 工学学士」。
 _BACHELOR_KW = ("本科", "学士")
@@ -510,7 +527,7 @@ _BACHELOR_KW = ("本科", "学士")
 #: 显式标签写法（最强信号，"第一学历"就是 HR 想要的那个东西）
 _FIRST_DEGREE_LABEL_RE = re.compile(
     r"(?:第一学历|本科院校|本科学校|本科毕业于|本科就读于|本科学校为)\s*[:：]?\s*"
-    r"([\u4e00-\u9fa5]{2,15}(?:大学|学院|研究院|研究所|职业技术学院))")
+    r"(" + _SCHOOL_NAME_PAT + r")")
 
 
 def _valid_school_name(name: str | None) -> str:
@@ -518,13 +535,16 @@ def _valid_school_name(name: str | None) -> str:
     sch = re.sub(r"^(?:获评|获|年)+", "", sch).strip()
     if not sch or sch == "学院":
         return ""
-    if _ACTIVITY_CONTEXT_RE.search(sch) or _GENERIC_COLLEGE_RE.match(sch):
+    if (_ACTIVITY_CONTEXT_RE.search(sch) or _GENERIC_COLLEGE_RE.match(sch)
+            or _FACULTY_COLLEGE_RE.match(sch)):
         return ""
     # 院系名统一落到院校本体（“兰州大学材料学院”→“兰州大学”），
     # 但**独立学院不能并到母体**（“太原理工大学现代科技学院”≠“太原理工大学”），
     # 否则第一学历会被误判成 211/985。只折叠明确是校内院系的常见后缀。
+    # 母体校名可带分校/校区括号后缀（“中国石油大学（华东）经济管理学院”→“中国石油大学（华东）”）。
     base = re.match(
-        r"^([\u4e00-\u9fa5]{2,20}(?:大学|研究院|研究所))(.+(?:学院|研究院|研究所))$", sch)
+        r"^([\u4e00-\u9fa5]{2,20}(?:大学|研究院|研究所)"
+        r"(?:[（(][^（）()]{1,10}[）)])?)(.+?(?:学院|研究院|研究所))$", sch)
     if base and _FACULTY_COLLEGE_RE.match(base.group(2)):
         sch = base.group(1)
     return sch
@@ -787,13 +807,15 @@ def _edu_history_from_llm(raw, text: str) -> list[dict]:
             continue
         # 只用本段教育经历对应的原文行做独立学院扩展，避免把硕士的母体校名
         # 改成另一段（本科）出现的独立学院。
-        _lines = [ln for ln in src.split("\n") if sch in ln]
+        # 比对走规范化（全/半角括号、空白差异不算"原文里没有"——分校名常带括号）。
+        _sch_norm = _norm_for_search(sch)
+        _lines = [ln for ln in src.split("\n") if _sch_norm in _norm_for_search(ln)]
         _bits = [str(item.get(k) or "").strip() for k in ("major", "start", "end")]
         _own = [ln for ln in _lines
                 if any(b and b in ln for b in _bits) or deg in ln]
         _ctx = "\n".join(_own or (_lines if len(_lines) == 1 else []))
         sch = _prefer_independent_college(sch, _ctx)
-        if sch not in src:                    # ② 编出来的院校
+        if _norm_for_search(sch) not in src_norm:   # ② 编出来的院校
             continue
         key = (deg, sch)
         if key in seen:                        # ③ 同一学历同一学校只留一条
@@ -1305,6 +1327,12 @@ _LLM_SYSTEM = (
     "键为 name/education/school/major/years/current_org/first_degree_school，"
     "例如 {\"school\":\"西安电子科技大学\",\"major\":\"计算机科学与技术\"}；"
     "原文里没有的字段不要给证据，也不要给值。\n"
+    "院校/专业原样抽取：school、first_degree_school 与 education_history 每项的 school "
+    "必须照抄原文的**完整校名**，保留分校/校区后缀（如「中国石油大学（华东）」「哈尔滨工业大学(深圳)」"
+    "「东北大学秦皇岛分校」「大连理工大学盘锦校区」），不得简写成母体校名或去掉括号；"
+    "院系名（如经济管理学院、材料学院）不能当作 school，也不能当作 major；"
+    "major 照原文写完整专业名，不要把学院名、学历、班级、英语等级写进 major；"
+    "原文只写「北京」而没写校区时不要自己补成别的校区。\n"
     "纪律：\n"
     "1) 只抽与岗位相关的技术/工艺/表征/软件/管理技能，通用软技能不要；\n"
     "2) evidence 必须是原文中逐字存在的片段，不得改写、不得拼接；\n"

@@ -9315,9 +9315,7 @@ function archLeftChip(x){
 async function initArch(){
   var box = document.getElementById('archView');
   if(!document.getElementById('archList')){
-    var ys = [];
     var y0 = new Date().getFullYear();
-    for(var v = 2018; v <= 2050; v++) ys.push(v);
     box.innerHTML =
       '<div class="archbar" id="archBar">' +
         '<span id="archCount" class="hint"></span>' +
@@ -9326,21 +9324,14 @@ async function initArch(){
         '<button class="btn sm danger" data-arch="purge">批量彻底删除</button>' +
         '<button class="btn sm" data-arch="download">批量下载选中</button>' +
         '<span class="vdiv"></span>' +
-        '<span class="hint">按年归档</span>' +
-        '<select id="archYear" class="arch-year-sel">' +
-          ys.map(function(x){ return '<option value="' + x + '"' + (x === y0 ? ' selected' : '') +
-            '>' + x + '</option>'; }).join('') +
-        '</select><span class="hint">年以前</span>' +
-        '<button class="btn sm primary" data-arch="year">归档 ' + y0 + ' 年以前的投递</button>' +
+        '<span class="hint">按投递日期归档</span>' +
+        '<input type="date" id="archDate" class="arch-year-sel arch-date-inp" ' +
+          'value="' + y0 + '-01-01" title="最后一条投递早于这一天（不含当天）的档案整批归档">' +
+        '<span class="hint">以前</span>' +
+        '<button class="btn sm primary" data-arch="date">归档该日期以前的投递</button>' +
       '</div>' +
       '<div class="list" id="archList"></div>' +
       '<div class="detail" id="archDetail"><div class="arch-empty-box"><div class="arch-empty-t">选择一份归档档案</div><div class="hint">点击左侧任意归档记录查看完整信息或恢复至人才库</div></div></div>';
-    document.getElementById('archYear').addEventListener('change', function(e){
-      var y = e.target.value;
-      e.target.dataset.year = y;
-      var btn = document.querySelector('#archBar [data-arch="year"]');
-      if(btn) btn.textContent = '归档 ' + y + ' 年以前的投递';
-    });
   }
   var bar = document.getElementById('archBar');
   if(bar && !bar.dataset.bound){
@@ -9422,10 +9413,14 @@ async function archPick(cid){
   var d = await api('/api/candidates/' + cid);
   if(d.__err) return;
   var box = document.getElementById('archDetail');
+  var _eduLine = [d.edu_level, d.school].filter(function(x){
+    return x && String(x).trim();
+  }).join(' · ');
   box.innerHTML =
     '<div class="dhead"><div class="av-lg">' + esc((d.name || '?').slice(0, 1)) + '</div>' +
       '<div style="min-width:0"><div class="dname">' + esc(d.name || '未识别') + '</div>' +
-      '<div class="dmeta"><span>' + esc(d.edu_level || '') + ' · ' + esc(d.school || '') + '</span>' +
+      '<div class="dmeta">' +
+      (_eduLine ? '<span>' + esc(_eduLine) + '</span>' : '') +
       '<span class="chipl gray">阶段 ' + esc(d.stage || '新投递') + '</span>' +
       '<span class="chipl gray">归档于 ' + esc(String(d.archived_at || '').slice(0, 16) || '—') + '</span>' +
       '</div></div>' +
@@ -9552,20 +9547,23 @@ async function archAct(act, ids){
           + (skipped ? ('；' + skipped + ' 份跳过：' + detail) : ''));
     return;
   }
-  if(act === 'year'){
-    var sel = document.getElementById('archYear');
-    var y = parseInt((sel && (sel.dataset.year || sel.value)) || new Date().getFullYear(), 10);
-    if(!y || y < 1900 || y > 2200) y = new Date().getFullYear();
-    var ok3 = await askConfirm({title: '按年归档', okText: '归档',
-      body: '把「最后一条投递早于 ' + y + ' 年」的档案整批归档（当前还在人才库里的）。' +
+  if(act === 'date'){
+    var dinp = document.getElementById('archDate');
+    var dstr = String((dinp && dinp.value) || '').trim();
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(dstr)){
+      toast('请先选择要归档的截止日期（YYYY-MM-DD）', 'warn');
+      return;
+    }
+    var ok3 = await askConfirm({title: '按日期归档', okText: '归档',
+      body: '把「最后一条投递早于 ' + dstr + '（不含当天）」的档案整批归档（当前还在人才库里的）。' +
             '\n\n归档后在「归档」页可见，可随时取消归档或彻底删除。继续？'});
     if(!ok3) return;
     var r3 = await api('/api/candidates/archive-batch', {method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({before_year: y, archived: true})});
+      body: JSON.stringify({before_date: dstr, archived: true})});
     if(r3.__err){ toast(r3.__err); return; }
-    toast('已归档 ' + (r3.changed || 0) + ' 人（按 ' + y + ' 年以前筛选命中 ' +
-          (r3.picked_by_year || 0) + ' 人）' +
+    toast('已归档 ' + (r3.changed || 0) + ' 人（按 ' + dstr + ' 以前筛选命中 ' +
+          (r3.picked_by_date || 0) + ' 人）' +
           (r3.ended_applications ? ('；结束 ' + r3.ended_applications + ' 条进行中的投递') : ''));
     loadArch();
   }

@@ -4118,7 +4118,8 @@ def count_pending_applications(conn: sqlite3.Connection, cid: int) -> int:
 
 def set_candidates_archived(conn: sqlite3.Connection, cids: list[int], archived: bool,
                             operator: str = "HR", role: str = "hr", *,
-                            before_year: int | None = None) -> dict:
+                            before_year: int | None = None,
+                            before_date: str | None = None) -> dict:
     """批量归档 / 批量取消归档（v1.5）。
 
     为什么要批量：这套系统**按年使用**——第二年的简历进来时，上一年的档案仍留在
@@ -4145,20 +4146,27 @@ def set_candidates_archived(conn: sqlite3.Connection, cids: list[int], archived:
     ended = 0
     # 整批一个事务：任何意外异常都整批回滚，绝不留下“部分人已归档”的半截状态。
     # 不存在的 id / 已归档的人仍按 skipped 处理，不因此回滚整批。
+    cutoffs: list[str] = []
+    if archived:
+        if before_date:
+            cutoffs.append(str(before_date)[:10])
+        if before_year is not None:
+            cutoffs.append(f"{int(before_year)}-01-01")
     own = not conn.in_transaction
     if own:
         begin_immediate(conn)
     try:
         for cid in _ids:
-            # 按年归档：年份初选在事务外完成，写锁内必须复核“最后一条投递”；
+            # 按年/按日期归档：初选在事务外完成，写锁内必须复核“最后一条投递”；
             # 否则筛选后被新投递命中的老档案会连同新流程一起被归档并置为已结束。
-            if archived and before_year is not None:
+            if archived and cutoffs:
                 _row = conn.execute(
                     "SELECT COALESCE((SELECT MAX(a.applied_at) FROM applications a "
                     "WHERE a.candidate_id = c.id), c.created_at, '') AS last_at "
                     "FROM candidates c WHERE c.id = ?", (cid,)).fetchone()
                 _last = str((_row["last_at"] if _row else "") or "")
-                if _last and _last >= f"{int(before_year)}-01-01":
+                # 同时给了年份与日期时取并集：满足任一截止线即可，只有全部不满足才跳过
+                if _last and all(_last[:10] >= c for c in cutoffs):
                     skipped.append(cid)
                     continue
             # 复用事务内实现：它会同时结束进行中的投递。批量入口不能只改
@@ -4864,7 +4872,7 @@ AUDIT_LABEL = {
     "upload": "上传了附件", "truncate": "整理了记录", "set": "更新了设置",
     "add_tag": "加了标签", "add_note": "加了备注",
     "archive": "归档了", "unarchive": "取消归档了",
-    "unarchive_on_reapply": "重新投递，自动取消归档（历史）",
+    "unarchive_on_reapply": "重新投递，自动取消归档",
     "reapply_while_archived": "归档状态下重新投递",
     "merge": "合并了重复档案", "split": "撤销了合并", "review": "标记为已复核",
     "unreview": "取消了已复核", "reanalyze": "重跑了分析", "reanalyze_full": "完整重新分析",

@@ -2959,7 +2959,8 @@ def api_candidate_rename(cid: int, req: dict,
                                 detail="学历只能填：大专 / 本科 / 硕士 / 博士（或留空表示未识别）")
         fields["edu_level"] = edu or None
     if "school" in req:
-        fields["school"] = str(req.get("school") or "").strip() or None
+        # 清洗但不截断分校/校区括号：「中国石油大学（华东）」原样保留
+        fields["school"] = univ_mod.clean_school_name(req.get("school")) or None
     if "major" in req:
         fields["major"] = str(req.get("major") or "").strip() or None
     # v1.25.6：性别也能改（用户要求）——"简历没读到"时由 HR 补填；
@@ -3001,7 +3002,7 @@ def api_candidate_rename(cid: int, req: dict,
     # 那属于配置口径问题，不该在这里拦着 HR 不让填。
     if "first_degree_school" in req:
         fields["first_degree_school"] = (
-            str(req.get("first_degree_school") or "").strip()[:60] or None)
+            univ_mod.clean_school_name(req.get("first_degree_school"))[:60] or None)
     if "phone" in req:
         phone = str(req.get("phone") or "").strip()
         if phone and not re.fullmatch(r"[\d\s\-+()]{7,20}", phone):
@@ -3145,7 +3146,7 @@ def api_candidate_edu_history(cid: int, req: dict,
             if deg_v and deg_v not in db.EDU_RANK:
                 raise HTTPException(status_code=422,
                                     detail="学历只能填：大专 / 本科 / 硕士 / 博士")
-            sch_v = str(req.get("school") or "").strip()[:80]
+            sch_v = univ_mod.clean_school_name(req.get("school"))[:80]
             if not sch_v:
                 raise HTTPException(status_code=422,
                                     detail="补起止时间需要学校名")
@@ -3182,7 +3183,7 @@ def api_candidate_edu_history(cid: int, req: dict,
                                     detail="学历只能填：大专 / 本科 / 硕士 / 博士")
             new["degree"] = deg_v
         if "school" in req:
-            new["school"] = str(req.get("school") or "").strip()[:80]
+            new["school"] = univ_mod.clean_school_name(req.get("school"))[:80]
         if "major" in req:
             new["major"] = str(req.get("major") or "").strip()[:60]
         if "start" in req:
@@ -3679,15 +3680,17 @@ def api_bulk_assign_job(req: BulkAssignReq,
 
 
 class ArchiveBatchReq(BaseModel):
-    """批量归档：按 id 列表，或按"归档某年及以前的投递"。
+    """批量归档：按 id 列表，或按"归档某年/某日期以前的投递"。
 
-    两个入口都保留，因为 HR 的两种真实动作不一样：
+    入口：
     - 勾选一批人 → `ids`（看名单逐个点）；
-    - 换年度 → `before_year`（"把 2026 年以前的都收起来"，人太多不可能一个个勾）。
-    两者可以同时给，取并集。
+    - 换年度 → `before_year`（"把 2026 年以前的都收起来"）；
+    - 指定日期 → `before_date`（"把 2026-12-31 以前最后一条投递都收起来"，YYYY-MM-DD）。
+    多个条件可以同时给，取并集。
     """
     ids: list[int] | None = None
     before_year: int | None = None
+    before_date: str | None = None
     archived: bool = True
 
 
@@ -3703,28 +3706,51 @@ def api_candidates_archive_batch(req: ArchiveBatchReq,
     """
     s = _session(x_tp_token, x_tp_role)
     require(s, "set_stage")
+    before_date = None
+    if req.before_date not in (None, ""):
+        raw_date = str(req.before_date).strip()
+        for _fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d"):
+            try:
+                before_date = datetime.strptime(raw_date, _fmt).strftime("%Y-%m-%d")
+                break
+            except ValueError:
+                before_date = None
+        if not before_date:
+            raise HTTPException(status_code=422, detail="归档日期格式应为 YYYY-MM-DD")
     ids = set(int(i) for i in (req.ids or []))
     conn = db.connect(DB_PATH)
     try:
         picked_by_year = 0
-        if req.before_year:
+        picked_by_date = 0
+        if req.before_year or before_date:
             rows = db.list_candidates(conn, archived=(False if req.archived else True))
             for c in rows:
-                # 归档按"最后一条投递的年份"判断：换年度归档时，上一年投递过的人收起来
-                year = str(c.get("applied_at") or "")[:4]
-                if year.isdigit() and int(year) < req.before_year:
-                    ids.add(int(c["id"]))
-                    picked_by_year += 1
+                # 归档按"最后一条投递的日期/年份"判断：换年度或按截止日期归档时，
+                # 此前投递过的人收起来（严格早于截止日；当天及以后的保留）。
+                _applied = str(c.get("applied_at") or "")
+                if before_date:
+                    d = _applied[:10]
+                    if d and d < before_date:
+                        if int(c["id"]) not in ids:
+                            ids.add(int(c["id"]))
+                            picked_by_date += 1
+                        continue
+                if req.before_year:
+                    year = _applied[:4]
+                    if year.isdigit() and int(year) < req.before_year:
+                        if int(c["id"]) not in ids:
+                            ids.add(int(c["id"]))
+                            picked_by_year += 1
         # 两种"空"要分开：**没给任何条件**是请求问题（400）；
-        # **给了年份但这一年以前没人**是正常结果（200 + changed=0）——
+        # **给了条件但之前没人**是正常结果（200 + changed=0）——
         # 前者是误用，后者是"今年就是最早的一年"，报错会让人以为功能坏了。
-        if req.before_year is None and not ids:
+        if req.before_year is None and before_date is None and not ids:
             raise HTTPException(status_code=400,
-                                detail="没有指定要归档的人（ids 与 before_year 至少给一个）")
+                                detail="没有指定要归档的人（ids、before_year 或 before_date 至少给一个）")
         try:
             out = db.set_candidates_archived(
                 conn, sorted(ids), req.archived, s["username"], s["role"],
-                before_year=req.before_year)
+                before_year=req.before_year, before_date=before_date)
         except Exception as exc:                           # noqa: BLE001
             # 批量归档已改成整批一个事务：失败必须明确告诉 HR“全部没生效”，
             # 不能返回一个看似成功、实际只改了一半的结果。
@@ -3732,6 +3758,8 @@ def api_candidates_archive_batch(req: ArchiveBatchReq,
                 status_code=500,
                 detail=f"批量归档失败，已全部回滚：{type(exc).__name__}: {exc}")
         out["picked_by_year"] = picked_by_year
+        out["picked_by_date"] = picked_by_date
+        out["before_date"] = before_date
         out["purge_after_days"] = db.PURGE_AFTER_DAYS
         _ended = int(out.get("ended_applications") or 0)
         out["note"] = (

@@ -904,7 +904,7 @@ def main(verbose: bool = True) -> int:
              "幂等跳过不新增投递（投递数仍为 1）")
         conn.close()
 
-        # ② 归档之后重新投递 → **新建一条投递**，但保持归档状态，等 HR 手动处理
+        # ② 归档之后重新投同一个文件夹（同一份简历、不是新邮件）→ 无变化：不新建投递、保持归档
         conn = db.connect(r3db)
         db.set_candidate_archived(conn, _cid3, True, "hr", "hr")
         c.ok(bool(db.get_candidate(conn, _cid3)["archived_at"]), "先把该人归档（前置条件）")
@@ -912,21 +912,18 @@ def main(verbose: bool = True) -> int:
         r_re = ingest.ingest_dir(r3src, JD, TIERS, r3db, cfg=r3cfg,
                                  channel="文件夹", job_id=None)
         conn = db.connect(r3db)
-        c.ok(r_re["added"] == 1 and r_re["merged_versions"] == 0,
-             "已归档的人重新投递 → 新建一条投递，不并入旧投递",
+        c.ok(r_re["added"] == 0 and r_re["skipped_dup"] == 1,
+             "已归档的人重复同一份简历（无变化）→ 不新建投递",
              f"added={r_re['added']} merged={r_re.get('merged_versions')} "
              f"skipped={r_re['skipped_dup']}")
         c.ok(bool(db.get_candidate(conn, _cid3)["archived_at"]),
-             "重新投递后档案仍保持归档（不自动取消归档，由 HR 手动决定）")
-        c.ok(len(db.list_applications(conn, cid=_cid3)) == 2,
-             "新投递被记录（共 2 条），历史投递一条都没删",
+             "无变化的重复投递后档案仍保持归档")
+        c.ok(len(db.list_applications(conn, cid=_cid3)) == 1,
+             "无变化不新增投递（投递数仍为 1）",
              f"实际 {len(db.list_applications(conn, cid=_cid3))} 条")
         c.ok(len(db.candidate_detail(conn, _cid3)["documents"]) == 1,
              "同一份文件仍只有 1 条原件台账（不重复落盘）",
              f"实际 {len(db.candidate_detail(conn, _cid3)['documents'])} 份")
-        _acts = {a["action"] for a in db.list_audit(conn, limit=200)}
-        c.ok("reapply_while_archived" in _acts,
-             "归档状态下重新投递写审计（可追溯为什么有新投递）")
         conn.close()
 
         # ③ 列表排序口径：只看**最近一次收到简历的导入时间**倒序（最新在前），

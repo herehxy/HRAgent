@@ -754,9 +754,10 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
     # 审计时无法解释来源。内容逐字节相同的原件已有一份，重复投递的事实由
     # email_messages 台账与审计记录承担（谁、何时、又投了一次），信息并未丢失。
     #
-    # 例外（v1.8.8，HR 口径）：**该人已归档后再投同一份简历**时，不能一律幂等跳过——
-    # "重新投递"本身就是要记录的事实。此时复用既有原件（磁盘仍只有一份、不重复落盘），
-    # 按最新简历新建一条投递；归档状态由 HR 自己决定，不自动改变。
+    # 例外（2026-12-31 重新确认）：**该人已归档**时，相同哈希不在这里直接幂等跳过——
+    # 还要看是不是新邮件（source_message_id 变了）；有新简历/新邮件的新投递会在后面
+    # 新建投递并自动取消归档回到人才库；完全无变化的重复投递在 ensure_person 之后按
+    # “未变化”跳过、继续保持归档。
     prior_doc: dict | None = None
     orphan_doc = False
     if db.exists_hash(conn, digest):
@@ -824,7 +825,7 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
                 "同一份原件此前归档但未挂到任何候选人，本次重新解析并补挂建档")
         else:
             result["notes"].append(
-                "该人此前已归档，本次为重新投递：复用既有原件（不重复落盘），新建投递")
+                "该人此前已归档，本次投递复用既有原件（不重复落盘）")
 
     if prior_doc is not None:
         archived = prior_doc.get("archived_path") or ""
@@ -994,11 +995,30 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
     if hint.get("suspect"):
         result["notes"].append(hint["reason"])
 
-    # 该档案此前是否已归档：归档后再次投递要**新建一条投递**，但**不自动**
-    # 归档/取消归档——只提示 HR，状态由人手动决定。
-    # 未归档的人则始终沿用原投递（2026-11-13 口径）。
+    # 该档案此前是否已归档：归档后收到**新的简历/新的邮件**才新建投递并自动
+    # 取消归档回到人才库；完全相同的重复投递（同一份简历、又不是新邮件）不新建
+    # 投递、继续保持归档。未归档的人始终沿用原投递（2026-11-13 口径）。
     _row = db.get_candidate(conn, cid) or {}
     was_archived = bool(_row.get("archived_at"))
+    if was_archived:
+        _new_resume = not reuse_doc          # 文件哈希不同 = 简历有变化
+        _prior_msg = str((prior_doc or {}).get("source_message_id") or "").strip()
+        _new_msg = str(source_message_id or "").strip()
+        _new_mail = bool(_new_msg and _new_msg != _prior_msg)
+        if not (_new_resume or _new_mail):
+            # 已归档 + 同一份简历 + 不是新邮件：无变化，不新建投递、不恢复归档
+            result["status"] = "skipped_dup"
+            result["candidate_id"] = cid
+            if prior_doc:
+                result["document_id"] = prior_doc["id"]
+            result["archived_remains"] = True
+            result["notes"].append(
+                "该人此前已归档；本次简历与既有原件相同且没有新邮件，"
+                "未新建投递，档案仍保持归档")
+            db.add_audit(conn, "document", digest[:16], "duplicate_skipped", "",
+                         f"归档档案重复投递（无变化）：{filename} 未新建投递",
+                         "system", "system")
+            return result
 
     # 专业归一结果落到候选人行（v1.11）：重算、重开应用、卡片展示都要用，
     # 不能只留在本次内存里的画像上。
@@ -1046,8 +1066,8 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
     # —— 投递：同一个人（未归档）始终沿用最近一条投递，不再新建投递 ——
     # 业务方 2026-11-13：只要身份命中同一个人，不论换了岗位、隔了多久，
     # 后续简历都作为该投递的新版本附件；个人信息始终按最新简历刷新。
-    # 例外：**已归档的人再次投递**要新建一条投递档案（业务方 2026-11-13 明确），
-    # 旧投递与附件保留，不能直接把旧档案当成这次的新投递。
+    # 例外：**已归档的人收到新简历/新邮件**要新建一条投递（上面已把无变化的
+    # 重复投递提前跳过）；旧投递与附件保留，档案自动取消归档回到人才库。
     existing = None if was_archived else db.latest_application(conn, cid)
 
     if existing:
@@ -1224,16 +1244,25 @@ def ingest_one(conn, cfg: dict, jd: dict, tiers: dict, *, filename: str, data: b
                     and route.get("usable") else ""),
                  "system", "system")
 
-    # 归档后重新投递：**只新建投递，不自动改变归档状态**。
-    # 归档/取消归档由 HR 自己决定；导入结果里给出提示即可。
+    # 归档后收到新简历/新邮件：同一档案新建投递，并**自动取消归档**回到人才库
+    # （不重复建档：同一手机/邮箱保持一人一档，历史投递与原件全部保留）。
     if was_archived:
-        db.add_audit(conn, "candidate", str(cid), "reapply_while_archived", "已归档",
-                     f"归档状态下收到新投递 #{app_id}，已新建投递，档案仍保持归档",
+        _ts = db.now()
+        _cur = conn.execute(
+            "UPDATE candidates SET archived_at = NULL, last_active_at = ?, updated_at = ? "
+            "WHERE id = ? AND COALESCE(archived_at,'') != ''", (_ts, _ts, cid))
+        conn.commit()
+        _restored = (_cur.rowcount or 0) == 1
+        _why = "新简历" if not reuse_doc else "新邮件"
+        db.add_audit(conn, "candidate", str(cid), "unarchive_on_reapply", "已归档",
+                     f"归档状态下收到新投递 #{app_id}（{_why}），已新建投递"
+                     + ("并自动取消归档" if _restored else "；档案已被其他操作取消归档"),
                      "system", "system")
         result["notes"].append(
-            "该人此前已归档：本次已新建一条投递，但档案仍保持归档；"
-            "如需回到人才库，请到「归档」页手动取消归档（原投递与历史附件全部保留）")
-        result["archived_remains"] = True
+            "该人此前已归档，本次为" + _why + "：已新建一条投递"
+            + ("并自动取消归档，回到人才库（原投递与历史附件全部保留）"
+               if _restored else "（档案已被其他操作取消归档）"))
+        result["auto_unarchived"] = bool(_restored)
 
     result["status"] = "added"
     result["candidate_id"] = cid

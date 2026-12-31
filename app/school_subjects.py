@@ -207,6 +207,26 @@ def _auth_table() -> dict[str, dict[str, dict]]:
     return out
 
 
+def _table_for(school: str | None) -> dict:
+    """校名 → 该校学科评估表。精确匹配不到时用母体校名兜底：
+    分校/校区（中国石油大学（华东）、哈尔滨工业大学（深圳））在表里多数只有母体条目，
+    不兜底的话分校的学科强项会整段消失（档案里看着像"这学校没有强项"）。"""
+    key = _norm(_clean_school(school))
+    if not key:
+        return {}
+    table = _auth_table()
+    hit = table.get(key)
+    if hit:
+        return hit
+    try:
+        base = _norm(univ_mod._base(univ_mod.clean_school_name(school)))
+    except Exception:                                        # noqa: BLE001
+        base = ""
+    if base and base != key:
+        return table.get(base) or {}
+    return {}
+
+
 def strengths_for_school(school: str | None, include_llm: bool = False) -> list[dict]:
     """某校的学科强项**全量**列表（按强弱排序）。用于设置页复核/调试。
 
@@ -218,7 +238,7 @@ def strengths_for_school(school: str | None, include_llm: bool = False) -> list[
     if not key:
         return []
     rows: list[dict] = []
-    for disc, meta in (_auth_table().get(key) or {}).items():
+    for disc, meta in _table_for(school).items():
         grade = str(meta.get("grade") or "").upper()
         band = _band_of_grade(grade)
         if not band:
@@ -253,7 +273,7 @@ def subjects_for_major(school: str | None, major: str | None,
     """
     if not school or not str(major or "").strip():
         return []
-    table = _auth_table().get(_norm(_clean_school(str(school)))) or {}
+    table = _table_for(school)
     if not table:
         return []
     hit = mj.resolve(str(major))
@@ -589,8 +609,7 @@ def _blob(jd: dict | None, cand: dict | None) -> str:
 
 
 def _match_authoritative(school: str, jd: dict | None, cand: dict | None) -> list[dict]:
-    key = _norm(_clean_school(school))
-    table = _auth_table().get(key) or {}
+    table = _table_for(school)
     if not table:
         return []
     targets = target_fields(jd, cand)

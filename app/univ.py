@@ -29,11 +29,22 @@ def _norm(name: str) -> str:
     return "".join(s.split())
 
 
+#: 不带括号的分校/校区后缀（东北大学秦皇岛分校 / 大连理工大学盘锦校区）：
+#: 只吃「大学/学院/学校/研究院/研究所」后面的部分，不能把母体校名一起吃掉。
+_CAMPUS_TAIL_RE = re.compile(
+    r"^(.*?(?:大学|学院|学校|研究院|研究所))(?:\([^()]{0,12}\))?[\u4e00-\u9fa5A-Za-z]{0,10}(?:分校|校区)$")
+
+
 def _base(name: str) -> str:
-    """剥掉尾部的 (校区/所在地) 后缀：「哈尔滨工业大学(深圳)」→「哈尔滨工业大学」。"""
+    """剥掉尾部的 (校区/所在地) 或「XX分校/校区」后缀：
+    「哈尔滨工业大学(深圳)」→「哈尔滨工业大学」；「东北大学秦皇岛分校」→「东北大学」；
+    「中国石油大学（北京）克拉玛依校区」→「中国石油大学」。"""
     s = _norm(name)
     if "(" in s and s.endswith(")"):
         s = s[: s.index("(")]
+    m = _CAMPUS_TAIL_RE.match(s)
+    if m and len(m.group(1)) >= 4:
+        s = m.group(1)
     return s
 
 
@@ -240,16 +251,57 @@ _SCHOOL_LEAD = re.compile(
 _SCHOOL_TAIL = re.compile(r"(?:就读|在读|毕业|学习|期间|深造)+$")
 
 
+_EDGE_PUNCT = "：:，,。.、;； \t"
+_WRAP_PAIRS = (("（", "）"), ("(", ")"), ("【", "】"), ("[", "]"))
+
+
+def _wrapped_by(t: str, o: str, c: str) -> bool:
+    """t 是否被**一对**外层括号完整包住（「（中国石油大学）」是，「中国石油大学（华东）」不是）。"""
+    if len(t) < 2 or not (t.startswith(o) and t.endswith(c)):
+        return False
+    depth = 0
+    for i, ch in enumerate(t):
+        if ch == o:
+            depth += 1
+        elif ch == c:
+            depth -= 1
+            if depth == 0:
+                return i == len(t) - 1
+    return False
+
+
 def clean_school_name(name: str | None) -> str:
-    """把抓到的"校名"清洗成纯校名。**幂等**：多次调用结果一致。"""
-    t = str(name or "").strip()
-    t = t.strip("：:，,。.、;；（）()【】[] \t")
+    """把抓到的"校名"清洗成纯校名。**幂等**：多次调用结果一致。
+
+    ⚠️ 末尾括号是分校/校区名的一部分：「中国石油大学（华东）」不能把 `）` 当标点剥掉，
+    否则变成「中国石油大学（华东」——既显示残缺，又查不到院校层次/排名。
+    这里只剥**成对包住整个校名**的外层括号，并对历史上已被剥坏/模型漏写的括号补回右括号。
+    """
+    t = str(name or "").strip().strip(_EDGE_PUNCT)
+    # 括号数量差 1 时修复：缺右括号就补（历史数据「中国石油大学（华东」/ 模型漏写），
+    # 多一个落单右括号就剥掉（模型写成「中国石油大学(华东)）」外多一个））。
+    for o, c in _WRAP_PAIRS:
+        if t.count(o) == t.count(c) + 1:
+            t = t + c
+            break
+    for o, c in _WRAP_PAIRS:
+        if t.count(c) == t.count(o) + 1 and t.endswith(c):
+            t = t[:-1].strip().strip(_EDGE_PUNCT)
+            break
+    changed = True
+    while changed and len(t) >= 2:
+        changed = False
+        for o, c in _WRAP_PAIRS:
+            if _wrapped_by(t, o, c):
+                t = t[1:-1].strip().strip(_EDGE_PUNCT)
+                changed = True
+                break
     prev = None
     while prev != t:                       # 反复剥，处理"在本科XX大学"这种叠加
         prev = t
-        t = _SCHOOL_LEAD.sub("", t).strip()
-    t = _SCHOOL_TAIL.sub("", t).strip()
-    return t.strip("：:，,。.、;；（）()【】[] \t")
+        t = _SCHOOL_LEAD.sub("", t).strip().strip(_EDGE_PUNCT)
+    t = _SCHOOL_TAIL.sub("", t).strip().strip(_EDGE_PUNCT)
+    return t.strip(_EDGE_PUNCT)
 
 
 @lru_cache(maxsize=1)
