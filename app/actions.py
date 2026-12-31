@@ -1228,8 +1228,8 @@ def _reanalyze_one(conn, cid: int, operator: str, role: str) -> dict:
     from . import mailbox as _mb
     from .agent import llm as _llm
     c = _llm.load_cfg("extract")
-    if not c.get("enabled", True) or not c.get("api_key"):
-        return {"ok": False, "error": "模型未启用或未配置 API Key，无法完整重新分析"}
+    if not _llm.is_ready(c):
+        return {"ok": False, "error": "模型未启用或未配置模型接口（地址/密钥），无法完整重新分析"}
     conf = {"api_key": c.get("api_key"), "base_url": c.get("base_url"),
             "model": c.get("model")}
     jd = _jd_default()

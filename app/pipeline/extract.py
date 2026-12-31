@@ -55,7 +55,7 @@ EDU_RANK = {"大专": 1, "专科": 1, "本科": 2, "学士": 2, "研究生": 3, 
 
 #: 抽取结果缓存：同一份简历、同一个模型、同一个岗位方向，重复分析/重试时不必再烧一次 token。
 #: 键里带 prompt 版本，改提示词时手工 bump，避免旧缓存掩盖新逻辑。
-_LLM_PROMPT_VERSION = "2026-12-31-campus"
+_LLM_PROMPT_VERSION = "2026-12-31-campus-llm-first-contact"
 _LLM_CACHE: dict[tuple, dict] = {}
 _LLM_CACHE_LOCK = threading.Lock()
 _LLM_CACHE_MAX = 64
@@ -805,16 +805,8 @@ def _edu_history_from_llm(raw, text: str) -> list[dict]:
         sch = _valid_school_name(item.get("school"))
         if not deg or not sch or deg not in DEGREE_WORDS:
             continue
-        # 只用本段教育经历对应的原文行做独立学院扩展，避免把硕士的母体校名
-        # 改成另一段（本科）出现的独立学院。
         # 比对走规范化（全/半角括号、空白差异不算"原文里没有"——分校名常带括号）。
-        _sch_norm = _norm_for_search(sch)
-        _lines = [ln for ln in src.split("\n") if _sch_norm in _norm_for_search(ln)]
-        _bits = [str(item.get(k) or "").strip() for k in ("major", "start", "end")]
-        _own = [ln for ln in _lines
-                if any(b and b in ln for b in _bits) or deg in ln]
-        _ctx = "\n".join(_own or (_lines if len(_lines) == 1 else []))
-        sch = _prefer_independent_college(sch, _ctx)
+        # 校名保持模型抽取结果，不再用规则正则从原文补全/改写（规则只在兜底通道用）。
         if _norm_for_search(sch) not in src_norm:   # ② 编出来的院校
             continue
         key = (deg, sch)
@@ -1207,9 +1199,28 @@ def _cet_from_llm(level, evidence, text: str) -> tuple[str | None, bool]:
 
 
 _PHONE_LABEL = r"(?:手机(?:号码)?|电话|联系方式|Tel|TEL|Phone|Mobile)"
+_PHONE_LABEL_RE = re.compile(_PHONE_LABEL, re.I)
+_EMAIL_LABEL_RE = re.compile(r"(?:邮箱|电子邮箱|e-?mail|邮件)", re.I)
+# 推荐人/导师/单位等第三方联系方式：不能当求职者本人的电话/邮箱，
+# 否则可能把错误号码写进身份键，甚至把两个人并进同一份档案。
+_CONTACT_THIRD_PARTY_RE = re.compile(
+    r"(?:推荐人|证明人|紧急联系人|导师|指导教师|辅导员|家长|父母|"
+    r"招聘联系人|招聘电话|招聘邮箱|人事电话|人事邮箱|HR电话|HR邮箱|"
+    r"单位电话|公司电话|学校电话|学院电话|办公电话|咨询电话|教务处|研究生院)", re.I)
 # 允许 138****1234（求职者常自行脱敏）、138 1234 5678、138-1234-5678、(029)8888xxxx
 _PHONE_TOKEN = r"1[3-9](?:[\d*\-‑\s]{6,14})\d"
 _LANDLINE_TOKEN = r"0\d{2,3}[\-\s]?\d{7,8}"
+
+
+def _contact_chunks(text: str) -> list[str]:
+    """把原文切成不含第三方标签的联系方式候选片段。"""
+    out: list[str] = []
+    for line in str(text or "").splitlines():
+        for part in re.split(r"[;；|｜\t]+", line):
+            part = part.strip()
+            if part and not _CONTACT_THIRD_PARTY_RE.search(part):
+                out.append(part)
+    return out
 
 
 def _find_contact(text: str) -> dict:
@@ -1218,23 +1229,37 @@ def _find_contact(text: str) -> dict:
     要点：简历上的手机号经常是**求职者自己脱敏过的**（如 `138****1234`），
     严格按 11 位纯数字匹配会漏掉，进而导致身份键退化到邮箱、联系方式为空。
     因此先在有"电话/手机"标签的行里取号，再去掉分隔符校验位数。
+    跳过「推荐人/导师/单位电话」这类第三方联系方式行，避免抽错号码。
     """
+    chunks = _contact_chunks(text)
     phone = None
-    labeled = re.search(_PHONE_LABEL + r"[:：]?\s*(" + _PHONE_TOKEN + r")", text)
-    if labeled:
-        phone = re.sub(r"[\s\-‑]+", "", labeled.group(1))
+    for ch in chunks:
+        labeled = re.search(_PHONE_LABEL_RE.pattern + r"[:：]?\s*(" + _PHONE_TOKEN + r")",
+                            ch, re.I)
+        if labeled:
+            phone = re.sub(r"[\s\-‑]+", "", labeled.group(1))
+            break
     if not phone:
-        m = re.search(_PHONE_TOKEN, text)
-        if m:
-            phone = re.sub(r"[\s\-‑]+", "", m.group(0))
+        for ch in chunks:
+            m = re.search(_PHONE_TOKEN, ch)
+            if m:
+                phone = re.sub(r"[\s\-‑]+", "", m.group(0))
+                break
     if not phone:
-        m = re.search(_LANDLINE_TOKEN, text)
+        for ch in chunks:
+            m = re.search(_LANDLINE_TOKEN, ch)
+            if m:
+                phone = m.group(0).strip()
+                break
+    email = None
+    for ch in chunks:
+        m = re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", ch)
         if m:
-            phone = m.group(0).strip()
-    email = re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", text)
+            email = m.group(0)
+            break
     return {
         "phone": phone,
-        "email": email.group(0) if email else None,
+        "email": email,
     }
 
 
@@ -1259,36 +1284,37 @@ def _jd_terms(jd: dict) -> list[str]:
 
 
 def extract_heuristic(text: str, jd: dict) -> dict:
-    """纯规则通道：不需要任何模型，字段 + 本体词表扫描 + **岗位 JD 词表**。"""
+    """纯规则通道：不需要任何模型，字段 + 本体词表扫描 + **岗位 JD 词表**。
+
+    只在模型未启用 / 调用失败时兜底使用；联培纠偏等规则判断只在规则通道做，
+    有模型时这些判断交给模型（见提示词要求），不再用规则改写模型输出。
+    """
     # `normalize_skills` 末尾会自动补上本体词表在原文中的扫描结果，
     # 因此这里只需把 JD 词表喂进去，两份词表的结果最终合并去重（按 canonical）。
     detail = nz.normalize_skills(_jd_terms(jd), text, source="jd")
-    return _assemble(
-        text,
-        {
-            "name": _find_name(text),
-            "education": _find_education(text),
-            "years": _find_years(text),
-            "school": _find_school(text),
-            # v1.29：第一学历（本科）院校。与 school 是两件事，抽不到留空（筛选落「未识别」）
-            "first_degree_school": _find_first_degree_school(text),
-            # v1.29.2：完整学历院校经历（规则通道兜底，模型不可用时至少给得出）
-            "education_history": _edu_history_heuristic(text),
-            # 规则通道不强行解析工作经历（单位/职位写法太杂，容易误判）；
-            # 模型不可用时留空，时间线检查会明确标“缺工作经历时间”。
-            "work_history": [],
-            "major": _find_major(text),
-            "current_org": _find_org(text),
-            "certificates": _find_certs(text),
-            "contact": _find_contact(text),
-            "gender": _find_gender(text),
-            # v1.27.1：四六级原文表述。**规则通道 = 兜底**（模型可用时以模型判定为准，
-            # 见 `_cet_from_llm`）；HR 拿它做硬筛选，不能只靠 certificates。
-            "cet": _find_cet(text),
-        },
-        detail,
-        mode="heuristic",
-    )
+    fields = {
+        "name": _find_name(text),
+        "education": _find_education(text),
+        "years": _find_years(text),
+        "school": _find_school(text),
+        # v1.29：第一学历（本科）院校。与 school 是两件事，抽不到留空（筛选落「未识别」）
+        "first_degree_school": _find_first_degree_school(text),
+        # v1.29.2：完整学历院校经历（规则通道兜底，模型不可用时至少给得出）
+        "education_history": _edu_history_heuristic(text),
+        # 规则通道不强行解析工作经历（单位/职位写法太杂，容易误判）；
+        # 模型不可用时留空，时间线检查会明确标“缺工作经历时间”。
+        "work_history": [],
+        "major": _find_major(text),
+        "current_org": _find_org(text),
+        "certificates": _find_certs(text),
+        "contact": _find_contact(text),
+        "gender": _find_gender(text),
+        # v1.27.1：四六级原文表述。**规则通道 = 兜底**（模型可用时以模型判定为准，
+        # 见 `_cet_from_llm`）；HR 拿它做硬筛选，不能只靠 certificates。
+        "cet": _find_cet(text),
+    }
+    _prefer_degree_granting_school(fields, text)
+    return _assemble(text, fields, detail, mode="heuristic")
 
 
 _LLM_SYSTEM = (
@@ -1321,7 +1347,8 @@ _LLM_SYSTEM = (
     "cet_evidence(cet_level 对应的**原文原样片段**，逐字照抄，不得改写拼接),\n"
     "honors(数组，每项 {category:奖学金/荣誉/论文/专利, name:简短名称, "
     "evidence:该条在原文中出现的**原样片段**}),\n"
-    "contact{phone,email},\n"
+    "contact{phone,email}（只填**求职者本人**的手机和邮箱，不要填推荐人/导师/紧急联系人/单位电话邮箱；原文没有就留空或不输出）,\n"
+    "contact_evidence(对象 {phone, email}：分别是包含该联系方式的**原文原样片段**，逐字照抄，必须同时包含号码/邮箱与「手机/电话/邮箱」等上下文；没有或不是本人联系方式就不要输出),\n"
     "confidence(0-1，抽取可信度)。\n"
     "field_evidence(对象)：基本信息每个字段对应的**原文原样片段**，"
     "键为 name/education/school/major/years/current_org/first_degree_school，"
@@ -1329,7 +1356,8 @@ _LLM_SYSTEM = (
     "原文里没有的字段不要给证据，也不要给值。\n"
     "院校/专业原样抽取：school、first_degree_school 与 education_history 每项的 school "
     "必须照抄原文的**完整校名**，保留分校/校区后缀（如「中国石油大学（华东）」「哈尔滨工业大学(深圳)」"
-    "「东北大学秦皇岛分校」「大连理工大学盘锦校区」），不得简写成母体校名或去掉括号；"
+    "「东北大学秦皇岛分校」「大连理工大学盘锦校区」），独立学院也照全称（如「太原理工大学现代科技学院」），"
+    "不得简写成母体校名或去掉括号；"
     "院系名（如经济管理学院、材料学院）不能当作 school，也不能当作 major；"
     "major 照原文写完整专业名，不要把学院名、学历、班级、英语等级写进 major；"
     "原文只写「北京」而没写校区时不要自己补成别的校区。\n"
@@ -1351,8 +1379,22 @@ def _norm_for_search(v: str) -> str:
     return re.sub(r"[\s\-()（）·,，.。:：]", "", str(v or "")).lower()
 
 
+def _contact_line_ok(kind: str, val: str, text: str) -> bool:
+    """模型没给联系方式证据片段时的上下文校验：值须出现在非第三方联系方式的片段里。"""
+    nval = _norm_for_search(val)
+    if not nval:
+        return False
+    for chunk in _contact_chunks(text):
+        if nval not in _norm_for_search(chunk):
+            continue
+        if kind == "email" or _PHONE_LABEL_RE.search(chunk) or _EMAIL_LABEL_RE.search(chunk):
+            return True
+    return False
+
+
 def verify_profile_against_text(fields: dict, field_evidence: dict,
-                                text: str) -> tuple[dict, list[str]]:
+                                text: str,
+                                contact_evidence: dict | None = None) -> tuple[dict, list[str]]:
     """**逐个字段验证据**：值必须能在原文里找到，否则丢掉并记录未通过字段。
     v5.1.1 起模型可用时不再用规则值覆盖；未通过的字段留空并由上层如实标注。
 
@@ -1391,8 +1433,8 @@ def verify_profile_against_text(fields: dict, field_evidence: dict,
         else:
             val_ok = _norm_for_search(v) in t_norm
         if ev_ok and val_ok:
-            if k in ("school", "first_degree_school"):
-                v = _prefer_independent_college(v, ev or t_raw)
+            # 只做证据校验与合法性校验，不改写模型给出的校名：
+            # 有模型时校名以模型抽取为准，规则补全只在模型不可用的规则通道做。
             ok[k] = v
         else:
             bad.append(k)
@@ -1403,12 +1445,33 @@ def verify_profile_against_text(fields: dict, field_evidence: dict,
     elif yrs is not None:
         bad.append("years")
     # 联系方式：必须与原文里的号码/地址逐位一致（去掉分隔符后比对）
-    ct = fields.get("contact") or {}
+    ct = fields.get("contact")
+    if ct and not isinstance(ct, dict):
+        bad.append("contact")
+        ct = {}
+    elif not isinstance(ct, dict):
+        ct = {}
+    c_ev = contact_evidence if isinstance(contact_evidence, dict) else {}
+    _ev_all = field_evidence if isinstance(field_evidence, dict) else {}
     for kind in ("phone", "email"):
         val = str(ct.get(kind) or "").strip()
         if not val:
             continue
-        if _norm_for_search(val) and _norm_for_search(val) in t_norm:
+        nval = _norm_for_search(val)
+        if not nval or nval not in t_norm:
+            bad.append(kind)
+            continue
+        ev = str(c_ev.get(kind) or _ev_all.get(kind) or "").strip()
+        if ev:
+            nev = _norm_for_search(ev)
+            # 证据片段必须逐字在原文里且包含该联系方式；出现推荐人/导师/单位等
+            # 第三方标签时一律不采信，避免把别人的号码写进身份键。
+            if (nval in nev and nev in t_norm
+                    and not _CONTACT_THIRD_PARTY_RE.search(ev)):
+                ok.setdefault("contact", {})[kind] = val
+            else:
+                bad.append(kind)
+        elif _contact_line_ok(kind, val, t_raw):
             ok.setdefault("contact", {})[kind] = val
         else:
             bad.append(kind)
@@ -1467,6 +1530,18 @@ def merge_honors(llm_items, rule_items) -> list[dict]:
     return out
 
 
+def _llm_usable(conf: dict | None) -> bool:
+    """模型配置是否真的可用：已启用，且至少给了接口地址或 Key。
+
+    本地推理服务（Ollama / vLLM）通常不需要 API Key，只看 `api_key` 会把
+    「已启用且有地址」的模型静默判成不可用、整份简历退回规则通道。
+    """
+    if not isinstance(conf, dict) or conf.get("enabled") is False:
+        return False
+    return bool(str(conf.get("base_url") or "").strip()
+                or str(conf.get("api_key") or "").strip())
+
+
 def extract_llm(text: str, jd: dict, model: str, base_url: str, api_key: str) -> dict:
     # v5.1.1（业务方）：原文尽量整份交给模型，不再只给前 8000 字——
     # 院校/教育经历常在简历中后段，截断会导致模型看不到真实学校。
@@ -1500,10 +1575,14 @@ def extract_llm(text: str, jd: dict, model: str, base_url: str, api_key: str) ->
     except Exception:                                         # noqa: BLE001
         if str(model).startswith("qwen3"):
             payload["enable_thinking"] = False
+    _headers = {"Content-Type": "application/json"}
+    if str(api_key or "").strip():
+        # 本地 Ollama / vLLM 可无 Key；空 Bearer 有的网关会直接 401。
+        _headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(
         f"{base_url.rstrip('/')}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        headers=_headers,
         method="POST",
     )
     with net.urlopen(req, timeout=90) as resp:
@@ -1646,14 +1725,14 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
     此时按文件名兜底（大多数简历文件以姓名开头），并在 `name_source` 里如实标注。
     """
     safe_text, sensitive_found = sanitize.scrub(text)
-    # 联系方式本地规则提取（不依赖模型）：模型偶发漏抽/编造联系方式时，
-    # 以本地结果为准；本地漏掉、模型抽到的则保留模型结果。
-    _contact = _find_contact(text)
+    # 规则联系方式只作兜底：有模型时以模型抽取且通过原文校验的值为准
+    # （模型漏抽、抽错或调用失败时再用这里的规则结果）。
+    _rule_contact = _find_contact(text)
 
-    if use_llm and llm_conf and llm_conf.get("api_key"):
+    if use_llm and _llm_usable(llm_conf):
         _t0 = time.time()
-        _model = llm_conf.get("model", "deepseek-chat")
-        _base = llm_conf.get("base_url", "https://api.deepseek.com/v1")
+        _model = llm_conf.get("model") or "deepseek-chat"
+        _base = str(llm_conf.get("base_url") or "https://api.deepseek.com/v1")
         _LOG.info("抽取通道选择", extra=log_fields(
             mode="llm", model=_model, text_chars=len(safe_text),
             filename=filename or ""))
@@ -1669,7 +1748,8 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
                     model=_model, elapsed_ms=int((time.time() - _t0) * 1000)))
             else:
                 raw = extract_llm(safe_text, jd, model=_model,
-                                  base_url=_base, api_key=llm_conf["api_key"])
+                                  base_url=_base,
+                                  api_key=str(llm_conf.get("api_key") or ""))
                 with _LLM_CACHE_LOCK:
                     if len(_LLM_CACHE) >= _LLM_CACHE_MAX:
                         _LLM_CACHE.pop(next(iter(_LLM_CACHE)), None)
@@ -1712,8 +1792,10 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
                 "major": clean.get("major"),
                 "current_org": clean.get("current_org"),
                 "certificates": [c for c in (clean.get("certificates") or []) if isinstance(c, str)],
-                # 联系方式优先用本地规则结果，模型抽到而本地漏掉的保留模型值
-                "contact": (_contact or clean.get("contact") or {}),
+                # 联系方式以模型抽取为准（下面过原文校验）；模型缺失/未通过时
+                # 由本地规则结果兜底（见 verify 之后）。
+                "contact": (clean.get("contact")
+                            if isinstance(clean.get("contact"), dict) else {}),
                 # 性别**只取本地规则的结果，原文取（不是 safe_text）**：
                 # 模型即便返回了 gender 也已在 strip_forbidden 里被丢掉，这里再明确覆盖一次，
                 # 保证"性别永远不会来自模型"这条约束不依赖上游是否记得过滤。
@@ -1726,9 +1808,20 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
             _ev = dict(clean.get("field_evidence") or {})
             if clean.get("first_degree_evidence"):
                 _ev.setdefault("first_degree_school", str(clean["first_degree_evidence"]))
-            fields, _unverified = verify_profile_against_text(_llm_fields, _ev, text)
-            # 联合培养单位不能冒充学位授予单位（两所学校都真实出现，证据校验拦不住）
-            _prefer_degree_granting_school(fields, text)
+            _ce = clean.get("contact_evidence")
+            fields, _unverified = verify_profile_against_text(
+                _llm_fields, _ev, text,
+                contact_evidence=_ce if isinstance(_ce, dict) else None)
+            # 联系方式：模型值通过原文校验就优先用模型；模型没给 / 校验没过
+            # 才逐项退回本地规则结果（不因模型漏抽把电话邮箱整项丢掉）。
+            _llm_contact = (fields.get("contact")
+                            if isinstance(fields.get("contact"), dict) else {})
+            fields["contact"] = {
+                "phone": _llm_contact.get("phone") or _rule_contact.get("phone"),
+                "email": _llm_contact.get("email") or _rule_contact.get("email"),
+            }
+            # 联合培养/校区等校名判断由模型完成（提示词已明确要求），
+            # 这里不再用规则改写模型给出的 school。
             # v5.1.1（业务方）：**模型可用时不再做规则抽取/兜底**。
             # 原文已经完整交给模型，院校/专业/学历等一律以模型结果为准；
             # 规则只在模型不可用时（下面的 except/无 key 分支）才启用。
@@ -1747,7 +1840,7 @@ def extract(text: str, jd: dict, use_llm: bool = False, llm_conf: dict | None = 
             # 年限被质检拦下时如实标注（不静默改数字）
             if _ys:
                 out["years_rejected"] = _ys
-            # 校验没过的字段如实告诉 HR：模型给了但原文里找不到，已退回规则值
+            # 校验没过的字段如实告诉 HR：模型给了但原文里找不到，已丢弃（联系方式走规则兜底）
             if _unverified:
                 out["unverified_fields"] = _unverified
             try:

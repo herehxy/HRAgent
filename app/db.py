@@ -5915,11 +5915,14 @@ def _loads_edu_history(raw, *, top_school: str | None = None,
         sch = str(h.get("school") or "").strip()
         if not sch:
             continue
-        # 与基本信息矛盾的"最高学历那一段"：剔除，界面会用 school 补齐正确的那条
-        if _top and top_degree and deg == str(top_degree).strip() and sch != _top:
+        # 与基本信息矛盾的"最高学历那一段"：剔除，界面会用 school 补齐正确的那条。
+        # 校名比较用 same_school_name：母体写法（中国石油大学）与带校区写法
+        # （中国石油大学（华东））视为同一所，不因写法差异误删或误补成两段。
+        if (_top and top_degree and deg == str(top_degree).strip()
+                and not univ_mod.same_school_name(sch, _top)):
             continue
         key = (deg, sch)
-        if key in seen:
+        if any(d0 == deg and univ_mod.same_school_name(s0, sch) for d0, s0 in seen):
             continue
         seen.add(key)
         out.append(h)

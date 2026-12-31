@@ -286,6 +286,19 @@ def load_cfg(task: str | None = None) -> dict:
     return cfg
 
 
+def is_ready(cfg: dict | None = None) -> bool:
+    """模型是否已配置可用：未关闭，且至少有接口地址或 Key。
+
+    本地 Ollama / vLLM 可以没有 API Key，不能只看 `api_key` 就把可用模型判成未配置；
+    反过来只有 `enabled: true` 却既没地址也没 Key 时也不算可用，避免盲目请求默认地址。
+    """
+    c = load_cfg() if cfg is None else cfg
+    if not isinstance(c, dict) or c.get("enabled") is False:
+        return False
+    return bool(str(c.get("base_url") or "").strip()
+                or str(c.get("api_key") or "").strip())
+
+
 def _retryable(exc: Exception) -> bool:
     """模型端点的临时故障：网络错误/超时/429/5xx 值得重试；
     400/401/403/404 重试只会白发请求，立即失败让上层决定降级。"""

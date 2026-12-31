@@ -2767,6 +2767,23 @@ function _analysisModeInfo(mode){
   return {label: '分析方式未记录', cls: 'is-none', desc: ''};
 }
 
+/* 两个校名是否同一所：忽略全/半角括号、空白、母体↔分校/校区写法差异；
+   但两个不同分校（（北京） vs （华东））不算同一所。 */
+function _eduSameSchool(a, b){
+  function norm(x){
+    return String(x || '').replace(/（/g, '(').replace(/）/g, ')').replace(/\s+/g, '');
+  }
+  function base(s){
+    var i = s.indexOf('(');
+    if(i > 0) s = s.slice(0, i);
+    return s.replace(/[\u4e00-\u9fa5A-Za-z]{1,10}(?:分校|校区)$/, '');
+  }
+  var x = norm(a), y = norm(b);
+  if(!x || !y) return false;
+  if(x === y) return true;
+  var bx = base(x), by = base(y);
+  return x === by || y === bx;
+}
 function fullDetail(d){
   var stage = d.stage || '';
   /* 复核状态（2026-11-02 修）：后端把它存在 `applications.status` 里，值为「已确认」，
@@ -2812,7 +2829,7 @@ function fullDetail(d){
     }
   });
   if(d.school && d.edu_level &&
-     !segs.some(function(h){ return h.degree === d.edu_level && h.school === d.school; })){
+     !segs.some(function(h){ return h.degree === d.edu_level && _eduSameSchool(h.school, d.school); })){
     /* 补的这条也要带上**两个排名口径**（软科 + QS）与海外标记，
        否则最高学历学校不在 edu_history 里时，这一行会显示成"无排名" ——
        明明接口已经算出了 QS 名次却没人用（业务方 2026-10-21 实测踩到）。 */
@@ -2830,7 +2847,7 @@ function fullDetail(d){
      层次/软科/QS 一并带上，否则这一行会显示成"无排名"。 */
   if((d.first_degree_school || '').trim() &&
      !segs.some(function(h){
-       return h.degree === '本科' && h.school === d.first_degree_school;
+       return h.degree === '本科' && _eduSameSchool(h.school, d.first_degree_school);
      })){
     /* `_kind: 'bachelor'` = "第一学历"补出来的（筛选用独立字段，不在 edu_history 里） */
     segs.push({degree: '本科', school: d.first_degree_school, major: '',
@@ -9416,6 +9433,73 @@ async function archPick(cid){
   var _eduLine = [d.edu_level, d.school].filter(function(x){
     return x && String(x).trim();
   }).join(' · ');
+  function _val(v){
+    return (v === null || v === undefined || String(v).trim() === '') ? '—' : String(v);
+  }
+  var _facts = [
+    ['性别', _val(d.gender)],
+    ['年龄', (d.age !== null && d.age !== undefined && d.age !== '') ? (d.age + '岁') : '—'],
+    ['学历', _val(d.edu_level)],
+    ['学校', _val(d.school)],
+    ['专业', _val(d.major)],
+    ['第一学历院校', _val(d.first_degree_school)],
+    ['工作年限', (d.years_exp !== null && d.years_exp !== undefined && d.years_exp !== '') ? (d.years_exp + ' 年') : '—'],
+    ['当前单位', _val(d.current_org)],
+    ['英语水平', _val(d.cet_level || d.cet)],
+    ['来源渠道', _val(d.source_first)],
+    ['入库时间', d.created_at ? String(d.created_at).slice(0, 16) : '—'],
+    ['最近活跃', d.last_active_at ? String(d.last_active_at).slice(0, 16) : '—']
+  ];
+  var _factsHtml = '<dl class="arch-kv">' + _facts.map(function(x){
+    return '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>';
+  }).join('') + '</dl>';
+  var _segs = [];
+  (d.edu_history || []).forEach(function(h){
+    if(h && (h.school || '').trim()) _segs.push(h);
+  });
+  if(d.school && d.edu_level &&
+     !_segs.some(function(h){ return h.degree === d.edu_level && _eduSameSchool(h.school, d.school); })){
+    _segs.push({degree: d.edu_level, school: d.school, major: d.major || ''});
+  }
+  if((d.first_degree_school || '').trim() &&
+     !_segs.some(function(h){ return h.degree === '本科' && _eduSameSchool(h.school, d.first_degree_school); })){
+    _segs.push({degree: '本科', school: d.first_degree_school, major: ''});
+  }
+  var _eduOrd = {'本科': 0, '硕士': 1, '研究生': 1, '博士': 2};
+  _segs.sort(function(a, b){
+    var ai = _eduOrd[a.degree] == null ? 9 : _eduOrd[a.degree];
+    var bi = _eduOrd[b.degree] == null ? 9 : _eduOrd[b.degree];
+    return ai - bi;
+  });
+  var _eduHtml = _segs.length
+    ? _segs.map(function(h){
+        var head = [h.degree, h.school].filter(function(x){ return x && String(x).trim(); }).join(' · ');
+        var bits = [h.major, [h.start, h.end].filter(Boolean).join(' – ')]
+          .filter(function(x){ return x && String(x).trim(); }).join(' · ');
+        return '<div class="arch-bi-row"><span class="bi-main">' + esc(head) + '</span>' +
+          (bits ? '<span class="bi-sub">' + esc(bits) + '</span>' : '') + '</div>';
+      }).join('')
+    : '<div class="hint">暂无教育经历</div>';
+  var _apps = d.applications || [];
+  var _appHtml = _apps.length
+    ? _apps.map(function(a){
+        var main = String(a.job_title || '未指定岗位');
+        var bits = [a.stage,
+          (a.tier_final || a.tier_suggested) ? ((a.tier_final || a.tier_suggested) + ' 档') : '',
+          a.outcome || '',
+          a.applied_at ? String(a.applied_at).slice(0, 16) : '']
+          .filter(function(x){ return x && String(x).trim(); }).join(' · ');
+        return '<div class="arch-bi-row"><span class="bi-main">' + esc(main) + '</span>' +
+          (bits ? '<span class="bi-sub">' + esc(bits) + '</span>' : '') + '</div>';
+      }).join('')
+    : '<div class="hint">暂无投递记录</div>';
+  var _sk = (d.skills || []).map(function(x){ return x && x.name; }).filter(Boolean);
+  var _tg = (d.tags || []).map(function(x){ return x && x.name; }).filter(Boolean);
+  var _chips = _sk.concat(_tg).slice(0, 40).map(function(x){
+    return '<span class="chipl">' + esc(x) + '</span>';
+  }).join('');
+  var _skillHtml = _chips ? '<div class="arch-bi-chips">' + _chips + '</div>'
+    : '<div class="hint">暂无技能/标签</div>';
   box.innerHTML =
     '<div class="dhead"><div class="av-lg">' + esc((d.name || '?').slice(0, 1)) + '</div>' +
       '<div style="min-width:0"><div class="dname">' + esc(d.name || '未识别') + '</div>' +
@@ -9429,6 +9513,7 @@ async function archPick(cid){
         '<button class="btn primary" data-act="un">取消归档</button>' +
         '<button class="btn danger" data-act="purge">彻底删除</button>' +
       '</div></div>' +
+    '<div class="sec"><h3>基本信息</h3>' + _factsHtml + '</div>' +
     '<div class="sec"><h3>联系方式</h3><div class="contactline">' +
       (d.phone && d.phone !== '—'
         ? '<span class="cval1">' + esc(d.phone) +
@@ -9438,6 +9523,9 @@ async function archPick(cid){
           '<button class="btn sm" data-copy="' + esc(d.email) + '">复制</button></span>' : '') +
       (!(d.phone && d.phone !== '—') && !(d.email && d.email !== '—') ? '未记录' : '') +
     '</div></div>' +
+    '<div class="sec"><h3>教育经历</h3>' + _eduHtml + '</div>' +
+    '<div class="sec"><h3>投递记录</h3>' + _appHtml + '</div>' +
+    '<div class="sec"><h3>技能与标签</h3>' + _skillHtml + '</div>' +
     '<div class="sec"><h3>简历原件</h3>' +
       ((d.resume_documents || []).length
         ? d.resume_documents.map(function(x){

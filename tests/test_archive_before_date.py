@@ -102,6 +102,16 @@ class ArchiveBeforeDateTest(unittest.TestCase):
         # 归档详情头：学历/学校都为空时不能再渲染孤立的「·」
         self.assertIn("var _eduLine = [d.edu_level, d.school].filter", js)
         self.assertNotIn("esc(d.edu_level || '') + ' · ' + esc(d.school || '')", js)
+        # 归档详情展示基本信息页（基本信息/教育经历/投递记录/技能与标签）
+        self.assertIn("<h3>基本信息</h3>", js)
+        self.assertIn('class="arch-kv"', js)
+        self.assertIn("<h3>教育经历</h3>", js)
+        self.assertIn("<h3>投递记录</h3>", js)
+        self.assertIn("<h3>技能与标签</h3>", js)
+        # 第一学历补位行与教育经历里的同校不同写法（母体 vs 校区）不再重复显示
+        self.assertIn("function _eduSameSchool(a, b){", js)
+        self.assertIn("_eduSameSchool(h.school, d.first_degree_school)", js)
+        self.assertIn("_eduSameSchool(h.school, d.school)", js)
 
 
 if __name__ == "__main__":

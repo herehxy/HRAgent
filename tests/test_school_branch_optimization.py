@@ -111,6 +111,29 @@ class SchoolBranchOptimizationTest(unittest.TestCase):
         self.assertIn("中国石油大学（华东）", extract._LLM_SYSTEM)
         self.assertNotEqual(extract._LLM_PROMPT_VERSION, "2026-11-13")
 
+    def test_same_school_name_loose(self):
+        self.assertTrue(univ.same_school_name("中国石油大学（华东）", "中国石油大学"))
+        self.assertTrue(univ.same_school_name("哈尔滨工业大学（深圳）", "哈尔滨工业大学"))
+        self.assertTrue(univ.same_school_name("东北大学秦皇岛分校", "东北大学"))
+        self.assertTrue(univ.same_school_name("中国石油大学(华东)", "中国石油大学（华东）"))
+        self.assertFalse(univ.same_school_name("中国石油大学（北京）", "中国石油大学（华东）"))
+        self.assertFalse(univ.same_school_name("", "中国石油大学"))
+
+    def test_edu_history_top_variant_not_dropped_and_variant_duplicate_merged(self):
+        raw = json.dumps([
+            {"degree": "本科", "school": "中国石油大学（华东）", "major": "材料成型及控制工程"},
+            {"degree": "硕士", "school": "中国科学技术大学", "major": "软件工程"},
+        ], ensure_ascii=False)
+        eh = db._loads_edu_history(raw, top_school="中国石油大学", top_degree="本科")
+        self.assertEqual([(h["degree"], h["school"]) for h in eh],
+                         [("本科", "中国石油大学（华东）"), ("硕士", "中国科学技术大学")])
+        raw2 = json.dumps([
+            {"degree": "本科", "school": "中国石油大学（华东）", "major": "a"},
+            {"degree": "本科", "school": "中国石油大学", "major": ""},
+        ], ensure_ascii=False)
+        eh2 = db._loads_edu_history(raw2, top_school="", top_degree="")
+        self.assertEqual(len(eh2), 1)
+
     def test_candidate_detail_cleans_truncated_branch_and_computes_rank(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = os.path.join(tmp, "t.db")

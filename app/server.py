@@ -2555,7 +2555,7 @@ def _prefetch_projects(conn, cid: int, detail: dict | None = None) -> dict | Non
         return None
     try:
         cfg = llm.load_cfg() or {}
-        if not cfg.get("api_key"):
+        if not llm.is_ready(cfg):
             return None
         out = projects_mod.summarize(raw, cfg)
     except Exception as exc:                               # noqa: BLE001
@@ -2599,9 +2599,9 @@ def api_candidate_projects(cid: int,
                     "error": "模型未启用，暂时无法提炼项目经历"}
         try:
             cfg = llm.load_cfg()
-            if not cfg.get("api_key"):
+            if not llm.is_ready(cfg):
                 return {"ok": False, "pending": True,
-                        "error": "模型未配置 API Key，暂时无法提炼项目经历"}
+                        "error": "模型未配置接口地址或 API Key，暂时无法提炼项目经历"}
             out = projects_mod.summarize(raw, cfg)
         except Exception as exc:                               # noqa: BLE001
             print(f"[projects] 项目经历提炼异常：{type(exc).__name__}: {exc}")
@@ -5379,7 +5379,7 @@ def _run_ingest_task(tid: str, source: str, folder: str | None,
         _use_llm = use_llm
         if _use_llm is None:
             _c0 = llm.load_cfg('extract')
-            _use_llm = bool(_c0.get("api_key"))
+            _use_llm = llm.is_ready(_c0)
         llm_conf = None
         if _use_llm:
             c = llm.load_cfg('extract')

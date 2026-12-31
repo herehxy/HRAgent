@@ -255,6 +255,19 @@ _EDGE_PUNCT = "：:，,。.、;； \t"
 _WRAP_PAIRS = (("（", "）"), ("(", ")"), ("【", "】"), ("[", "]"))
 
 
+def same_school_name(a: str | None, b: str | None) -> bool:
+    """两个校名是否指同一所学校：忽略全/半角括号、空白，以及「母体↔分校/校区」写法差异；
+    但两个不同分校（如 中国石油大学（北京） vs 中国石油大学（华东））不算同一所。"""
+    x = _norm(clean_school_name(a))
+    y = _norm(clean_school_name(b))
+    if not x or not y:
+        return False
+    if x == y:
+        return True
+    bx, by = _base(x), _base(y)
+    return x == by or y == bx
+
+
 def _wrapped_by(t: str, o: str, c: str) -> bool:
     """t 是否被**一对**外层括号完整包住（「（中国石油大学）」是，「中国石油大学（华东）」不是）。"""
     if len(t) < 2 or not (t.startswith(o) and t.endswith(c)):

@@ -8603,7 +8603,18 @@ body.readonly .dhead-act .btn.primary{display:none!important}
   border-radius:8px;background:var(--surface);color:var(--ink);
 }
 input[type="date"].arch-year-sel{font-family:inherit;min-width:146px;cursor:pointer}
-#archDetail{background:var(--ground)}
+#archDetail{background:var(--ground);padding-top:18px!important}
+#archDetail .arch-kv{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content minmax(0,1fr);
+  gap:8px 14px;font-size:calc(13.5px * var(--ui-fs, 1))}
+#archDetail .arch-kv dt{color:var(--ink-3);white-space:nowrap}
+#archDetail .arch-kv dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+@media (max-width:900px){#archDetail .arch-kv{grid-template-columns:max-content minmax(0,1fr)}}
+.arch-bi-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:6px 0;
+  border-bottom:1px solid var(--line-soft);font-size:calc(13.5px * var(--ui-fs, 1))}
+.arch-bi-row:last-child{border-bottom:0}
+.arch-bi-row .bi-main{font-weight:600;color:var(--ink)}
+.arch-bi-row .bi-sub{color:var(--ink-3)}
+.arch-bi-chips{display:flex;flex-wrap:wrap;gap:6px}
 .arch-empty-box{
   max-width:340px;margin:14vh auto 0;padding:28px 24px;text-align:center;
   background:var(--surface);border:1px solid var(--line);border-radius:14px;

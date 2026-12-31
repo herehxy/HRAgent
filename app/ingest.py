@@ -3987,7 +3987,7 @@ def analyze_one(conn, candidate_id: int, application_id: int,
             try:
                 from .agent import llm as _llm
                 _cfg = _llm.load_cfg() or {}
-                if _cfg.get("enabled", True) and _cfg.get("api_key"):
+                if _llm.is_ready(_cfg):
                     from .pipeline import projects as projects_mod
                     proj_payload = projects_mod.summarize(raw_text, _cfg)
             except Exception as exc:                       # noqa: BLE001
@@ -4229,7 +4229,7 @@ def spawn_assign_analysis(db_path: str, targets: list[dict],
     try:
         from .agent import llm as _llm
         _cfg = _llm.load_cfg() or {}
-        if not (_cfg.get("enabled", True) and _cfg.get("api_key")):
+        if not _llm.is_ready(_cfg):
             return 0
     except Exception as exc:                               # noqa: BLE001
         print(f"[assign_insight] 读取模型配置失败，跳过自动分析："
